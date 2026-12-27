@@ -11,6 +11,9 @@ import {
 
 export async function onRequestGet(context) {
   const { request, env } = context;
+  if (!(await isAuthorizedRequest(request, env))) {
+    return jsonResponse(401, { error: 'Unauthorized' });
+  }
   const db = env?.DB;
   await ensureCreatorTables(db);
   const url = new URL(request.url);

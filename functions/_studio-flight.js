@@ -71,6 +71,7 @@ export async function studioCall({db,key,owner,channel,step,attempt,timeout=9500
     return response;
   };
   fetchImpl.__isStudioFreeTransport = true;
+  fetchImpl.__studioLeaseFence = { scope: 'studio_workday_release', idempotencyKey: key, owner, channelId: channel };
   await event('LLM_CALL_STARTED');
   let busy=false;
   try {
@@ -88,6 +89,11 @@ export async function studioCall({db,key,owner,channel,step,attempt,timeout=9500
     const result=response?.raw || response;
     model=result?.model || model;
     provider=result?.provider || provider;
+    const resultStatus = String(result?.status || result?.error_code || '');
+    if (resultStatus === 'REVISION_FENCE_LOST') throw Error('REVISION_FENCE_LOST');
+    if (result?.ok === false && /^(?:DUAL_TRACE_PERSISTENCE_REQUIRED|DUAL_BUDGET_RECONCILIATION_REQUIRED|EMERGENCY_PAID_SETTLEMENT_PERSISTENCE_FAILED|EMERGENCY_CONTROL_STATE_UNVERIFIED|EMERGENCY_PAID_OUTCOME_UNKNOWN)$/.test(resultStatus)) {
+      throw Error(resultStatus);
+    }
     const usage=result?.provider_response?.usage;
     const reported=usage?.cost_evidence_source==='SANDBASE_SETTLED_ACCOUNT_HISTORY'?null:usage?.cost_usd;
     if (networkError && !response) throw networkError;
@@ -109,7 +115,8 @@ export async function studioCall({db,key,owner,channel,step,attempt,timeout=9500
     return response;
   } catch (err) {
     if (err.message==='REVISION_FENCE_LOST') throw err;
-    const code=status===402?'PROVIDER_HTTP_402':status===429?'PROVIDER_HTTP_429':status===503?'PROVIDER_HTTP_503':
+    const isTerminalTyped = /^(?:DUAL_TRACE_PERSISTENCE_REQUIRED|DUAL_BUDGET_RECONCILIATION_REQUIRED|EMERGENCY_PAID_SETTLEMENT_PERSISTENCE_FAILED|EMERGENCY_CONTROL_STATE_UNVERIFIED|EMERGENCY_PAID_OUTCOME_UNKNOWN)$/.test(String(err?.message || ''));
+    const code=isTerminalTyped ? err.message : status===402?'PROVIDER_HTTP_402':status===429?'PROVIDER_HTTP_429':status===503?'PROVIDER_HTTP_503':
       networkError && !controller.signal.aborted ? (networkError.message==='LLM_CALL_TIMEOUT'?'LLM_CALL_TIMEOUT':networkError.name==='AbortError'?'LLM_CALL_ABORTED':'LLM_CALL_FAILED'):
       err.name==='AbortError'?'LLM_CALL_ABORTED':err.name==='TimeoutError'?'LLM_CALL_TIMEOUT':
       /^(LLM_CALL_TIMEOUT|BILLING_BLOCKED|INVALID_PROVIDER_PAYLOAD|PROVIDER_HTTP_\d+)$/.test(err.message)?err.message:'LLM_CALL_FAILED';

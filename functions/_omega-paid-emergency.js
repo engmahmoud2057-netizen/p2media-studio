@@ -17,7 +17,7 @@
  *   5. Never touches `_studio-transport.js` `freeRoute()` — free paths stay 100% locked to `$0.00`.
  */
 
-import { requestContext } from './_studio-transport.js';
+import { recordAuthorizedTransportReceipt, requestContext } from './_studio-transport.js';
 
 export const EMERGENCY_PAID_SANDBASE_MODEL = 'deepseek/deepseek-v4.1-flash';
 export const EMERGENCY_SANDBASE_CHAT_URL = 'https://api.sandbase.ai/v1/chat/completions';
@@ -115,8 +115,8 @@ export async function getEmergencyPaidDailyStatus(db, env = {}, { dayUtc = new D
   await ensureEmergencySpendTable(db);
   const row = await db.prepare(`
     SELECT
-      COALESCE(SUM(CASE WHEN status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED') THEN COALESCE(actual_usd, estimated_usd) ELSE 0 END), 0) AS used_usd,
-      COUNT(CASE WHEN status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED') THEN 1 END) AS calls
+      COALESCE(SUM(CASE WHEN status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED','UNKNOWN_OUTCOME') THEN COALESCE(actual_usd, estimated_usd) ELSE 0 END), 0) AS used_usd,
+      COUNT(CASE WHEN status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED','UNKNOWN_OUTCOME') THEN 1 END) AS calls
     FROM omega_emergency_spend_ledger
     WHERE day_utc = ?
   `).bind(dayUtc).first().catch(() => ({ used_usd: 0, calls: 0 }));
@@ -152,6 +152,7 @@ export async function callEmergencyPaidSandBase(db, env, {
   thinkingLevel = 'medium',
   fetchImpl = null,
   maxTimeoutMs = null,
+  leaseFence = null,
 } = {}) {
   const deny = (code, extra = {}) => ({ ok: false, error_code: code, cost_usd: 0, ...extra });
   const targetModel = EMERGENCY_ALLOWED_MODELS.has(String(modelOverride || '').trim())
@@ -167,14 +168,43 @@ export async function callEmergencyPaidSandBase(db, env, {
   if (!hasMultimodal && !String(prompt || '').trim()) {
     return deny('EMERGENCY_EMPTY_PROMPT');
   }
-  // Enforce kill switch before spending even a fraction of a cent.
-  const ctrl = await db.prepare("SELECT kill_switch_active, omega_enabled FROM omega_control_state WHERE id='global'").first().catch(() => null);
+  // Enforce kill switch FAIL-CLOSED before spending even a fraction of a cent.
+  // A D1 read error is NEVER treated as kill_switch_active=0 (R003 P02 / C24).
+  let ctrl;
+  try {
+    ctrl = await db.prepare("SELECT kill_switch_active, omega_enabled FROM omega_control_state WHERE id='global'").first();
+  } catch (ctrlErr) {
+    return deny('EMERGENCY_CONTROL_STATE_UNVERIFIED', { detail: String(ctrlErr?.message || ctrlErr).slice(0, 120) });
+  }
   if (ctrl && (Number(ctrl.kill_switch_active) !== 0 || Number(ctrl.omega_enabled) !== 1)) {
     return deny('OMEGA_KILL_SWITCH_OR_DISABLED');
   }
 
+  // Pre-dispatch lease fence check (R003 P07): stale workers MUST NOT reserve or dispatch paid egress.
+  if (leaseFence?.idempotencyKey && leaseFence?.owner) {
+    let fenceRow = null;
+    try {
+      fenceRow = await db.prepare(
+        `SELECT correlation_id, status FROM omega_idempotency_keys
+          WHERE idempotency_key = ? AND scope = ? AND channel_id = ? LIMIT 1`
+      ).bind(
+        String(leaseFence.idempotencyKey),
+        String(leaseFence.scope || 'studio_workday_release'),
+        String(leaseFence.channelId || channelId),
+      ).first();
+    } catch {
+      return deny('REVISION_FENCE_LOST');
+    }
+    if (!fenceRow || fenceRow.status !== 'IN_PROGRESS' || fenceRow.correlation_id !== String(leaseFence.owner)) {
+      return deny('REVISION_FENCE_LOST');
+    }
+  }
+
   await ensureEmergencySpendTable(db);
   const liveCtx = requestContext();
+  if (liveCtx?.blocked?.has('api.sandbase.ai')) {
+    return deny('EMERGENCY_PAID_HOST_BLOCKED_402');
+  }
   const remMs = liveCtx ? (104000 - (Date.now() - liveCtx.start)) : null;
   if (liveCtx && remMs < 6000) {
     return deny('EMERGENCY_REQUEST_BUDGET_EXHAUSTED');
@@ -194,7 +224,7 @@ export async function callEmergencyPaidSandBase(db, env, {
     WHERE (
       SELECT COALESCE(SUM(COALESCE(actual_usd, estimated_usd)), 0)
       FROM omega_emergency_spend_ledger
-      WHERE day_utc = ? AND status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED')
+      WHERE day_utc = ? AND status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED','UNKNOWN_OUTCOME')
     ) + ? <= ?
     ON CONFLICT(idempotency_key) DO UPDATE SET
       id = excluded.id,
@@ -251,18 +281,43 @@ export async function callEmergencyPaidSandBase(db, env, {
       ...(jsonMode && !hasMultimodal ? { response_format: { type: 'json_object' } } : {}),
       ...(requestMaxTokens ? { max_tokens: requestMaxTokens } : {}),
     };
-    const resp = await fetchFn(EMERGENCY_SANDBASE_CHAT_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${String(env.SANDBASE_API_KEY).trim()}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(reqTimeoutMs),
-      body: JSON.stringify(body),
-    });
+    const attemptStart = Date.now();
+    let resp;
+    try {
+      resp = await fetchFn(EMERGENCY_SANDBASE_CHAT_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${String(env.SANDBASE_API_KEY).trim()}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(reqTimeoutMs),
+        body: JSON.stringify(body),
+      });
+    } catch (fetchErr) {
+      await recordAuthorizedTransportReceipt({
+        provider: 'sandbase_paid_emergency',
+        model: targetModel,
+        status: null,
+        elapsedMs: Date.now() - attemptStart,
+        error: /Timeout|Abort/i.test(`${fetchErr?.name || ''} ${fetchErr?.message || ''}`) ? 'TIMEOUT_OR_ABORT' : 'TRANSPORT_ERROR',
+        cost: 'COST_UNVERIFIED_POST_DISPATCH',
+        quota: 'UNVERIFIED',
+      });
+      throw fetchErr;
+    }
+    if (resp.status === 402 && liveCtx?.blocked) liveCtx.blocked.add('api.sandbase.ai');
     if (!resp.ok) {
+      await recordAuthorizedTransportReceipt({
+        provider: 'sandbase_paid_emergency',
+        model: targetModel,
+        status: resp.status,
+        elapsedMs: Date.now() - attemptStart,
+        error: `HTTP_${resp.status}`,
+        cost: 'REPORTED_ZERO',
+        quota: resp.status === 429 ? 'RATE_LIMITED' : resp.status === 402 ? 'BILLING_BLOCKED' : 'UNVERIFIED',
+      });
       return { ok: false, status: resp.status };
     }
     const data = await resp.json().catch(() => null);
@@ -280,6 +335,15 @@ export async function callEmergencyPaidSandBase(db, env, {
       : estUsd;
     const actualUsd = reported !== null ? reported : computedEst;
     const responseId = String(data?.id || resp.headers?.get?.('x-request-id') || resId).slice(0, 128);
+    await recordAuthorizedTransportReceipt({
+      provider: 'sandbase_paid_emergency',
+      model: targetModel,
+      status: resp.status,
+      elapsedMs: Date.now() - attemptStart,
+      error: null,
+      cost: reported !== null ? 'PROVIDER_REPORTED_PAID' : 'TOKEN_ESTIMATED_PAID',
+      quota: 'ACCEPTED',
+    });
     return { ok: true, data, text, inTok, outTok, reported, actualUsd, responseId };
   };
 
@@ -343,8 +407,25 @@ export async function callEmergencyPaidSandBase(db, env, {
       return deny('EMERGENCY_PAID_EMPTY_RESPONSE', { cost_usd: actualUsd, response_id: responseId, retried_without_reasoning: retriedWithoutReasoning });
     }
 
-    await db.prepare("UPDATE omega_emergency_spend_ledger SET status='SETTLED', actual_usd=?, cost_source=?, response_id=?, updated_at=? WHERE id=?")
-      .bind(actualUsd, costSource, responseId, new Date().toISOString(), resId).run().catch(() => {});
+    let settledRes = null;
+    try {
+      settledRes = await db.prepare("UPDATE omega_emergency_spend_ledger SET status='SETTLED', actual_usd=?, cost_source=?, response_id=?, updated_at=? WHERE id=?")
+        .bind(actualUsd, costSource, responseId, new Date().toISOString(), resId).run();
+    } catch (settleErr) {
+      return deny('EMERGENCY_PAID_SETTLEMENT_PERSISTENCE_FAILED', {
+        settlement_failed: true,
+        cost_usd: actualUsd,
+        response_id: responseId,
+        detail: String(settleErr?.message || settleErr).slice(0, 140),
+      });
+    }
+    if (!settledRes?.success || Number(settledRes?.meta?.changes || 0) !== 1) {
+      return deny('EMERGENCY_PAID_SETTLEMENT_PERSISTENCE_FAILED', {
+        settlement_failed: true,
+        cost_usd: actualUsd,
+        response_id: responseId,
+      });
+    }
 
     const dailyAfter = await getEmergencyPaidDailyStatus(db, env, { dayUtc });
     await db.prepare(`INSERT INTO omega_audit_log (id, actor, action, channel_id, correlation_id, outcome, detail_json, created_at)
@@ -393,6 +474,20 @@ export async function callEmergencyPaidSandBase(db, env, {
       },
     };
   } catch (err) {
+    const isAmbiguousTimeout = err?.name === 'TimeoutError'
+      || err?.name === 'AbortError'
+      || /timeout|abort/i.test(String(err?.message || ''));
+    if (isAmbiguousTimeout) {
+      // Timeout after dispatch is ambiguous: preserve conservative budget reservation under UNKNOWN_OUTCOME (R003 P06).
+      await db.prepare("UPDATE omega_emergency_spend_ledger SET status='UNKNOWN_OUTCOME', actual_usd=NULL, cost_source=?, updated_at=? WHERE id=?")
+        .bind(String(err?.name || 'TimeoutError').slice(0, 40), new Date().toISOString(), resId).run().catch(() => {});
+      return deny('EMERGENCY_PAID_OUTCOME_UNKNOWN', {
+        ambiguous: true,
+        reserved_usd: estUsd,
+        detail: String(err?.message || err).slice(0, 140),
+        latency_ms: Date.now() - t0,
+      });
+    }
     await db.prepare("UPDATE omega_emergency_spend_ledger SET status='FAILED', actual_usd=0, cost_source=?, updated_at=? WHERE id=?")
       .bind(String(err?.name || 'NETWORK_ERROR').slice(0, 40), new Date().toISOString(), resId).run().catch(() => {});
     return deny('EMERGENCY_PAID_TRANSPORT_ERROR', { detail: String(err?.message || err).slice(0, 140), latency_ms: Date.now() - t0 });

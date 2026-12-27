@@ -415,15 +415,29 @@ export async function writeOmegaAuditLog(db, { actor = 'system', action, channel
 }
 
 /**
- * Atomic Idempotency Key claimer (exactly-once execution barrier).
+ * Atomic Idempotency Key claimer (exactly-once execution barrier with composite channel isolation).
  */
 export async function claimIdempotencyKey(db, { idempotencyKey, scope = 'generic', channelId = '', correlationId = '' } = {}) {
   const key = String(idempotencyKey || '').trim();
   if (!key) throw new Error('OMEGA_IDEMPOTENCY_KEY_REQUIRED');
+  const cleanChannel = String(channelId || '').trim();
   await ensureOmegaTables(db);
   return withDbLock(db, async () => {
     const existing = await db.prepare('SELECT * FROM omega_idempotency_keys WHERE idempotency_key = ?').bind(key).first();
     if (existing) {
+      const existingChannel = String(existing.channel_id || '').trim();
+      if (cleanChannel && existingChannel && existingChannel !== cleanChannel) {
+        return {
+          claimed: false,
+          duplicate: false,
+          scope_denied: true,
+          error_code: 'IDEMPOTENCY_CROSS_SCOPE_DENIED',
+          idempotency_key: key,
+          status: 'SCOPE_DENIED',
+          correlation_id: null,
+          response: null,
+        };
+      }
       return {
         claimed: false,
         duplicate: true,
@@ -438,18 +452,32 @@ export async function claimIdempotencyKey(db, { idempotencyKey, scope = 'generic
     await db.prepare(
       `INSERT INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
        VALUES (?, ?, ?, ?, 'IN_PROGRESS', NULL, ?, ?)`
-    ).bind(key, String(scope), String(channelId), corr, now, now).run();
+    ).bind(key, String(scope), cleanChannel, corr, now, now).run();
     return { claimed: true, duplicate: false, idempotency_key: key, status: 'IN_PROGRESS', correlation_id: corr, response: null };
   });
 }
 
-export async function completeIdempotencyKey(db, { idempotencyKey, status = 'COMPLETED', response = {} } = {}) {
+export async function completeIdempotencyKey(db, { idempotencyKey, status = 'COMPLETED', response = {}, channelId = '', correlationId = '' } = {}) {
   const key = String(idempotencyKey || '').trim();
-  if (!key) return;
+  if (!key) return { ok: false, fenced: false, changes: 0 };
   const now = cairoNow().iso;
-  await db.prepare(
-    'UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ? WHERE idempotency_key = ?'
-  ).bind(String(status), JSON.stringify(response ?? {}), now, key).run();
+  const cleanChannel = String(channelId || '').trim();
+  const cleanCorr = String(correlationId || '').trim();
+  const clauses = ['idempotency_key = ?'];
+  const params = [String(status), JSON.stringify(response ?? {}), now, key];
+  if (cleanChannel) {
+    clauses.push('channel_id = ?');
+    params.push(cleanChannel);
+  }
+  if (cleanCorr) {
+    clauses.push('correlation_id = ?');
+    params.push(cleanCorr);
+  }
+  const res = await db.prepare(
+    `UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ? WHERE ${clauses.join(' AND ')}`
+  ).bind(...params).run();
+  const changes = Number(res?.meta?.changes || 0);
+  return { ok: changes === 1, fenced: Boolean((cleanChannel || cleanCorr) && changes !== 1), changes };
 }
 
 /**

@@ -47,7 +47,8 @@ test('Deployment preflight variable-count check passes with < 50 total estimated
   assert.ok(parsed.bundles.P2MEDIA_TELEGRAM_CONFIG_JSON.bytes < 5000);
   const bundles=[...readFileSync('wrangler.toml','utf8').matchAll(/^P2MEDIA_RUNTIME_CONFIG_JSON = '([^']+)'/gm)].map(m=>parseValidatedConfigJson(m[1]));
   assert.equal(bundles.find(x=>x.P2MEDIA_RUNTIME_ENV==='production').P2MEDIA_RUNCRATE_PUBLIC_FREE_ONLY,'true');
+  assert.equal(bundles.find(x=>x.P2MEDIA_RUNTIME_ENV==='production').P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY,'true');
   assert.equal(bundles.find(x=>x.P2MEDIA_RUNTIME_ENV==='preview').P2MEDIA_RUNCRATE_PUBLIC_FREE_ONLY,undefined);
-  assert.equal(parsed.bundles.P2MEDIA_RUNTIME_CONFIG_JSON.keys_count, 33);
+  assert.equal(parsed.bundles.P2MEDIA_RUNTIME_CONFIG_JSON.keys_count, 34);
   assert.equal(parsed.bundles.P2MEDIA_TELEGRAM_CONFIG_JSON.keys_count, 16);
 });

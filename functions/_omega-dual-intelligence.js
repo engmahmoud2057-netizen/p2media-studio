@@ -1,5 +1,5 @@
 import {deliveryInstructions} from './_workday-delivery.js';
-import {outbound as fetch,requestContext} from './_studio-transport.js';
+import {outbound as fetch, recordAuthorizedTransportReceipt, requestContext} from './_studio-transport.js';
 import { choicePrompt, versePolicy } from './_studio-remediation.js';
 import { inferenceDeadline, inferenceSignal } from './_omega-inference-window.js';
 import {
@@ -2963,7 +2963,17 @@ export async function callBackupGeminiEmergency(db, env, {
   ].filter(Boolean))];
   if (!backupKeys.length || !String(prompt || '').trim()) return null;
   if (isDbAvailable(db)) {
-    const ctrl = await db.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id='global'").first().catch(() => null);
+    let ctrl;
+    try {
+      ctrl = await db.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id='global'").first();
+    } catch (ctrlErr) {
+      // Fail closed on D1 control-state read failure in production or any non-schema DB outage (R003 P02 / C24).
+      const isProd = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
+      if (isProd || !/no such table/i.test(String(ctrlErr?.message || ''))) {
+        return null;
+      }
+      ctrl = null;
+    }
     if (ctrl && Number(ctrl.kill_switch_active) !== 0) return null;
   }
   const liveCtx = requestContext();
@@ -3089,6 +3099,15 @@ export async function callBackupGeminiEmergency(db, env, {
         const outTok = Number(usageMeta.candidatesTokenCount || 0);
         const thoughtTok = Number(usageMeta.thoughtsTokenCount || 0);
         const totalTok = Number(usageMeta.totalTokenCount || (inTok + outTok + thoughtTok));
+        await recordAuthorizedTransportReceipt({
+          provider: 'google_gemini_backup_free',
+          model,
+          status: resp.status,
+          elapsedMs: Date.now() - t0,
+          error: null,
+          cost: 'REPORTED_ZERO',
+          quota: 'ACCEPTED',
+        });
         return {
           ok: true,
           provider: 'google_gemini_backup_free',
@@ -4149,6 +4168,22 @@ export async function executeDualReasoning(db, env = {}, {
       const strictStudioStrongOnly = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
       const studioLiveCtx = requestContext();
       const studioRemMs = studioLiveCtx ? (104000 - (Date.now() - studioLiveCtx.start)) : 90000;
+      const activeLeaseFence = fetchImpl?.__studioLeaseFence || null;
+      const effectiveOperatingMode = ctrl.operating_mode || 'LEGACY';
+      if (activeLeaseFence?.idempotencyKey && activeLeaseFence?.owner && isDbAvailable(db)) {
+        try {
+          const fenceRow = await db.prepare(
+            `SELECT correlation_id, status FROM omega_idempotency_keys
+              WHERE idempotency_key = ? AND scope = ? AND channel_id = ? LIMIT 1`
+          ).bind(activeLeaseFence.idempotencyKey, activeLeaseFence.scope || 'studio_workday_release', activeLeaseFence.channelId || cleanChannel).first();
+          if (!fenceRow || fenceRow.status !== 'IN_PROGRESS' || fenceRow.correlation_id !== activeLeaseFence.owner) {
+            return { ok: false, status: 'REVISION_FENCE_LOST', error_code: 'REVISION_FENCE_LOST', trace_id: traceId, correlation_id: corr };
+          }
+        } catch {
+          return { ok: false, status: 'REVISION_FENCE_LOST', error_code: 'REVISION_FENCE_LOST', trace_id: traceId, correlation_id: corr };
+        }
+      }
+      let paidTerminalFailure = null;
       const tryPaidStudio = async () => {
         try {
           const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
@@ -4179,7 +4214,19 @@ export async function executeDualReasoning(db, env = {}, {
               // keep _studio-transport.js freeRoute() 100% locked to $0.00 while allowing mock fetchImpl in tests.
               fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
               maxTimeoutMs: paidCapMs,
+              leaseFence: activeLeaseFence,
             });
+            if (paid && !paid.ok && ['REVISION_FENCE_LOST', 'EMERGENCY_PAID_SETTLEMENT_PERSISTENCE_FAILED', 'EMERGENCY_CONTROL_STATE_UNVERIFIED'].includes(paid.error_code)) {
+              paidTerminalFailure = {
+                ok: false,
+                status: paid.error_code,
+                error_code: paid.error_code,
+                trace_id: traceId,
+                correlation_id: corr,
+                llm_calls: attempts() + (paid.settlement_failed ? 1 : 0),
+              };
+              return paidTerminalFailure;
+            }
             if (paid?.ok && paid.text) {
               const reason = typeof statusOrReason === 'number' ? 'SANDBASE_HTTP_' + statusOrReason : statusOrReason;
               const persisted = await writeDualTrace(db, {
@@ -4187,9 +4234,9 @@ export async function executeDualReasoning(db, env = {}, {
                 capability, provider: paid.provider, model: paid.model, responseId: paid.provider_response.response_id,
                 latencyMs: paid.latency_ms, usage: paid.provider_response.usage, failoverTriggered: true,
                 provenanceClass: 'PARTIAL_OMEGA', fallbackReason: `EMERGENCY_PAID_AFTER:${reason}`,
-                operatingMode: ctrl.operating_mode, correlationId: corr, llmCalls: attempts() + 1, executed: true,
+                operatingMode: effectiveOperatingMode, correlationId: corr, llmCalls: attempts() + 1, executed: true,
               });
-              if (!persisted) return { ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED' };
+              if (!persisted) return { ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED', trace_id: traceId, correlation_id: corr };
               return { ...paid, failover_triggered: true, failover_reason: `EMERGENCY_PAID_AFTER:${reason}`, trace_id: traceId, correlation_id: corr, llm_calls: attempts() + 1 };
             }
           }
@@ -4216,9 +4263,9 @@ export async function executeDualReasoning(db, env = {}, {
             capability, provider: gemBackup.provider, model: gemBackup.model, responseId: gemBackup.provider_response.response_id,
             latencyMs: gemBackup.latency_ms, usage: gemBackup.provider_response.usage, failoverTriggered: true,
             provenanceClass: 'PARTIAL_OMEGA', fallbackReason: `EMERGENCY_BACKUP_GEMINI_AFTER:${reason}`,
-            operatingMode: ctrl.operating_mode, correlationId: corr, llmCalls: attempts() + 1, executed: true,
+            operatingMode: effectiveOperatingMode, correlationId: corr, llmCalls: attempts() + 1, executed: true,
           });
-          if (!persisted) return { ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED' };
+          if (!persisted) return { ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED', trace_id: traceId, correlation_id: corr };
           return { ...gemBackup, failover_triggered: true, failover_reason: `EMERGENCY_BACKUP_GEMINI_AFTER:${reason}`, trace_id: traceId, correlation_id: corr, llm_calls: attempts() + 1 };
         }
       }
@@ -4234,9 +4281,9 @@ export async function executeDualReasoning(db, env = {}, {
         const persisted=await writeDualTrace(db,{executionId:traceId,employeeId:canonEmp.id,channelId:cleanChannel,
           capability,provider:backup.provider,model:backup.model,responseId:backup.provider_response.response_id,
           latencyMs:backup.latency_ms,usage:backup.provider_response.usage,failoverTriggered:true,
-          provenanceClass:'PARTIAL_OMEGA',fallbackReason:reason,operatingMode:ctrl.operating_mode,
+          provenanceClass:'PARTIAL_OMEGA',fallbackReason:reason,operatingMode:effectiveOperatingMode,
           correlationId:corr,llmCalls:attempts()+1,executed:true});
-        if (!persisted) return {ok:false,status:'DUAL_TRACE_PERSISTENCE_REQUIRED'};
+        if (!persisted) return {ok:false,status:'DUAL_TRACE_PERSISTENCE_REQUIRED',trace_id:traceId,correlation_id:corr};
         return {...backup,failover_triggered:true,failover_reason:reason,trace_id:traceId,correlation_id:corr,llm_calls:attempts()+1};
       }
     }

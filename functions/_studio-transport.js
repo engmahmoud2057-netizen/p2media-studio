@@ -18,6 +18,26 @@ export async function receipt(ctx,position,provider,model,status,ms,error,cost,q
     VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),ctx.id,position,provider,model||null,status??null,
       ms,error||null,cost||'COST_UNREPORTED',quota||null).run();
 }
+export async function recordAuthorizedTransportReceipt({
+  provider,
+  model = null,
+  status = null,
+  elapsedMs = 0,
+  error = null,
+  cost = 'COST_UNREPORTED',
+  quota = null,
+} = {}) {
+  const ctx = requestContext();
+  if (!ctx?.env?.DB) return { recorded: false, reason: 'NO_REQUEST_CONTEXT' };
+  const pos = ++ctx.count;
+  const safeModel = typeof model === 'string' && /^[a-z0-9_.:/-]{1,80}$/i.test(model) ? model : null;
+  try {
+    await receipt(ctx, pos, String(provider || 'authorized'), safeModel, status, Math.max(0, Number(elapsedMs) || 0), error, cost, quota);
+    return { recorded: true, position: pos };
+  } catch (err) {
+    return { recorded: false, reason: 'TRANSPORT_RECEIPT_WRITE_FAILED', detail: String(err?.message || err).slice(0, 120) };
+  }
+}
 export async function outbound(input,init={}) {
   const ctx=requestContext();
   if(!ctx) return globalThis.fetch(input,init);

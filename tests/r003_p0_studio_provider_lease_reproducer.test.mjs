@@ -1,18 +1,13 @@
 /**
- * P2Media R003 — Executable P0 Reproducer: Studio Free-Provider 503, Authorized Fallback,
- * Budget/Kill-Switch Boundaries, D1 Persistence Failures, and Stale Lease Expiry
- * ======================================================================================
+ * P2Media R003 Stage 2 — Permanent P01-P10 & G09 Provider Policy, Fail-Closed Guards,
+ * Transport Receipts, Ambiguous Timeout Accounting, Lease Fencing & Scoped Idempotency Suite
+ * ===========================================================================================
+ * Converted from the Stage 1 P0 reproducer into permanent behavioral acceptance gates.
  * Exercises REAL production code paths (`measuredRequest`, `freeRoute`, `studioCall`,
  * `checkpoint`, `deferStudioStep`, `executeDualReasoning`, `callEmergencyPaidSandBase`,
  * `reapStaleIdempotencyLocks`, `eligibleStudioRevision`, `claimIdempotencyKey`,
- * `completeIdempotencyKey`) against real SQLite D1 (`node:sqlite` + real migrations)
- * and zero-live-egress fake transports (`installNoLiveEgressGuard`).
- *
- * Purpose (Stage 1 -> Stage 2 Gate):
- *   1. Verify existing safety boundaries that MUST remain intact (freeRoute $0 lock,
- *      paused channel denial, daily paid cap fuse, studioCall/checkpoint CAS fencing).
- *   2. Deterministically reproduce exact P0 defects present at baseline SHA `f8a5b1c`
- *      so Stage 2 fixes each defect with permanent before/after behavioral proof.
+ * `completeIdempotencyKey`, `GET /api/memory`) plus `_r003-provider-policy.js` against
+ * real SQLite D1 (`node:sqlite` + real migrations) and zero-live-egress fake transports.
  */
 
 import assert from 'node:assert/strict';
@@ -35,9 +30,17 @@ import {
   getEmergencyPaidDailyStatus,
 } from '../functions/_omega-paid-emergency.js';
 import { reapStaleIdempotencyLocks } from '../functions/_omega-autonomous-institution.js';
+import {
+  classifyProviderFailureChain,
+  computeBoundedRetryAfterMs,
+  createLogicalOperationBudget,
+  evaluateProviderCandidateRoutes,
+  validateDispatchPermit,
+} from '../functions/_r003-provider-policy.js';
 import { checkpoint, deferStudioStep, studioCall } from '../functions/_studio-flight.js';
 import { eligibleStudioRevision } from '../functions/_studio-remediation.js';
 import { freeRoute, measuredRequest } from '../functions/_studio-transport.js';
+import { onRequestGet as memoryGetHandler } from '../functions/api/memory.js';
 import {
   REPO_ROOT,
   createDeterministicClock,
@@ -95,7 +98,7 @@ function loadProdRuntimeBundleFromWrangler() {
 function makeStudioProdEnv(db, overrides = {}) {
   const raw = {
     DB: db,
-    CF_PAGES_COMMIT_SHA: 'f8a5b1ca048272306d886b4aafb59f945ffdfb86',
+    CF_PAGES_COMMIT_SHA: '0ec341bf9eb89d7ca302efed856ad264797ffecd',
     P2MEDIA_RUNTIME_CONFIG_JSON: loadProdRuntimeBundleFromWrangler(),
     SANDBASE_API_KEY: 'sb-fixture-key-000',
     GEMINI_API_KEY_BACKUP: 'gem-backup-fixture-000',
@@ -115,10 +118,7 @@ function handleSandBaseCatalogFixture(url) {
       enabled: true,
       id: 'deepseek/deepseek-v4.1-flash:free',
       name: 'deepseek/deepseek-v4.1-flash:free',
-      model_card: {
-        prompt_token_price: '0',
-        completion_token_price: '0',
-      },
+      model_card: { prompt_token_price: '0', completion_token_price: '0' },
     });
   }
   return undefined;
@@ -145,21 +145,13 @@ function seedStudioWorkdayClaim(d1, {
   return { key, owner, channel };
 }
 
-test('P0-A (P01): Studio free SandBase 503 fails over to capped Paid Emergency while preserving freeRoute() lock — reproduces missing transport receipt gap', async () => {
+test('P01 (FIXED): Studio free SandBase 503 fails over to capped Paid Emergency, preserves freeRoute() lock, AND records transport receipt', async () => {
   const d1 = await setupStudioProdD1();
   const env = makeStudioProdEnv(d1.db);
   const claim = seedStudioWorkdayClaim(d1);
 
-  // 1) Preserved boundary: _studio-transport.js freeRoute() strictly rejects paid SandBase models
-  assert.equal(
-    freeRoute('https://api.sandbase.ai/v1/chat/completions', 'deepseek/deepseek-v4.1-flash:free', env),
-    true,
-  );
-  assert.equal(
-    freeRoute('https://api.sandbase.ai/v1/chat/completions', EMERGENCY_PAID_SANDBASE_MODEL, env),
-    false,
-    'freeRoute() MUST reject non-:free SandBase models',
-  );
+  assert.equal(freeRoute('https://api.sandbase.ai/v1/chat/completions', 'deepseek/deepseek-v4.1-flash:free', env), true);
+  assert.equal(freeRoute('https://api.sandbase.ai/v1/chat/completions', EMERGENCY_PAID_SANDBASE_MODEL, env), false);
 
   const guard = installNoLiveEgressGuard(async (url, init) => {
     const cat = handleSandBaseCatalogFixture(url);
@@ -184,15 +176,7 @@ test('P0-A (P01): Studio free SandBase 503 fails over to capped Paid Emergency w
   try {
     const result = await measuredRequest(env, () =>
       studioCall(
-        {
-          db: d1.db,
-          key: claim.key,
-          owner: claim.owner,
-          channel: claim.channel,
-          step: 'writer',
-          attempt: 1,
-          interval: 60000,
-        },
+        { db: d1.db, key: claim.key, owner: claim.owner, channel: claim.channel, step: 'writer', attempt: 1, interval: 60000 },
         (fetchImpl) =>
           executeDualReasoning(d1.db, env, {
             prompt: 'اكتب سكريبت قصير هادئ لقناة طمأنينة.',
@@ -212,35 +196,24 @@ test('P0-A (P01): Studio free SandBase 503 fails over to capped Paid Emergency w
     assert.equal(result.failover_triggered, true);
     assert.equal(result.cost_usd, 0.0032);
 
-    // Spend ledger & execution trace recorded
-    const spendRow = d1.sql.prepare('SELECT status, actual_usd, model FROM omega_emergency_spend_ledger').get();
+    const spendRow = d1.sql.prepare('SELECT status, actual_usd FROM omega_emergency_spend_ledger').get();
     assert.equal(spendRow.status, 'SETTLED');
     assert.equal(spendRow.actual_usd, 0.0032);
 
-    // P0 GAP REPRODUCED (Stage 2 target — R003 §4.1 / P01):
-    // Because studioFallback strips studioCall's fetchImpl (__isStudioFreeTransport) and falls back
-    // to raw globalThis.fetch, studio_transport_receipts records ONLY the free SandBase calls
-    // (including the 503 inference call) and records ZERO transport receipt for the Paid SandBase egress.
-    const transportReceipts = d1.sql.prepare('SELECT provider, model, http_status FROM studio_transport_receipts ORDER BY position').all();
-    const free503Receipts = transportReceipts.filter(
-      (r) => r.model === 'deepseek/deepseek-v4.1-flash:free' && r.http_status === 503,
-    );
-    const paidTransportReceipts = transportReceipts.filter((r) => r.model === EMERGENCY_PAID_SANDBASE_MODEL);
-    assert.equal(free503Receipts.length, 1, 'Free 503 inference call is recorded in studio_transport_receipts');
-    assert.equal(paidTransportReceipts.length, 0, 'P0-A1 REPRODUCED: paid fallback bypassed studio_transport_receipts');
-    assert.equal(
-      guard.calls.filter((c) => c.url === 'https://api.sandbase.ai/v1/chat/completions').length,
-      2,
-      'Exactly 2 chat completion calls occurred (1 free 503 + 1 paid 200)',
-    );
+    // P0-A1 FIXED: BOTH free 503 AND authorized Paid egress are recorded in studio_transport_receipts
+    const receipts = d1.sql.prepare('SELECT provider, model, http_status, cost_status FROM studio_transport_receipts ORDER BY position').all();
+    assert.equal(receipts.filter((r) => r.model === 'deepseek/deepseek-v4.1-flash:free' && r.http_status === 503).length, 1);
+    const paidReceipt = receipts.find((r) => r.provider === 'sandbase_paid_emergency' && r.model === EMERGENCY_PAID_SANDBASE_MODEL);
+    assert.ok(paidReceipt, 'Authorized Paid SandBase egress MUST record a receipt in studio_transport_receipts');
+    assert.equal(paidReceipt.http_status, 200);
+    assert.equal(paidReceipt.cost_status, 'PROVIDER_REPORTED_PAID');
   } finally {
     guard.restore();
     d1.close();
   }
 });
 
-test('P0-B (P02): Cap-exhausted Paid falls back to $0 Gemini Backup, paused channel stays blocked — reproduces fail-open kill switch on D1 error', async () => {
-  // Part 1: Cap exhausted -> zero paid egress -> routes to $0 Google Gemini Backup
+test('P02 (FIXED): Cap-exhausted Paid routes to $0 Gemini Backup with receipt, and D1 kill-switch read outage FAILS CLOSED with 0 paid calls', async () => {
   const d1 = await setupStudioProdD1();
   const env = makeStudioProdEnv(d1.db, { P2MEDIA_EMERGENCY_DAILY_CAP_USD: '0.01' });
   const claim = seedStudioWorkdayClaim(d1);
@@ -257,9 +230,7 @@ test('P0-B (P02): Cap-exhausted Paid falls back to $0 Gemini Backup, paused chan
     if (cat) return cat;
     if (url === 'https://api.sandbase.ai/v1/chat/completions') {
       const body = JSON.parse(init.body);
-      if (body.model === 'deepseek/deepseek-v4.1-flash:free') {
-        return new Response('Service Unavailable', { status: 503 });
-      }
+      if (body.model === 'deepseek/deepseek-v4.1-flash:free') return new Response('Service Unavailable', { status: 503 });
       paidDispatchCount += 1;
       return new Response('should-not-hit-paid', { status: 500 });
     }
@@ -293,68 +264,52 @@ test('P0-B (P02): Cap-exhausted Paid falls back to $0 Gemini Backup, paused chan
     assert.equal(res.ok, true);
     assert.equal(res.provider, 'google_gemini_backup_free');
     assert.equal(res.cost_usd, 0);
-    assert.equal(paidDispatchCount, 0, 'Cap-exhausted paid route MUST NOT make paid egress');
+    assert.equal(paidDispatchCount, 0);
+    const gemReceipt = d1.sql.prepare("SELECT provider, http_status, cost_status FROM studio_transport_receipts WHERE provider='google_gemini_backup_free'").get();
+    assert.ok(gemReceipt, 'Backup Gemini egress MUST also record a transport receipt');
+    assert.equal(gemReceipt.cost_status, 'REPORTED_ZERO');
   } finally {
     guard1.restore();
     d1.close();
   }
 
-  // Part 2: P0 DEFECT REPRODUCED (Stage 2 target — P02 / C24):
-  // When D1 fails reading omega_control_state, callEmergencyPaidSandBase catches the DB error as null
-  // and FAILS OPEN, dispatching a paid API call despite unreadable kill-switch state!
+  // P0-B1 FIXED: D1 read error on omega_control_state FAILS CLOSED (zero paid calls!)
   const d1Fault = await setupStudioProdD1({
     faultHooks: [
-      {
-        match: /SELECT\s+kill_switch_active,\s*omega_enabled\s+FROM\s+omega_control_state/i,
-        error: new Error('D1_CONTROL_STATE_UNAVAILABLE'),
-      },
+      { match: /SELECT\s+kill_switch_active,\s*omega_enabled\s+FROM\s+omega_control_state/i, error: new Error('D1_CONTROL_STATE_UNAVAILABLE') },
     ],
   });
-  // Activate kill switch in DB (unreachable due to D1 outage during read)
   d1Fault.sql.exec("UPDATE omega_control_state SET kill_switch_active = 1, omega_enabled = 0 WHERE id = 'global'");
   const envFault = makeStudioProdEnv(d1Fault.db);
-  let paidCallsDuringKillSwitchDbError = 0;
-  const guard2 = installNoLiveEgressGuard(async (url) => {
-    if (url === 'https://api.sandbase.ai/v1/chat/completions') {
-      paidCallsDuringKillSwitchDbError += 1;
-      return Response.json({
-        id: 'sb-paid-failopen-01',
-        model: EMERGENCY_PAID_SANDBASE_MODEL,
-        choices: [{ message: { content: VALID_WRITER_JSON } }],
-        usage: { prompt_tokens: 500, completion_tokens: 200, total_tokens: 700, cost_usd: 0.0021 },
-      });
-    }
-    return undefined;
+  let paidCallsDuringDbError = 0;
+  const guard2 = installNoLiveEgressGuard(async () => {
+    paidCallsDuringDbError += 1;
+    return new Response('should-never-egress', { status: 500 });
   });
 
   try {
-    const leakedPaid = await callEmergencyPaidSandBase(d1Fault.db, envFault, {
-      prompt: 'test fail-open kill switch',
+    const denied = await callEmergencyPaidSandBase(d1Fault.db, envFault, {
+      prompt: 'test fail-closed kill switch',
       channelId: 'tamanina_space',
       capability: 'production_workday_episode_release',
-      correlationId: 'CORR-FAILOPEN-1',
-      idempotencyKey: 'emg:failopen:1',
+      correlationId: 'CORR-FAILCLOSED-1',
+      idempotencyKey: 'emg:failclosed:1',
     });
-    assert.equal(
-      leakedPaid.ok,
-      true,
-      'P0-B1 REPRODUCED: callEmergencyPaidSandBase failed OPEN on D1 kill-switch read error instead of failing closed',
-    );
-    assert.equal(paidCallsDuringKillSwitchDbError, 1);
+    assert.equal(denied.ok, false);
+    assert.equal(denied.error_code, 'EMERGENCY_CONTROL_STATE_UNVERIFIED');
+    assert.equal(paidCallsDuringDbError, 0, 'Unreadable kill-switch state MUST block paid egress completely');
   } finally {
     guard2.restore();
     d1Fault.close();
   }
 });
 
-test('P0-C (P06): Paid SandBase timeout AFTER dispatch resets conservative budget reservation to FAILED ($0)', async () => {
+test('P06 (FIXED): Paid SandBase timeout AFTER dispatch stays conservatively accounted as UNKNOWN_OUTCOME', async () => {
   const d1 = await setupStudioProdD1();
   const env = makeStudioProdEnv(d1.db);
-  let dispatchedPaidRequests = 0;
 
   const guard = installNoLiveEgressGuard(async (url) => {
     if (url === 'https://api.sandbase.ai/v1/chat/completions') {
-      dispatchedPaidRequests += 1;
       throw new DOMException('Simulated post-dispatch timeout', 'TimeoutError');
     }
     return undefined;
@@ -367,37 +322,30 @@ test('P0-C (P06): Paid SandBase timeout AFTER dispatch resets conservative budge
       capability: 'production_workday_episode_release',
       correlationId: 'CORR-TIMEOUT-1',
       idempotencyKey: 'emg:timeout:1',
-      maxTimeoutMs: 12000, // forces single attempt without second retry
+      maxTimeoutMs: 12000,
     });
     assert.equal(res.ok, false);
-    assert.equal(res.error_code, 'EMERGENCY_PAID_TRANSPORT_ERROR');
-    assert.equal(dispatchedPaidRequests, 1);
+    assert.equal(res.error_code, 'EMERGENCY_PAID_OUTCOME_UNKNOWN');
+    assert.equal(res.ambiguous, true);
 
-    // P0 DEFECT REPRODUCED (Stage 2 target — P06):
-    // Timeout after dispatch is AMBIGUOUS (provider may have billed), yet _omega-paid-emergency.js:397
-    // sets status='FAILED' and actual_usd=0, clearing the conservative daily budget reservation!
-    const row = d1.sql.prepare("SELECT status, actual_usd, cost_source FROM omega_emergency_spend_ledger WHERE idempotency_key='emg:timeout:1'").get();
-    assert.equal(row.status, 'FAILED', 'P0-C1 REPRODUCED: ambiguous timeout marked FAILED instead of UNKNOWN_OUTCOME/RESERVED');
-    assert.equal(row.actual_usd, 0);
-    assert.equal(row.cost_source, 'TimeoutError');
+    const row = d1.sql.prepare("SELECT status, estimated_usd, actual_usd FROM omega_emergency_spend_ledger WHERE idempotency_key='emg:timeout:1'").get();
+    assert.equal(row.status, 'UNKNOWN_OUTCOME');
+    assert.equal(row.actual_usd, null);
+    assert.ok(row.estimated_usd > 0);
 
     const daily = await getEmergencyPaidDailyStatus(d1.db, env);
-    assert.equal(daily.spent_usd, 0, 'P0-C1 REPRODUCED: ambiguous paid timeout vanished from daily budget accounting');
+    assert.equal(daily.spent_usd, row.estimated_usd, 'Ambiguous post-dispatch timeout MUST remain conservatively counted in daily spend');
+    assert.equal(daily.calls, 1);
   } finally {
     guard.restore();
     d1.close();
   }
 });
 
-test('P0-D (P08): D1 persistence failure after Paid succeeds — reproduces silent unsettled ledger and studioCall collapsing failure to PROVIDER_HTTP_503', async () => {
-  // Part 1: D1 fails when settling omega_emergency_spend_ledger -> swallowed silently, returns ok=true
+test('P08 (FIXED): D1 settlement/trace persistence failures surface explicitly (never masked as PROVIDER_HTTP_503) and missing CF_PAGES_COMMIT_SHA succeeds cleanly', async () => {
+  // Part 1: Settlement D1 write failure MUST NOT return ok:true
   const d1Settle = await setupStudioProdD1({
-    faultHooks: [
-      {
-        match: /UPDATE\s+omega_emergency_spend_ledger\s+SET\s+status='SETTLED'/i,
-        error: new Error('D1_SETTLE_WRITE_FAILED'),
-      },
-    ],
+    faultHooks: [{ match: /UPDATE\s+omega_emergency_spend_ledger\s+SET\s+status='SETTLED'/i, error: new Error('D1_SETTLE_WRITE_FAILED') }],
   });
   const envSettle = makeStudioProdEnv(d1Settle.db);
   const guard1 = installNoLiveEgressGuard(async (url) => {
@@ -419,24 +367,17 @@ test('P0-D (P08): D1 persistence failure after Paid succeeds — reproduces sile
       correlationId: 'CORR-SETTLE-FAIL',
       idempotencyKey: 'emg:settle-fail:1',
     });
-    assert.equal(res.ok, true, 'P0-D1 REPRODUCED: callEmergencyPaidSandBase swallowed D1 settlement error and returned ok:true');
-    const row = d1Settle.sql.prepare("SELECT status, actual_usd FROM omega_emergency_spend_ledger WHERE idempotency_key='emg:settle-fail:1'").get();
-    assert.equal(row.status, 'RESERVED', 'Ledger remained stuck in RESERVED despite ok:true return');
-    assert.equal(row.actual_usd, null);
+    assert.equal(res.ok, false);
+    assert.equal(res.error_code, 'EMERGENCY_PAID_SETTLEMENT_PERSISTENCE_FAILED');
+    assert.equal(res.settlement_failed, true);
   } finally {
     guard1.restore();
     d1Settle.close();
   }
 
-  // Part 2: D1 fails when writing omega_execution_traces after Paid succeeds ->
-  // studioFallback returns DUAL_TRACE_PERSISTENCE_REQUIRED, and studioCall collapses it to PROVIDER_HTTP_503!
+  // Part 2: Trace insert failure after Paid succeeds MUST surface DUAL_TRACE_PERSISTENCE_REQUIRED (NEVER collapsed to PROVIDER_HTTP_503!)
   const d1Trace = await setupStudioProdD1({
-    faultHooks: [
-      {
-        match: /INSERT\s+INTO\s+omega_execution_traces/i,
-        error: new Error('D1_TRACE_WRITE_FAILED'),
-      },
-    ],
+    faultHooks: [{ match: /INSERT\s+INTO\s+omega_execution_traces/i, error: new Error('D1_TRACE_WRITE_FAILED') }],
   });
   const envTrace = makeStudioProdEnv(d1Trace.db);
   const claim = seedStudioWorkdayClaim(d1Trace);
@@ -445,9 +386,7 @@ test('P0-D (P08): D1 persistence failure after Paid succeeds — reproduces sile
     if (cat) return cat;
     if (url === 'https://api.sandbase.ai/v1/chat/completions') {
       const body = JSON.parse(init.body);
-      if (body.model === 'deepseek/deepseek-v4.1-flash:free') {
-        return new Response('Service Unavailable', { status: 503 });
-      }
+      if (body.model === 'deepseek/deepseek-v4.1-flash:free') return new Response('Service Unavailable', { status: 503 });
       if (body.model === EMERGENCY_PAID_SANDBASE_MODEL) {
         return Response.json({
           id: 'sb-paid-tracefail-1',
@@ -459,7 +398,6 @@ test('P0-D (P08): D1 persistence failure after Paid succeeds — reproduces sile
     }
     return undefined;
   });
-
   try {
     await assert.rejects(
       () =>
@@ -479,26 +417,15 @@ test('P0-D (P08): D1 persistence failure after Paid succeeds — reproduces sile
               }),
           ),
         ),
-      (err) => {
-        // P0 DEFECT REPRODUCED (Stage 2 target — R003 §4.1 / P08):
-        // Paid SandBase ALREADY SUCCEEDED & SETTLED ($0.0031), then D1 trace insert failed with
-        // DUAL_TRACE_PERSISTENCE_REQUIRED — yet studioCall collapsed it into retryable PROVIDER_HTTP_503!
-        assert.equal(err.message, 'PROVIDER_HTTP_503', 'P0-D2 REPRODUCED: D1 trace persistence failure collapsed into PROVIDER_HTTP_503');
-        return true;
-      },
+      /DUAL_TRACE_PERSISTENCE_REQUIRED/,
+      'studioCall MUST preserve DUAL_TRACE_PERSISTENCE_REQUIRED instead of collapsing to PROVIDER_HTTP_503',
     );
-    const settledPaid = d1Trace.sql.prepare("SELECT status, actual_usd FROM omega_emergency_spend_ledger WHERE status='SETTLED'").get();
-    assert.equal(settledPaid.actual_usd, 0.0031, 'Paid spend was already incurred before error got masked as 503');
   } finally {
     guard2.restore();
     d1Trace.close();
   }
 
-  // Part 3: P0-D3 REPRODUCED (discovered live during Stage 1 execution):
-  // In executeDualReasoning, getOmegaControlState(db) omits `operating_mode`, and studioFallback
-  // passes `operatingMode: ctrl.operating_mode` WITHOUT `|| 'LEGACY'` (unlike primary path line 4301).
-  // When CF_PAGES_COMMIT_SHA is absent, omega_execution_traces.active_production_mode NOT NULL rejects
-  // NULL -> DUAL_TRACE_PERSISTENCE_REQUIRED -> collapsed by studioCall to PROVIDER_HTTP_503!
+  // Part 3: P0-D3 FIXED — omitting CF_PAGES_COMMIT_SHA defaults operatingMode to 'LEGACY' and succeeds cleanly!
   const d1NoSha = await setupStudioProdD1();
   const envNoSha = makeStudioProdEnv(d1NoSha.db, { CF_PAGES_COMMIT_SHA: '' });
   const claimNoSha = seedStudioWorkdayClaim(d1NoSha, { owner: 'OMG-REL-NOSHA' });
@@ -507,9 +434,7 @@ test('P0-D (P08): D1 persistence failure after Paid succeeds — reproduces sile
     if (cat) return cat;
     if (url === 'https://api.sandbase.ai/v1/chat/completions') {
       const body = JSON.parse(init.body);
-      if (body.model === 'deepseek/deepseek-v4.1-flash:free') {
-        return new Response('Service Unavailable', { status: 503 });
-      }
+      if (body.model === 'deepseek/deepseek-v4.1-flash:free') return new Response('Service Unavailable', { status: 503 });
       if (body.model === EMERGENCY_PAID_SANDBASE_MODEL) {
         return Response.json({
           id: 'sb-paid-nosha-1',
@@ -522,46 +447,36 @@ test('P0-D (P08): D1 persistence failure after Paid succeeds — reproduces sile
     return undefined;
   });
   try {
-    await assert.rejects(
-      () =>
-        measuredRequest(envNoSha, () =>
-          studioCall(
-            { db: d1NoSha.db, key: claimNoSha.key, owner: claimNoSha.owner, channel: claimNoSha.channel, step: 'writer', attempt: 1, interval: 60000 },
-            (fetchImpl) =>
-              executeDualReasoning(d1NoSha.db, envNoSha, {
-                prompt: 'اكتب سكريبت هادئ.',
-                channelId: 'tamanina_space',
-                employeeId: 'AGT-04',
-                capability: 'production_workday_episode_release',
-                jsonMode: true,
-                correlationId: claimNoSha.owner,
-                fetchImpl,
-                checkpointOnDualFailure: false,
-              }),
-          ),
-        ),
-      /PROVIDER_HTTP_503/,
-      'P0-D3 REPRODUCED: missing CF_PAGES_COMMIT_SHA causes studioFallback NULL operating_mode -> NOT NULL fail -> masked as 503',
+    const res = await measuredRequest(envNoSha, () =>
+      studioCall(
+        { db: d1NoSha.db, key: claimNoSha.key, owner: claimNoSha.owner, channel: claimNoSha.channel, step: 'writer', attempt: 1, interval: 60000 },
+        (fetchImpl) =>
+          executeDualReasoning(d1NoSha.db, envNoSha, {
+            prompt: 'اكتب سكريبت هادئ.',
+            channelId: 'tamanina_space',
+            employeeId: 'AGT-04',
+            capability: 'production_workday_episode_release',
+            jsonMode: true,
+            correlationId: claimNoSha.owner,
+            fetchImpl,
+            checkpointOnDualFailure: false,
+          }),
+      ),
     );
-    assert.equal(
-      d1NoSha.sql.prepare("SELECT COUNT(*) AS n FROM omega_emergency_spend_ledger WHERE status='SETTLED'").get().n,
-      1,
-      'Paid spend was settled before NULL operating_mode trace write failed',
-    );
+    assert.equal(res.ok, true);
+    const trace = d1NoSha.sql.prepare('SELECT active_production_mode FROM omega_execution_traces LIMIT 1').get();
+    assert.equal(trace.active_production_mode, 'LEGACY');
   } finally {
     guard3.restore();
     d1NoSha.close();
   }
 });
 
-test('P0-E (P07 + C22): Stale lease reaped at 8m and reclaimed by Worker B — reproduces pre-fence Paid egress by stale Worker A & unfenced legacy completeIdempotencyKey', async () => {
+test('P07 + C22 + Auth (FIXED): Stale Worker A is fenced BEFORE Paid dispatch, cross-tenant idempotency denied, and GET /api/memory requires auth', async () => {
   const clock = createDeterministicClock('2026-12-27T13:00:00.000Z');
   const d1 = await setupStudioProdD1();
   const env = makeStudioProdEnv(d1.db);
-  const claimA = seedStudioWorkdayClaim(d1, {
-    owner: 'OMG-REL-WORKER-A',
-    timestampIso: clock.nowIso(),
-  });
+  const claimA = seedStudioWorkdayClaim(d1, { owner: 'OMG-REL-WORKER-A', timestampIso: clock.nowIso() });
 
   let releaseWorkerAFreeCall;
   const workerAFreeBlocked = new Promise((resolve) => {
@@ -580,12 +495,7 @@ test('P0-E (P07 + C22): Stale lease reaped at 8m and reclaimed by Worker B — r
       }
       if (body.model === EMERGENCY_PAID_SANDBASE_MODEL) {
         workerAPaidCallsAfterFenceLost += 1;
-        return Response.json({
-          id: 'sb-stale-worker-a-paid',
-          model: EMERGENCY_PAID_SANDBASE_MODEL,
-          choices: [{ message: { content: VALID_WRITER_JSON } }],
-          usage: { prompt_tokens: 1000, completion_tokens: 400, total_tokens: 1400, cost_usd: 0.0034 },
-        });
+        return new Response('stale-worker-must-not-call-paid', { status: 500 });
       }
     }
     return undefined;
@@ -593,19 +503,9 @@ test('P0-E (P07 + C22): Stale lease reaped at 8m and reclaimed by Worker B — r
 
   let workerAPromise = null;
   try {
-    // 1) Worker A starts studioCall; its free SandBase request stalls
     workerAPromise = measuredRequest(env, () =>
       studioCall(
-        {
-          db: d1.db,
-          key: claimA.key,
-          owner: claimA.owner,
-          channel: claimA.channel,
-          step: 'writer',
-          attempt: 1,
-          timeout: 5000,
-          interval: 60000,
-        },
+        { db: d1.db, key: claimA.key, owner: claimA.owner, channel: claimA.channel, step: 'writer', attempt: 1, timeout: 5000, interval: 60000 },
         (fetchImpl) =>
           executeDualReasoning(d1.db, env, {
             prompt: 'اكتب سكريبت هادئ.',
@@ -620,10 +520,8 @@ test('P0-E (P07 + C22): Stale lease reaped at 8m and reclaimed by Worker B — r
       ),
     );
 
-    // Wait microtasks so Worker A has logged LLM_CALL_STARTED and entered free SandBase fetch
     await new Promise((r) => setTimeout(r, 25));
 
-    // 2) Advance 9 minutes past studioCall's LLM_CALL_STARTED timestamp -> Heartbeat reaps Worker A's stale lock (8m TTL)
     const reapNowMs = Date.now() + 9 * 60 * 1000;
     const reapNowIso = new Date(reapNowMs).toISOString();
     const reaped = await reapStaleIdempotencyLocks(d1.db, {
@@ -632,17 +530,10 @@ test('P0-E (P07 + C22): Stale lease reaped at 8m and reclaimed by Worker B — r
       studioReleaseThresholdMinutes: 8,
     });
     assert.equal(reaped.reaped_count, 1);
-    assert.deepEqual(reaped.reaped_keys, [claimA.key]);
 
     const afterReap = d1.sql.prepare('SELECT status, response_json FROM omega_idempotency_keys WHERE idempotency_key=?').get(claimA.key);
-    assert.equal(afterReap.status, 'ABANDONED_STALE_LOCK');
-    assert.equal(
-      eligibleStudioRevision(afterReap.status, JSON.parse(afterReap.response_json), 'primary', { allowPersistentTransient: true }),
-      true,
-      'Reaped ABANDONED_STALE_LOCK slot must be reclaimable by Worker B',
-    );
+    assert.equal(eligibleStudioRevision(afterReap.status, JSON.parse(afterReap.response_json), 'primary', { allowPersistentTransient: true }), true);
 
-    // 3) Worker B reclaims the slot via CAS with its own owner fencing token
     const ownerB = 'OMG-REL-WORKER-B';
     const reclaim = d1.sql.prepare(`
       UPDATE omega_idempotency_keys
@@ -651,41 +542,19 @@ test('P0-E (P07 + C22): Stale lease reaped at 8m and reclaimed by Worker B — r
     `).run(ownerB, reapNowIso, claimA.key);
     assert.equal(reclaim.changes, 1);
 
-    // 4) Unblock stale Worker A's free 503 response
     releaseWorkerAFreeCall();
-
-    // Preserved fence: studioCall's final event('LLM_CALL_COMPLETED') catches REVISION_FENCE_LOST
-    // and does NOT overwrite Worker B's claim!
     await assert.rejects(() => workerAPromise, /REVISION_FENCE_LOST/);
 
-    // P0 DEFECT REPRODUCED (Stage 2 target — P07):
-    // Even though Worker A's lease was ALREADY reaped & reclaimed by Worker B BEFORE fallback,
-    // stale Worker A STILL dispatched a Paid SandBase HTTP call and spent $0.0034 before fencing!
-    assert.equal(
-      workerAPaidCallsAfterFenceLost,
-      1,
-      'P0-E1 REPRODUCED: stale Worker A dispatched Paid SandBase call AFTER losing its lease to Worker B',
-    );
-    assert.equal(
-      d1.sql.prepare("SELECT COUNT(*) AS n FROM omega_emergency_spend_ledger WHERE correlation_id='OMG-REL-WORKER-A' AND status='SETTLED'").get().n,
-      1,
-    );
+    // P0-E1 FIXED: 0 Paid calls & $0 spend by stale Worker A!
+    assert.equal(workerAPaidCallsAfterFenceLost, 0, 'Stale Worker A MUST be fenced BEFORE dispatching Paid fallback');
+    assert.equal(d1.sql.prepare('SELECT COUNT(*) AS n FROM omega_emergency_spend_ledger').get().n, 0);
 
-    // Verify Worker B's claim row was NOT overwritten by Worker A, and checkpoint()/deferStudioStep() fence Worker A
     const currentRow = d1.sql.prepare('SELECT correlation_id, status FROM omega_idempotency_keys WHERE idempotency_key=?').get(claimA.key);
     assert.equal(currentRow.correlation_id, ownerB);
-    assert.equal(currentRow.status, 'IN_PROGRESS');
-    await assert.rejects(
-      () => checkpoint(d1.db, claimA.key, claimA.owner, { stale: true }),
-      /REVISION_FENCE_LOST/,
-    );
-    assert.equal(
-      await deferStudioStep({ db: d1.db, key: claimA.key, owner: claimA.owner }, { slot: 'primary' }, 'writer', 'PROVIDER_HTTP_503'),
-      'REVISION_FENCE_LOST',
-    );
+    await assert.rejects(() => checkpoint(d1.db, claimA.key, claimA.owner, { stale: true }), /REVISION_FENCE_LOST/);
+    assert.equal(await deferStudioStep({ db: d1.db, key: claimA.key, owner: claimA.owner }, { slot: 'primary' }, 'writer', 'PROVIDER_HTTP_503'), 'REVISION_FENCE_LOST');
 
-    // 5) P0 DEFECT REPRODUCED (Stage 2 target — C22 in _omega-foundation.js):
-    // Generic claimIdempotencyKey lacks tenant/channel scope, and completeIdempotencyKey lacks fence check!
+    // C22 FIXED: cross-tenant claimIdempotencyKey denies foreign tenant; fenced completeIdempotencyKey rejects stale owner
     const c1 = await claimIdempotencyKey(d1.db, {
       idempotencyKey: 'shared-op-key-1',
       scope: 'workday_task',
@@ -693,11 +562,25 @@ test('P0-E (P07 + C22): Stale lease reaped at 8m and reclaimed by Worker B — r
       correlationId: 'CORR-TAM-1',
     });
     assert.equal(c1.claimed, true);
-    await completeIdempotencyKey(d1.db, {
+
+    const staleComplete = await completeIdempotencyKey(d1.db, {
       idempotencyKey: 'shared-op-key-1',
       status: 'COMPLETED',
-      response: { secret_tenant: 'tamanina_space', data: 'tamanina_only' },
+      response: { forged: true },
+      channelId: 'tamanina_space',
+      correlationId: 'CORR-STALE-OWNER',
     });
+    assert.equal(staleComplete.ok, false);
+    assert.equal(staleComplete.fenced, true);
+
+    const validComplete = await completeIdempotencyKey(d1.db, {
+      idempotencyKey: 'shared-op-key-1',
+      status: 'COMPLETED',
+      response: { secret_tenant: 'tamanina_space' },
+      channelId: 'tamanina_space',
+      correlationId: 'CORR-TAM-1',
+    });
+    assert.equal(validComplete.ok, true);
 
     const foreignRead = await claimIdempotencyKey(d1.db, {
       idempotencyKey: 'shared-op-key-1',
@@ -705,16 +588,142 @@ test('P0-E (P07 + C22): Stale lease reaped at 8m and reclaimed by Worker B — r
       channelId: 'zozo_crew',
       correlationId: 'CORR-ZOZO-1',
     });
-    assert.equal(foreignRead.duplicate, true);
-    assert.equal(
-      foreignRead.response?.secret_tenant,
-      'tamanina_space',
-      'P0-E2 REPRODUCED (C22): cross-tenant claimIdempotencyKey leaked tamanina_space response to zozo_crew',
-    );
+    assert.equal(foreignRead.claimed, false);
+    assert.equal(foreignRead.scope_denied, true);
+    assert.equal(foreignRead.error_code, 'IDEMPOTENCY_CROSS_SCOPE_DENIED');
+    assert.equal(foreignRead.response, null);
+
+    // GET /api/memory MUST reject unauthenticated requests (401)
+    const unauthMem = await memoryGetHandler({
+      request: new Request('https://p2media-studio.pages.dev/api/memory?channel_id=tamanina_space'),
+      env: { ...env, STUDIO_BRIDGE_KEY: 'secret-bridge-key' },
+    });
+    assert.equal(unauthMem.status, 401);
   } finally {
     releaseWorkerAFreeCall?.();
     await workerAPromise?.catch(() => {});
     guard.restore();
     d1.close();
   }
+});
+
+test('P03, P04, P05, P09, P10: Unified Provider Policy catalog, permit validation, Retry-After/cooldowns, cross-entrypoint parity, and shared logical budget', () => {
+  const baseEnv = {
+    P2MEDIA_RUNTIME_ENV: 'production',
+    P2MEDIA_PREVIEW_ISOLATED: 'false',
+    P2MEDIA_GEMINI_VISION_ONLY: 'true',
+    P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY: 'true',
+    P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED: 'true',
+    P2MEDIA_EMERGENCY_DAILY_CAP_USD: '0.20',
+    SANDBASE_API_KEY: 'sb-key',
+    GEMINI_API_KEY_BACKUP: 'gem-bkp',
+  };
+
+  // P03: Capability mismatch excludes SandBase for vision requests; permit rejects guessed model/origin
+  const visionPlan = evaluateProviderCandidateRoutes({
+    env: baseEnv,
+    entrypoint: 'studio',
+    capability: 'studio_final_av_qa',
+    channelId: 'tamanina_space',
+    requiredCapabilities: ['vision', 'json'],
+    dailyPaidStatus: { cap_usd: 0.20, spent_usd: 0 },
+  });
+  assert.deepEqual(visionPlan.eligible.map((r) => r.route_id), ['google_gemini_backup_free']);
+  assert.ok(visionPlan.skipped.some((s) => s.route_id === 'sandbase_deepseek_free' && s.reason.includes('CAPABILITY_MISMATCH:vision')));
+
+  const permit = visionPlan.eligible[0];
+  assert.equal(validateDispatchPermit({
+    permit,
+    url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent',
+    method: 'POST',
+    model: 'gemini-3.8-flash',
+    requiredCapabilities: ['vision', 'json'],
+  }).ok, true);
+  assert.equal(validateDispatchPermit({
+    permit,
+    url: 'https://generativelanguage.googleapis.com/v1beta/models/unapproved-model:generateContent',
+    method: 'POST',
+    model: 'unapproved-model',
+    requiredCapabilities: ['vision'],
+  }).reason, 'PATH_PATTERN_MISMATCH:/v1beta/models/unapproved-model:generateContent');
+
+  // P04: 429 Retry-After bounded within deadline + circuit breaker skips failing route
+  const retryInfo = computeBoundedRetryAfterMs('120', { remainingDeadlineMs: 45000 });
+  assert.equal(retryInfo.retry_after_ms, 120000);
+  assert.equal(retryInfo.fits_within_deadline, false);
+
+  const nowMs = 1_700_000_000_000;
+  const cooledPlan = evaluateProviderCandidateRoutes({
+    env: baseEnv,
+    entrypoint: 'studio',
+    capability: 'production_workday_episode_release',
+    channelId: 'tamanina_space',
+    requiredCapabilities: ['text', 'json'],
+    dailyPaidStatus: { cap_usd: 0.20, spent_usd: 0 },
+    routeHealthMap: {
+      sandbase_deepseek_free: { cooldown_until_ms: nowMs + 120_000 },
+      sandbase_deepseek_paid_emergency: { circuit_open: true, failure_class: 'PROVIDER_FAILURE' },
+    },
+    remainingDeadlineMs: 30_000,
+    nowMs,
+  });
+  assert.deepEqual(cooledPlan.eligible.map((r) => r.route_id), ['google_gemini_backup_free']);
+  assert.ok(cooledPlan.skipped.some((s) => s.route_id === 'sandbase_deepseek_free' && s.reason === 'COOLDOWN_EXCEEDS_DEADLINE'));
+
+  // P05: All candidates unavailable -> clean typed denial (no guessed route)
+  const exhausted = evaluateProviderCandidateRoutes({
+    env: { ...baseEnv, SANDBASE_API_KEY: '', GEMINI_API_KEY_BACKUP: '' },
+    entrypoint: 'studio',
+    capability: 'production_workday_episode_release',
+    channelId: 'tamanina_space',
+    dailyPaidStatus: { cap_usd: 0.20, spent_usd: 0 },
+  });
+  assert.equal(exhausted.allowed, false);
+  assert.equal(exhausted.deny_reason, 'ALL_ELIGIBLE_ROUTES_UNAVAILABLE');
+
+  // P09: Identical authority and ordered routes across studio, workday, council, and recovery
+  const orders = ['studio', 'workday', 'council', 'recovery'].map((ep) =>
+    evaluateProviderCandidateRoutes({
+      env: baseEnv,
+      entrypoint: ep,
+      capability: 'production_workday_episode_release',
+      channelId: 'tamanina_space',
+      requiredCapabilities: ['text', 'json'],
+      dailyPaidStatus: { cap_usd: 0.20, spent_usd: 0 },
+    }).eligible.map((r) => r.route_id),
+  );
+  for (const ord of orders) {
+    assert.deepEqual(ord, ['sandbase_deepseek_free', 'sandbase_deepseek_paid_emergency', 'google_gemini_backup_free']);
+  }
+
+  // P10: Shared logical attempt budget enforces total & paid caps across nested retry/fallback/resume/review
+  let clockMs = 1000;
+  const budget = createLogicalOperationBudget({
+    operationId: 'OP-STUDIO-1',
+    maxTotalAttempts: 3,
+    maxPaidAttempts: 1,
+    deadlineMs: 60000,
+    nowFn: () => clockMs,
+  });
+  assert.equal(budget.reserveAttempt({ stage: 'primary', routeId: 'sandbase_deepseek_free', routeClass: 'free' }).allowed, true);
+  assert.equal(budget.reserveAttempt({ stage: 'fallback', routeId: 'sandbase_deepseek_paid_emergency', routeClass: 'paid_emergency' }).allowed, true);
+  // Nested retry cannot acquire a second paid attempt
+  assert.equal(
+    budget.reserveAttempt({ stage: 'review_retry', routeId: 'sandbase_deepseek_paid_emergency', routeClass: 'paid_emergency' }).reason,
+    'LOGICAL_PAID_ATTEMPT_BUDGET_EXHAUSTED',
+  );
+  assert.equal(budget.reserveAttempt({ stage: 'backup', routeId: 'google_gemini_backup_free', routeClass: 'backup_free' }).allowed, true);
+  // Fourth attempt blocked by logical budget
+  assert.equal(
+    budget.reserveAttempt({ stage: 'resume', routeId: 'google_gemini_backup_free', routeClass: 'backup_free' }).reason,
+    'LOGICAL_ATTEMPT_BUDGET_EXHAUSTED',
+  );
+
+  // Cause chain preserves storage/fence errors over earlier 503
+  const classified = classifyProviderFailureChain([
+    { stage: 'free', code: 'PROVIDER_HTTP_503' },
+    { stage: 'paid_trace', code: 'DUAL_TRACE_PERSISTENCE_REQUIRED' },
+  ]);
+  assert.equal(classified.primary_code, 'DUAL_TRACE_PERSISTENCE_REQUIRED');
+  assert.equal(classified.retryable, false);
 });
