@@ -1999,16 +1999,17 @@ async function executePublicNumericTask(db, env = {}, {
     || String(env.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase() === 'true'
     || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
   );
+  const isOrphanedCompletedCouncil = claim?.duplicate && isCouncil && resumeScheduledCouncil && !arena && !recovery
+    && persistentCouncilRetryEnabled && claim.status === 'COMPLETED';
   if (claim?.claimed !== true && claim?.duplicate && isCouncil && resumeScheduledCouncil && !arena && !recovery
       && persistentCouncilRetryEnabled
-      && claim.status === 'FAILED'
-      && resumableCouncilTransientFailures.has(claim.response?.status)
+      && ((claim.status === 'FAILED' && resumableCouncilTransientFailures.has(claim.response?.status)) || isOrphanedCompletedCouncil)
       && claim.response?.error?.http_status !== 400
       && !(claim.response?.state === 'WAITING_RETRY' && Number(claim.response?.retry_after_ms || 0) > Date.now())
       && Number(claim.response?.council_retry_count || 0) < 12) {
     const priorTimeoutCheck = extractPriorCouncilTimeoutInfo(claim.response);
     // Respect the 2-minute uncertain-debit grace window right after an initial SandBase timeout!
-    const recentInitialTimeout = priorTimeoutCheck && priorTimeoutCheck.timeout_backup_attempts === 0
+    const recentInitialTimeout = !isOrphanedCompletedCouncil && priorTimeoutCheck && priorTimeoutCheck.timeout_backup_attempts === 0
       && !(await db.prepare(
         `SELECT 1 ok FROM omega_execution_traces
           WHERE channel_id=? AND correlation_id=? AND execution_id=?
@@ -2021,12 +2022,15 @@ async function executePublicNumericTask(db, env = {}, {
         SET status='IN_PROGRESS',
             response_json=json_object('council_retry_count', ?, 'prior_failure', json(response_json)),
             updated_at=?
-        WHERE idempotency_key=? AND channel_id=? AND scope=? AND correlation_id=? AND status='FAILED'
+        WHERE idempotency_key=? AND channel_id=? AND scope=? AND correlation_id=? AND status IN ('FAILED', 'COMPLETED')
+          AND (?=0 OR status='COMPLETED')
           AND NOT EXISTS (SELECT 1 FROM creator_meetings WHERE channel_id=? AND meeting_date=?)
+          AND NOT EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=?)
           AND EXISTS (SELECT 1 FROM omega_control_state WHERE id='global' AND kill_switch_active=0)
           AND EXISTS (SELECT 1 FROM creator_channels WHERE id=? AND auto_pilot_enabled=1)
         RETURNING correlation_id`)
-        .bind(nextRetryCount, cairoNow().iso, auditKey, channelId, capability, claim.correlation_id, channelId, councilDate, channelId)
+        .bind(nextRetryCount, cairoNow().iso, auditKey, channelId, capability, claim.correlation_id,
+          isOrphanedCompletedCouncil ? 1 : 0, channelId, councilDate, `founder-live-workday:${channelId}:${councilDate}`, channelId)
         .first().catch(() => null);
       if (reopened?.correlation_id) {
         councilRetryCount = nextRetryCount;
@@ -2338,6 +2342,19 @@ async function executePublicNumericTask(db, env = {}, {
     if (!sanitized.text?.trim()) return null;
     const active=await db.prepare("SELECT a.operating_mode FROM omega_activation_state a JOIN omega_control_state o ON a.id=o.id JOIN creator_channels c ON c.id=? WHERE a.id='global' AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND c.auto_pilot_enabled=1").bind(channelId).first();
     if (active?.operating_mode!=='LIVE_ADAPTIVE') return null;
+    const councilParser = isCouncil
+      ? (await import('./api/meeting.js').then((m) => m.parsePublicCouncilDecision).catch(() => null))
+      : null;
+    const isUsableBackupCandidate = (cand) => {
+      if (!cand?.ok || !cand?.text) return false;
+      if (isCouncil && typeof councilParser === 'function') {
+        return Boolean(councilParser(cand, channelId));
+      }
+      return true;
+    };
+    const councilSchemaReminder = isCouncil
+      ? '\nCRITICAL SCHEMA REQUIREMENT: Return raw JSON object ONLY (no extra keys, no URLs). Every string field (meeting_summary_ar, limitation_ar, pre_release_check_ar, and inside today_primary_slot & today_secondary_slot: topic_ar, hook_ar, why_chosen_ar, next_action_ar, acceptance_metric_ar, publish_time_rationale_ar) MUST be 3 to 14 Arabic words (8..200 chars, STRICTLY <= 16 words!), owner_role_id MUST be a valid AGT-01..AGT-16 ID, decision MUST be APPROVE_SLOT, and primary topic_ar/next_action_ar MUST differ from secondary.'
+      : '';
     let other = null;
     // Founder-mandated ordering: SandBase DeepSeek V4.1 Paid (~$0.002-$0.004, hard $0.20/day cap)
     // ALWAYS runs BEFORE Cloudflare Workers AI (gpt-oss-120b) on BOTH Morning Council & Live Workday
@@ -2348,10 +2365,10 @@ async function executePublicNumericTask(db, env = {}, {
         const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
         const emergencyCap = isCouncil ? 'public_youtube_council_decision' : (isWorkdayCouncil ? 'live_workday_council' : 'live_workday_task');
         const emergencyJsonMode = !isWorkdayWorker || draftJson || assignment?.review === true;
-        const retryTag = `${assignment?.task_id || ''}:${Number(assignment?.retry || councilRetryCount || 0)}${councilRound ? `:round-${councilRound}` : ''}${timeoutPrior ? ':timeout-resume' : ''}${continuation ? ':cont' : ''}`;
+        const retryTag = `${assignment?.task_id || ''}:${Number(assignment?.retry || councilRetryCount || 0)}${councilRound ? `:round-${councilRound}` : ''}${timeoutPrior ? `:timeout-resume-${timeoutPrior.timeout_backup_attempts || 1}` : ''}${continuation ? ':cont' : ''}`;
         if (isEmergencyPaidEnabled(env, { capability: emergencyCap, channelId })) {
           const paid = await callEmergencyPaidSandBase(db, env, {
-            prompt: (paidSanitized.text?.trim() ? paidSanitized.text : sanitized.text),
+            prompt: (paidSanitized.text?.trim() ? paidSanitized.text : sanitized.text) + councilSchemaReminder,
             channelId,
             employeeId,
             capability: emergencyCap,
@@ -2361,11 +2378,10 @@ async function executePublicNumericTask(db, env = {}, {
             jsonMode: emergencyJsonMode,
             thinkingLevel: 'low',
             fetchImpl,
-            // When independent $0.00 Google Gemini Backup keys exist, cap Paid SandBase probe to 14s
-            // so a degraded/hung SandBase server NEVER starves Google Gemini Backup!
-            maxTimeoutMs: hasBackupGeminiKeys ? 14000 : null,
+            // Keep 'low' thinking so Council 16-word-per-field constraints are respected, while capping probe to 18s without double-retry!
+            maxTimeoutMs: hasBackupGeminiKeys ? 18000 : null,
           });
-          if (paid?.ok && paid.text) return paid;
+          if (paid?.ok && paid.text && (!hasBackupGeminiKeys || isUsableBackupCandidate(paid))) return paid;
         }
       } catch {}
       return null;
@@ -2376,15 +2392,19 @@ async function executePublicNumericTask(db, env = {}, {
     // Tier 2 Independent Provider Failover ($0.00): Direct Google Gemini Backup projects (GEMINI_API_KEY_BACKUP / BACKUP_2)
     // Completely breaks single-provider SandBase SPOF at $0.00 without touching primary Vision/TTS GEMINI_API_KEY!
     if (!other && hasBackupGeminiKeys && (isCouncil || liveWorkday)) {
-      other = await callBackupGeminiEmergency(db, env, {
-        prompt: sanitized.text,
+      const gemCand = await callBackupGeminiEmergency(db, env, {
+        prompt: sanitized.text + councilSchemaReminder,
         channelId,
         employeeId,
         capability,
         maxTokens: isCouncil ? 4096 : 3072,
         jsonMode: !isWorkdayWorker || draftJson || assignment?.review === true,
+        validateTextFn: (isCouncil && typeof councilParser === 'function')
+          ? (txt) => Boolean(councilParser({ text: txt }, channelId))
+          : null,
         fetchImpl,
       }).catch(() => null);
+      if (isUsableBackupCandidate(gemCand)) other = gemCand;
     }
     if (!other) {
       other = await protectedBackup(env,reason,{
@@ -2392,6 +2412,7 @@ async function executePublicNumericTask(db, env = {}, {
         independentText:Boolean(continuation),afterGptTimeout:continuation?.after_gpt===true,
         jsonMode:!isWorkdayWorker||draftJson||assignment?.review===true,maxTokens:3072,
       });
+      if (hasBackupGeminiKeys && !isUsableBackupCandidate(other)) other = null;
     }
     if (!other) return null;
     const trace=uid('OMG-TRC');
@@ -2723,6 +2744,7 @@ export async function callBackupGeminiEmergency(db, env, {
   maxTokens = 4096,
   temperature = 0.35,
   jsonMode = false,
+  validateTextFn = null,
   fetchImpl = null,
 } = {}) {
   const backupKeys = [...new Set([
@@ -2779,13 +2801,17 @@ export async function callBackupGeminiEmergency(db, env, {
         if (['MAX_TOKENS', 'SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT'].includes(finishReason)) {
           continue;
         }
-        const rawText = (data?.candidates?.[0]?.content?.parts || [])
+        const rawJoined = (data?.candidates?.[0]?.content?.parts || [])
           .filter((p) => !p?.thought && p?.text)
           .map((p) => String(p.text))
           .join('')
           .trim();
+        const rawText = jsonMode
+          ? rawJoined.replace(/^```(?:json|JSON)?\s*/i, '').replace(/\s*```$/i, '').trim()
+          : rawJoined;
         if (!rawText) continue;
         if (jsonMode && !extractJsonSafe(rawText)) continue;
+        if (typeof validateTextFn === 'function' && !validateTextFn(rawText)) continue;
         let responseId = String(data?.responseId || resp.headers?.get?.('x-request-id') || '').trim();
         if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(responseId)
             || containsCredentialPattern(responseId)

@@ -18,6 +18,12 @@ const RECOVERABLE_COUNCIL_STATUSES = new Set([
 
 export function recoveryRoute(row,now=Date.now()) {
   if (!row) return 'MISSING';
+  // Self-heal orphaned COMPLETED council claim when watchCouncil already verified NO creator_meetings & NO workday row exist!
+  if(row.status==='COMPLETED') {
+    const data=JSON.parse(row.response_json||'{}');
+    if(Number(data.council_retry_count || 0) < 10) return 'ORPHANED_COMPLETED_RETRY';
+    return null;
+  }
   if(row.status!=='FAILED') return null;
   const data=JSON.parse(row.response_json||'{}');
   const timeoutAttempts = Number(data.timeout_backup_attempts || 0);
@@ -75,7 +81,8 @@ export async function watchCouncil(env,clock,active,transport,now=Date.now()) {
   }
   const route=recoveryRoute(row,now);
   if(!route || !token || running!==false) return 'GUARDED';
-  if(!await claimRecovery(db,'morning:'+channel+':'+date,now,{maxAttempts:12,baseBackoffMs:900000,maxBackoffMs:1800000})) return 'COOLDOWN_OR_CAP';
+  const recKey = route === 'ORPHANED_COMPLETED_RETRY' ? ('morning:orphan:' + channel + ':' + date) : ('morning:' + channel + ':' + date);
+  if(!await claimRecovery(db,recKey,now,{maxAttempts:12,baseBackoffMs:600000,maxBackoffMs:1200000})) return 'COOLDOWN_OR_CAP';
   const res=await transport('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/dispatches',{
     method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),
     headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json','user-agent':'P2Media-Council-Recovery','content-type':'application/json'},

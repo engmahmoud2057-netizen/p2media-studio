@@ -1822,5 +1822,48 @@ test('Dec 27 P0 SPOF Fix: 10-attempt Council timeout recovery + independent $0.0
     fetchImpl: async () => Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'not json at all' }] } }] }),
   });
   assert.equal(badJsonRes, null);
+
+  // 4) Exact OMG-TRC-8FEB8DF2 Regression: Orphaned COMPLETED council row (0 rows in creator_meetings) + Paid DeepSeek returning >16-word incomplete Council JSON
+  //    -> recoveryRoute returns ORPHANED_COMPLETED_RETRY, persistentCouncilRetryEnabled reopens it, Paid incomplete JSON is rejected inline, and Google Gemini Backup ($0.00) rescues!
+  assert.equal(recoveryRoute({ status: 'COMPLETED', response_json: JSON.stringify({ trace_id: 'OMG-TRC-8FEB8DF2', prior_timeout: dec27NestedShape }) }), 'ORPHANED_COMPLETED_RETRY');
+  sql.prepare(`UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ? WHERE idempotency_key = ?`)
+    .run(JSON.stringify({ status: null, trace_id: 'OMG-TRC-8FEB8DF2', prior_timeout: dec27NestedShape }), auditKey);
+
+  let paidVerboseCalled = false;
+  let geminiCleanCalled = false;
+  const orphanRescueFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('api.sandbase.ai')) {
+      paidVerboseCalled = true;
+      // Paid returns JSON with a 25-word field (>16 words -> fails parsePublicCouncilDecision!)
+      return Response.json({
+        id: 'paid-verbose-json-1',
+        choices: [{ message: { content: JSON.stringify({ meeting_summary_ar: 'هذا ملخص طويل جداً يتجاوز ست عشرة كلمة بكثير جداً ولذلك تفشل دالة التحقق الصارمة للمجلس في قبوله نهائياً اليوم' }) } }],
+        usage: { prompt_tokens: 100, completion_tokens: 80, cost_usd: 0.001 },
+      });
+    }
+    if (u.includes('generativelanguage.googleapis.com')) {
+      geminiCleanCalled = true;
+      return Response.json({
+        responseId: 'gem-bkp-clean-schema-ok',
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: validCouncilJson }] } }],
+        usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 260, totalTokenCount: 660 },
+      });
+    }
+    return new Response('unexpected', { status: 500 });
+  };
+  const rescuedOrphan = await measuredRequest(councilEnv, () =>
+    executePublicCouncilDecision(DB, { ...councilEnv, GEMINI_API_KEY_BACKUP: 'BACKUP_KEY_OK_NOW' }, {
+      councilDate: today,
+      publicSubscribers: 51,
+      publicVideoCount: 32,
+      resumeScheduledCouncil: true,
+      fetchImpl: orphanRescueFetch,
+    }),
+  );
+  assert.equal(rescuedOrphan.ok, true, 'Orphaned COMPLETED Council MUST reopen and roll over from verbose Paid JSON to valid $0.00 Gemini Backup JSON');
+  assert.equal(paidVerboseCalled, true);
+  assert.equal(geminiCleanCalled, true);
+  assert.equal(rescuedOrphan.provider, 'google_gemini_backup_free');
   sql.close();
 });
