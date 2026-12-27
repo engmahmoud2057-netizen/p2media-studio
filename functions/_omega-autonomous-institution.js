@@ -4197,11 +4197,10 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     try {
       const [todayMarwanRow, recentSalmaRow] = await Promise.all([
         db.prepare(
-          `SELECT id FROM omega_forge_radar_signals
+          `SELECT COUNT(DISTINCT json_extract(payload_json, '$.video_id')) AS cnt FROM omega_forge_radar_signals
             WHERE channel_id = ? AND source = 'marwan_daily_youtube_scout'
               AND json_valid(payload_json)
-              AND json_extract(payload_json, '$.scouted_on_cairo_date') = ?
-            LIMIT 1`
+              AND json_extract(payload_json, '$.scouted_on_cairo_date') = ?`
         ).bind(channelId, cairo.date).first().catch(() => null),
         db.prepare(
           `SELECT id FROM omega_forge_radar_signals
@@ -4210,7 +4209,8 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
             LIMIT 1`
         ).bind(channelId).first().catch(() => null),
       ]);
-      if (!todayMarwanRow?.id || !recentSalmaRow?.id) {
+      const marwanNeedsToday = Number(todayMarwanRow?.cnt || 0) < 2;
+      if (marwanNeedsToday || !recentSalmaRow?.id) {
         const intelClaimed = await claimRecovery(db, `daily-intel-marwan-salma:${channelId}:${cairo.date}`, nowMs, {
           maxAttempts: 8,
           baseBackoffMs: 600000,
@@ -4219,7 +4219,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
         if (intelClaimed) {
           const [mRes, sRes] = await Promise.race([
             Promise.all([
-              !todayMarwanRow?.id
+              marwanNeedsToday
                 ? runDailyCompetitorVideoScout(db, env, { channelId, date: cairo.date, fetchImpl }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 80) }))
                 : Promise.resolve({ ok: true, skipped: true, reason: 'ALREADY_FRESH_TODAY' }),
               !recentSalmaRow?.id

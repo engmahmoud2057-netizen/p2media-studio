@@ -714,7 +714,10 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     let proposed = parsePublicCouncilDecision(result,channelId);
     if (!proposed) return blocked('COUNCIL_PUBLIC_DECISION_INCOMPLETE');
     let khalidCriticReview = null;
-    if (scheduled && !recoveryReceiptId && !result.failover_triggered && env?.P2MEDIA_RUNTIME_ENV === 'production' && hasBackupGemini && (antiRepetitionContext.recentTitles?.length > 0)) {
+    const remBeforeCriticMs = requestContext() ? (104000 - (Date.now() - requestContext().start)) : 60000;
+    // Run Khalid (AGT-14) Critic on ALL scheduled Councils (including DeepSeek Paid / Google Gemini Backup!)
+    // whenever >=34s remain in the request budget so repetitive ideas are rejected & rewritten BEFORE saving!
+    if (scheduled && !recoveryReceiptId && env?.P2MEDIA_RUNTIME_ENV === 'production' && hasBackupGemini && (antiRepetitionContext.recentTitles?.length > 0) && remBeforeCriticMs >= 34000) {
       khalidCriticReview = await runCouncilCriticPass(env, {
         db,
         channelId,
@@ -724,7 +727,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         salmaSelfAuditAr: antiRepetitionContext.salmaSelfAuditBrief,
       }).catch(() => ({ approved: true, skipped: true }));
       const remAfterCriticMs = requestContext() ? (104000 - (Date.now() - requestContext().start)) : 60000;
-      if (khalidCriticReview && khalidCriticReview.approved === false && khalidCriticReview.revision_guidance_ar && !result.failover_triggered && remAfterCriticMs >= 32000) {
+      if (khalidCriticReview && khalidCriticReview.approved === false && khalidCriticReview.revision_guidance_ar && remAfterCriticMs >= 26000) {
         const revResult = await executePublicCouncilDecision(db, env, {
           councilDate: cairo.date,
           ...source.counts,

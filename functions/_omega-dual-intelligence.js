@@ -2247,7 +2247,7 @@ async function executePublicNumericTask(db, env = {}, {
         lines.push('Optional public YouTube EG trending video views: '+youtube.join(', ')+' (not channel performance).');
       }
       if (safeTitles.length) {
-        lines.push(`Recent published titles (historical memory for creative variety — avoid repeating near-identical themes): ${safeTitles.join(' | ')}`);
+        lines.push(`Recent published titles (historical memory — STRICT ANTI-REPETITION: DO NOT reuse any story, character, central metaphor, object, or motif from these titles such as neighbor/box/silence/chair; invent 2 completely fresh, distinct everyday angles): ${safeTitles.join(' | ')}`);
       }
       if (versePolicy(channelId)==='OPTIONAL') {
         lines.push('BANNED_VERSES_14D='+JSON.stringify((antiRepetitionContext.blockedVerses14d || []).filter(v=>/^\d{1,3}:\d{1,3}$/.test(v))));
@@ -2445,7 +2445,7 @@ async function executePublicNumericTask(db, env = {}, {
     : timeoutPrior
     ? await backupProposal(timeoutPrior.error.classification,timeoutPrior.trace_id).catch(()=>null)
         || {ok:false,status:'COUNCIL_PROTECTED_BACKUP_UNVERIFIED',llm_calls:null}
-    : single ? await withSandBaseBackoff(run, async ()=>{}, undefined, hasSpare) : await run(0);
+    : single ? await withSandBaseBackoff(run, async ()=>{}, undefined, hasSpare, strictStrongOnly ? { maxAttempts: 2, minRemainingMsForRetry: 66000 } : {}) : await run(0);
   const workdayTimeout=liveWorkday && result?.deepseek_failure?.reconcile_before_retry
     && result.deepseek_failure.error_code==='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED'
     && result.status==='DUAL_PROVIDERS_UNAVAILABLE';
@@ -3142,9 +3142,10 @@ export function buildSandBaseTextPayload({model,messages,effort,jsonMode,tools,t
 
 // One reservation, admission check, settlement and trace per actual request.
 // Never replay a timeout, unknown receipt, 400, or failed settlement.
-export async function withSandBaseBackoff(run, onBusy, wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)), hasSpare=false) {
+export async function withSandBaseBackoff(run, onBusy, wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)), hasSpare=false, { maxAttempts = null, minRemainingMsForRetry = 0 } = {}) {
   let calls=0;
-  const last=hasSpare ? 3 : 2;
+  const defaultLast=hasSpare ? 3 : 2;
+  const last=Number.isInteger(maxAttempts) && maxAttempts >= 1 ? Math.min(defaultLast, maxAttempts - 1) : defaultLast;
   let primaryBusy;
   for(let n=0;n<=last;n++) {
     const backup=n===3;
@@ -3168,8 +3169,15 @@ export async function withSandBaseBackoff(run, onBusy, wait=ms=>new Promise(reso
         || failure.reconcile_before_retry || result.provider_response)
       return outcome;
     if(!backup) primaryBusy=result;
-    await onBusy(n===last);
-    if(n===last) return outcome;
+    const liveCtx = requestContext();
+    const lowBudget = Boolean(
+      minRemainingMsForRetry > 0
+      && liveCtx
+      && (104000 - (Date.now() - liveCtx.start)) < minRemainingMsForRetry
+    );
+    const isFinal = n===last || lowBudget;
+    await onBusy(isFinal);
+    if(isFinal) return outcome;
     if(failure.retry_after_ms>5000) return outcome;
     await wait(Math.max(failure.retry_after_ms||0,600*2**n+Math.floor(Math.random()*300)));
   }

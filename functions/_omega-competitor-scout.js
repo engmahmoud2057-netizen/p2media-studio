@@ -268,7 +268,7 @@ export async function runDailyCompetitorVideoScout(db, env, {
     // 1) Dynamic YouTube search across 3 fresh Arabic queries (300 units total / 10,000 free daily)
     for (const q of queries) {
       const sData = await ytGet(
-        `search?part=snippet&type=video&videoDuration=short&order=viewCount&regionCode=EG&relevanceLanguage=ar&maxResults=8&publishedAfter=${encodeURIComponent(publishedAfter)}&q=${encodeURIComponent(q)}`,
+        `search?part=snippet&type=video&videoDuration=short&order=viewCount&regionCode=EG&relevanceLanguage=ar&maxResults=12&publishedAfter=${encodeURIComponent(publishedAfter)}&q=${encodeURIComponent(q)}`,
         auth,
         fetchImpl,
       );
@@ -325,13 +325,28 @@ export async function runDailyCompetitorVideoScout(db, env, {
       };
     }).sort((a, b) => b.outlier_score - a.outlier_score);
 
-    // 4) Real Viewing + Secret Dissection on Top 2 Breakout Videos
-    const topTargets = ranked.slice(0, Math.max(1, Math.min(3, maxWatchCount)));
+    // Exclude any competitor video_id already dissected by Marwan within the last 14 days
+    // so every single day discovers 2 brand-new unseen breakout videos!
+    const seen14dRes = await db.prepare(
+      `SELECT DISTINCT json_extract(payload_json, '$.video_id') AS vid
+         FROM omega_forge_radar_signals
+        WHERE channel_id = ?
+          AND source = 'marwan_daily_youtube_scout'
+          AND json_valid(payload_json)
+          AND datetime(created_at) >= datetime('now', '-14 days')`
+    ).bind(channelId).all().catch(() => ({ results: [] }));
+    const seenVideoIds14d = new Set(
+      (seen14dRes?.results || []).map((r) => String(r?.vid || '').trim()).filter(Boolean),
+    );
+    const unseenRanked = ranked.filter((v) => !seenVideoIds14d.has(v.video_id));
+
+    // 4) Real Viewing + Secret Dissection on Top 2 UNSEEN Breakout Videos IN PARALLEL (~12-18s total!)
+    const topTargets = unseenRanked.slice(0, Math.max(1, Math.min(3, maxWatchCount)));
     const persistedIds = [];
     const dissectedSummaries = [];
     const ts = new Date().toISOString();
 
-    for (const target of topTargets) {
+    const parallelResults = await Promise.all(topTargets.map(async (target) => {
       let topComments = [];
       try {
         const cmData = await ytGet(`commentThreads?part=snippet&videoId=${encodeURIComponent(target.video_id)}&order=relevance&maxResults=8`, auth, fetchImpl);
@@ -342,7 +357,7 @@ export async function runDailyCompetitorVideoScout(db, env, {
       } catch { /* comments disabled on video — fine */ }
 
       const analysis = await watchAndDissectBreakoutVideo(env, target, topComments, { fetchImpl });
-      if (!analysis) continue;
+      if (!analysis) return null;
 
       const sigId = uid('FRG-CMP');
       const payload = {
@@ -374,23 +389,32 @@ export async function runDailyCompetitorVideoScout(db, env, {
           (id, radar_type, channel_id, source, signal_kind, observed_vs_predicted, score, payload_json, created_at)
          VALUES (?, 'competitive_lab', ?, 'marwan_daily_youtube_scout', 'viral_video_secret', 'OBSERVED', ?, ?, ?)`
       ).bind(sigId, channelId, Number(target.outlier_score || 0), JSON.stringify(payload), ts).run().catch(() => null);
-      if (ins?.success === true) {
-        persistedIds.push(sigId);
-        dissectedSummaries.push({
+      if (ins?.success !== true) return null;
+      return {
+        id: sigId,
+        summary: {
           id: sigId,
+          video_id: target.video_id,
           title: target.title,
           outlier_ratio: target.outlier_ratio,
           viewing_mode: analysis.viewing_mode,
           why: analysis.why_it_succeeded_summary_ar,
           angle: analysis.original_tamanina_angle_ar,
-        });
-      }
+        },
+      };
+    }));
+
+    for (const item of parallelResults) {
+      if (!item) continue;
+      persistedIds.push(item.id);
+      dissectedSummaries.push(item.summary);
     }
 
     const doneSummary = {
       status: persistedIds.length ? 'SCOUT_COMPLETED_WITH_SECRETS' : 'SCOUT_COMPLETED_METADATA_ONLY',
       queries,
       samples_analyzed: ranked.length,
+      excluded_seen_14d: ranked.length - unseenRanked.length,
       secrets_persisted: persistedIds.length,
       signal_ids: persistedIds,
       egypt_popular_titles: egyptPopularTitles,
@@ -421,9 +445,20 @@ export async function loadLatestMarwanCompetitorBrief(db, { channelId = 'tamanin
          FROM omega_forge_radar_signals
         WHERE channel_id = ? AND radar_type = 'competitive_lab' AND source = 'marwan_daily_youtube_scout'
         ORDER BY created_at DESC LIMIT ?`
-    ).bind(channelId, limit).all().catch(() => ({ results: [] }));
-    const rows = res?.results || [];
-    if (!rows.length) return null;
+    ).bind(channelId, Math.max(limit * 3, 9)).all().catch(() => ({ results: [] }));
+    const rawRows = res?.results || [];
+    if (!rawRows.length) return null;
+    // Deduplicate by video_id so the brief always carries distinct competitor videos
+    const seenVids = new Set();
+    const rows = [];
+    for (const r of rawRows) {
+      const p = extractJsonSafe(r.payload_json) || {};
+      const vid = String(p.video_id || r.id).trim();
+      if (seenVids.has(vid)) continue;
+      seenVids.add(vid);
+      rows.push(r);
+      if (rows.length >= limit) break;
+    }
     const items = rows.map((r) => {
       const p = extractJsonSafe(r.payload_json) || {};
       return {

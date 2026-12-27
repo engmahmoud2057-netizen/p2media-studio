@@ -2000,5 +2000,101 @@ test('Dec 27 P0 SPOF Fix: 10-attempt Council timeout recovery + independent $0.0
   assert.equal(strictFailRes.ok, false);
   assert.equal(workersAiCalled, false, 'Workers AI (@cf/openai/gpt-oss-120b) MUST NEVER be called under P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY=true');
   assert.equal(recoveryRoute({ status: 'FAILED', response_json: JSON.stringify({ status: 'COUNCIL_PROTECTED_BACKUP_UNVERIFIED', timeout_backup_attempts: 25, prior_timeout: dec27NestedShape }) }, Date.now(), { maxAttempts: 48, maxTransientRetries: 48 }), 'TRANSIENT_RETRY');
+
+  // 7) Verify Marwan 14-day seen-video exclusion + parallel dissection + bounded SandBase 503 backoff + Khalid Critic on Paid failover
+  const { withSandBaseBackoff } = await import('../functions/_omega-dual-intelligence.js');
+  let backoff503Calls = 0;
+  const bounded503 = await withSandBaseBackoff(
+    async () => {
+      backoff503Calls += 1;
+      return { ok: false, status: 'DUAL_PROVIDERS_UNAVAILABLE', llm_calls: 1, deepseek_failure: { status: 503, error_code: 'SANDBASE_HTTP_503' } };
+    },
+    async () => {},
+    async () => {},
+    true,
+    { maxAttempts: 2, minRemainingMsForRetry: 66000 },
+  );
+  assert.equal(backoff503Calls, 2, 'Strict mode 503 backoff MUST cap at maxAttempts=2 instead of burning 4 calls (80s)');
+  assert.equal(bounded503.llm_calls, 2);
+
+  // Verify Khalid critic in meeting.js is enabled on Paid/Backup failover whenever >=34s remain
+  const meetingSrcCheck = fs.readFileSync(path.join(REPO_ROOT, 'functions/api/meeting.js'), 'utf8');
+  assert.match(meetingSrcCheck, /remBeforeCriticMs >= 34000/);
+  assert.ok(!meetingSrcCheck.includes('!result.failover_triggered && env?.P2MEDIA_RUNTIME_ENV === \'production\' && hasBackupGemini'), 'Khalid Critic MUST NOT be bypassed on DeepSeek Paid failover');
+
+  // Verify Marwan strictly excludes any video_id dissected in the last 14 days and dissects 2 unseen videos in parallel!
+  const { runDailyCompetitorVideoScout, loadLatestMarwanCompetitorBrief } = await import('../functions/_omega-competitor-scout.js');
+  sql.exec(`
+    CREATE TABLE IF NOT EXISTS omega_forge_radar_signals (
+      id TEXT PRIMARY KEY, radar_type TEXT, channel_id TEXT, source TEXT, signal_kind TEXT,
+      observed_vs_predicted TEXT, score REAL, payload_json TEXT, created_at TEXT
+    );
+  `);
+  sql.prepare(`INSERT INTO omega_forge_radar_signals VALUES ('FRG-CMP-OLD1','competitive_lab','tamanina_space','marwan_daily_youtube_scout','viral_video_secret','OBSERVED',176,?,datetime('now','-1 day'))`)
+    .run(JSON.stringify({ video_id: 'RcQhRt1g3Ho', title: 'كلمة واحدة أغضبت فرعون', why_it_succeeded_summary_ar: 'قديم', scouted_on_cairo_date: '2026-12-26' }));
+  const watchedVids = [];
+  const marwanParallelFetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes('youtube/v3/search')) {
+      return Response.json({
+        items: [
+          { id: { videoId: 'RcQhRt1g3Ho' }, snippet: { channelId: 'CH_OLD' } },
+          { id: { videoId: 'NEW_VID_AAA' }, snippet: { channelId: 'CH_A' } },
+          { id: { videoId: 'NEW_VID_BBB' }, snippet: { channelId: 'CH_B' } },
+        ],
+      });
+    }
+    if (u.includes('chart=mostPopular')) return Response.json({ items: [] });
+    if (u.includes('youtube/v3/videos')) {
+      return Response.json({
+        items: [
+          { id: 'RcQhRt1g3Ho', snippet: { channelId: 'CH_OLD', channelTitle: 'quran_heart', title: 'فيديو قديم متكرر' }, statistics: { viewCount: '6700000', likeCount: '90000', commentCount: '2000' } },
+          { id: 'NEW_VID_AAA', snippet: { channelId: 'CH_A', channelTitle: 'أثر', title: 'قصة جديدة تماماً ١' }, statistics: { viewCount: '250000', likeCount: '15000', commentCount: '600' } },
+          { id: 'NEW_VID_BBB', snippet: { channelId: 'CH_B', channelTitle: 'بصيرة', title: 'قصة جديدة تماماً ٢' }, statistics: { viewCount: '180000', likeCount: '12000', commentCount: '450' } },
+        ],
+      });
+    }
+    if (u.includes('youtube/v3/channels')) {
+      return Response.json({ items: [{ id: 'CH_OLD', statistics: { subscriberCount: '38000' } }, { id: 'CH_A', statistics: { subscriberCount: '12000' } }, { id: 'CH_B', statistics: { subscriberCount: '9000' } }] });
+    }
+    if (u.includes('youtube/v3/commentThreads')) return Response.json({ items: [] });
+    if (u.includes('generativelanguage.googleapis.com')) {
+      const bodyStr = String(init?.body || '');
+      const vidMatch = bodyStr.match(/watch\?v=([A-Za-z0-9_-]+)/);
+      if (vidMatch) watchedVids.push(vidMatch[1]);
+      return Response.json({
+        candidates: [{
+          finishReason: 'STOP',
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                hook_secret_ar: 'افتتاحية قوية جداً',
+                visual_and_design_secret_ar: 'إضاءة دافئة نظيفة',
+                pacing_and_twist_ar: 'تحول مفاجئ في الثانية 18',
+                psychological_trigger_ar: 'الفضول العاطفي',
+                why_it_succeeded_summary_ar: 'نجح لقوة التحول البصري والقصة الجديدة',
+                original_tamanina_angle_ar: 'زاوية أصلية جديدة تماماً',
+                recommended_modern_design_cue_ar: 'بطاقة متوسطة بخط عربي أنيق',
+              }),
+            }],
+          },
+        }],
+      });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  const mScoutRes = await runDailyCompetitorVideoScout(DB, { YOUTUBE_API_KEY: 'yt_test_key', GEMINI_API_KEY_BACKUP: 'gem_bkp_test' }, {
+    channelId: 'tamanina_space',
+    date: '2026-12-27',
+    fetchImpl: marwanParallelFetch,
+  });
+  assert.equal(mScoutRes.ok, true);
+  assert.equal(mScoutRes.excluded_seen_14d, 1, 'Previously dissected video RcQhRt1g3Ho MUST be excluded for 14 days');
+  assert.equal(mScoutRes.secrets_persisted, 2, 'Marwan MUST dissect 2 brand-new unseen videos');
+  assert.ok(!watchedVids.includes('RcQhRt1g3Ho'), 'RcQhRt1g3Ho MUST NOT be re-watched by Gemini');
+  assert.ok(watchedVids.includes('NEW_VID_AAA') && watchedVids.includes('NEW_VID_BBB'));
+  const dedupBrief = await loadLatestMarwanCompetitorBrief(DB, { channelId: 'tamanina_space', limit: 3 });
+  assert.equal(dedupBrief.items.length, 3);
+  assert.equal(dedupBrief.latest_scout_date, '2026-12-27');
   sql.close();
 });
