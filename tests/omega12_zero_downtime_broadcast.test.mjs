@@ -2096,5 +2096,75 @@ test('Dec 27 P0 SPOF Fix: 10-attempt Council timeout recovery + independent $0.0
   const dedupBrief = await loadLatestMarwanCompetitorBrief(DB, { channelId: 'tamanina_space', limit: 3 });
   assert.equal(dedupBrief.items.length, 3);
   assert.equal(dedupBrief.latest_scout_date, '2026-12-27');
+
+  // 8) Dec 27 Exact Production Root-Cause Regression:
+  //    (a) Egyptian Arabic verb "بندقّ عليه" (we knock on it) MUST NOT false-positive as Zozo cat "بندق"!
+  const { detectCrossChannelContamination } = await import('../functions/_creator-core.js');
+  assert.equal(
+    detectCrossChannelContamination('tamanina_space', 'الرزق مش دايمًا بييجي من الباب اللي إحنا بندقّ عليه.').contaminated,
+    false,
+    'Egyptian Arabic verb "بندقّ عليه" (we knock on it) MUST NOT trigger Zozo cross-channel contamination',
+  );
+  assert.equal(detectCrossChannelContamination('tamanina_space', 'الباب اللي بندق عليه كل يوم').contaminated, false);
+  assert.equal(detectCrossChannelContamination('tamanina_space', 'بندقية قديمة وتوتال المشاهدات').contaminated, false);
+  assert.equal(detectCrossChannelContamination('tamanina_space', 'زوزو وبندق اتنكدوا من التلاجة').contaminated, true);
+  assert.equal(detectCrossChannelContamination('tamanina_space', '[بندق]: إنت بتفتح التلاجة تاني؟').contaminated, true);
+
+  //    (b) runDeterministicWorkdayRecoverySweep recovers zero-receipt PUBLIC_OPERATIONS_OUTCOME_UNVERIFIED (#4),
+  //        transitively unblocks #5/#7/#8, AND recovers trailing review #9 in ONE atomic batch!
+  const { runDeterministicWorkdayRecoverySweep } = await import('../functions/_omega-public-workday.js');
+  const wdDate = '2026-12-27';
+  const wdCorr = 'OMG-WD-DEC27-REC';
+  const wdId = 'WD-34c6e310-20261227';
+  const oldIso = new Date(Date.now() - 45 * 60 * 1000).toISOString();
+  sql.exec(`
+    CREATE TABLE IF NOT EXISTS omega_external_reconciliation (
+      id TEXT PRIMARY KEY, channel_id TEXT, correlation_id TEXT, external_target TEXT,
+      status TEXT, external_ref_id TEXT, reconciliation_note TEXT, created_at TEXT, updated_at TEXT
+    );
+  `);
+  const wdJsonState = {
+    workday_id: wdId,
+    date: wdDate,
+    commit_sha: '34c6e310e0f391f5666c1e3bbc93f6479e119643',
+    history: [
+      { job: { ordinal: 3, owner_role_id: 'AGT-16', task_id: 'T-3' }, artifact: { employee_id: 'AGT-16', text_ar: 'الباب اللي إحنا بندقّ عليه', receipt: { response_id: 'r-3' } } },
+      { job: { ordinal: 4, owner_role_id: 'AGT-04', task_id: 'T-4', depends_on: [3] }, worker_failure: { status: 'PUBLIC_OPERATIONS_OUTCOME_UNVERIFIED', trace_id: null, receipt_verified: false, outcome_unverified: true } },
+      { job: { ordinal: 5, owner_role_id: 'AGT-14', task_id: 'T-5', depends_on: [4] }, worker_failure: { status: 'BLOCKED_ON_UPSTREAM_DEPENDENCY', missing_dependencies: [{ task: 4 }], outcome_unverified: false } },
+      { job: { ordinal: 7, owner_role_id: 'AGT-08', task_id: 'T-7', depends_on: [4] }, worker_failure: { status: 'BLOCKED_ON_UPSTREAM_DEPENDENCY', missing_dependencies: [{ task: 4 }], outcome_unverified: false } },
+      { job: { ordinal: 8, owner_role_id: 'AGT-01', task_id: 'T-8', depends_on: [7] }, worker_failure: { status: 'BLOCKED_ON_UPSTREAM_DEPENDENCY', missing_dependencies: [{ task: 7 }], outcome_unverified: false } },
+    ],
+    job: { ordinal: 9, owner_role_id: 'AGT-01', review: true, task_id: 'T-9' },
+    worker_failure: { status: 'PUBLIC_OPERATIONS_OUTCOME_UNVERIFIED', trace_id: null, receipt_verified: false, outcome_unverified: true },
+    pending: [],
+  };
+  sql.prepare(`INSERT OR REPLACE INTO omega_idempotency_keys VALUES (?,?,?,?,?,?,?,?)`).run(
+    `founder-live-workday:tamanina_space:${wdDate}`, 'founder_live_workday', 'tamanina_space', wdCorr, 'WORKER_OUTCOME_UNVERIFIED', JSON.stringify(wdJsonState), oldIso, oldIso,
+  );
+  sql.prepare(`INSERT OR REPLACE INTO omega_idempotency_keys VALUES (?,?,?,?,?,?,?,?)`).run(
+    `public-audience:public-workday:worker:${wdId}:AGT-04:4`, 'live_workday_task', 'tamanina_space', 'C-T4', 'ABANDONED_STALE_LOCK', null, oldIso, oldIso,
+  );
+  const insTask = sql.prepare(`INSERT OR REPLACE INTO omega_tasks (id, channel_id, task_type, status, retry_count, max_retries, correlation_id, checkpoint_json, error_msg, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+  insTask.run('T-4', 'tamanina_space', 'COUNCIL_ASSIGNMENT', 'OUTCOME_UNVERIFIED', 0, 2, wdCorr, JSON.stringify({ owner_role_id: 'AGT-04', ordinal: 4, failure: { status: 'PUBLIC_OPERATIONS_OUTCOME_UNVERIFIED', trace_id: null, receipt_verified: false } }), 'PUBLIC_OPERATIONS_OUTCOME_UNVERIFIED', oldIso, oldIso);
+  insTask.run('T-5', 'tamanina_space', 'COUNCIL_ASSIGNMENT', 'FAILED', 0, 2, wdCorr, JSON.stringify({ owner_role_id: 'AGT-14', ordinal: 5 }), 'BLOCKED_ON_UPSTREAM_DEPENDENCY:4', oldIso, oldIso);
+  insTask.run('T-7', 'tamanina_space', 'COUNCIL_ASSIGNMENT', 'FAILED', 0, 2, wdCorr, JSON.stringify({ owner_role_id: 'AGT-08', ordinal: 7 }), 'BLOCKED_ON_UPSTREAM_DEPENDENCY:4', oldIso, oldIso);
+  insTask.run('T-8', 'tamanina_space', 'COUNCIL_ASSIGNMENT', 'FAILED', 0, 2, wdCorr, JSON.stringify({ owner_role_id: 'AGT-01', ordinal: 8 }), 'BLOCKED_ON_UPSTREAM_DEPENDENCY:7', oldIso, oldIso);
+  insTask.run('T-9', 'tamanina_space', 'COUNCIL_ASSIGNMENT', 'OUTCOME_UNVERIFIED', 0, 2, wdCorr, JSON.stringify({ owner_role_id: 'AGT-01', ordinal: 9, review: true, failure: { status: 'PUBLIC_OPERATIONS_OUTCOME_UNVERIFIED', trace_id: null, receipt_verified: false } }), 'PUBLIC_OPERATIONS_OUTCOME_UNVERIFIED', oldIso, oldIso);
+
+  let contDispatched = false;
+  const detRec = await runDeterministicWorkdayRecoverySweep(
+    { DB, P2MEDIA_RUNTIME_ENV: 'production', GITHUB_DISPATCH_TOKEN: 'gh_tok', CF_PAGES_COMMIT_SHA: '34c6e310e0f391f5666c1e3bbc93f6479e119643' },
+    { channelId: 'tamanina_space', workdayDate: wdDate, fetchImpl: async () => { contDispatched = true; return new Response('', { status: 204 }); } },
+  );
+  assert.equal(detRec.action, 'DETERMINISTIC_TASK_RECOVERED', JSON.stringify(detRec));
+  assert.equal(detRec.task_id, 'T-4');
+  assert.equal(contDispatched, true);
+  const wdAfter = sql.prepare(`SELECT status, response_json FROM omega_idempotency_keys WHERE idempotency_key=?`).get(`founder-live-workday:tamanina_space:${wdDate}`);
+  assert.equal(wdAfter.status, 'JOB_ASSIGNED');
+  const parsedAfter = JSON.parse(wdAfter.response_json);
+  assert.equal(parsedAfter.job.task_id, 'T-4');
+  assert.equal(parsedAfter.job.retry, 1);
+  assert.deepEqual(parsedAfter.pending.map((p) => p.task_id), ['T-5', 'T-7', 'T-8', 'T-9'], 'Must transitively unblock #5,#7,#8 AND recover trailing review #9');
+  assert.equal(sql.prepare(`SELECT status FROM omega_tasks WHERE id='T-9'`).get().status, 'PENDING');
   sql.close();
 });

@@ -235,7 +235,9 @@ export function assertCanonicalEmployeeIdentity(employeeId, employeeNameAr = '')
  * - Non-Zozo channels (e.g. tamanina_space, p2tech_yt) MUST NEVER receive Zozo cat characters/comedy assets.
  * - Zozo (zozo_crew) MUST NEVER receive Tamanina religious/Quran constitution instructions as its own context.
  */
-const ZOZO_EXCLUSIVE_MARKERS_RE = /(?:زوزو|بندق|سمبو|توتة|توتا|عائلة\s*زوزو|وجه\s*القطة|حوار\s*القطط|قطط\s*ناطقة|شقة\s*زوزو|zozo_crew|@zozoandcrew)/i;
+// Boundary-aware Zozo marker guard: catches standalone cat names (زوزو، سمبو، توتة، توتا، بندق/وبندق)
+// while NEVER false-positiving on normal Egyptian Arabic words like "بندقّ عليه" (we knock on the door) or "بندقية" / "توتال".
+const ZOZO_EXCLUSIVE_MARKERS_RE = /(?:(?<![\u0621-\u064A])(?:و)?(?:زوزو|سمبو|توتة|توتا)(?![\u0621-\u064A])|(?<![\u0621-\u064A])(?:و)?بندق(?!\u0651|[\u0621-\u064A]|\s+(?:عليه|عليها|عليهم|على|علي|الباب|ابواب|أبواب|جرس|باب))|عائلة\s*زوزو|وجه\s*القطة|حوار\s*القطط|قطط\s*ناطقة|شقة\s*زوزو|zozo_crew|@zozoandcrew)/giu;
 const TAMANINA_EXCLUSIVE_MARKERS_RE = /(?:مساحة\s*طم[أا]نين[ةه]|tamanina_space|@tamen94|صفر\s*رسوم\s*ذوات\s*أرواح|تلاوة\s*قارئ\s*بشري|api\.alquran\.cloud|النص\s*العثماني\s*الموث)/i;
 
 export function detectCrossChannelContamination(channelId = '', text = '') {
@@ -244,7 +246,7 @@ export function detectCrossChannelContamination(channelId = '', text = '') {
   if (!cid || !body) return { contaminated: false, channel_id: cid, foreign_channel: null, matched_markers: [] };
 
   if (cid !== 'zozo_crew') {
-    const m = body.match(new RegExp(ZOZO_EXCLUSIVE_MARKERS_RE.source, 'gi')) || [];
+    const m = body.match(new RegExp(ZOZO_EXCLUSIVE_MARKERS_RE.source, 'giu')) || [];
     if (m.length > 0) {
       return {
         contaminated: true,
