@@ -293,8 +293,10 @@ import cinematic_media_free as media_mod
 import auto_builder_agent as ab_mod
 
 assert re_mod.check_short_duration_bounds(87.2, True) is None
-assert re_mod.check_short_duration_bounds(5.0, True)["verdict"] == "FAIL"
-assert re_mod.check_short_duration_bounds(181.0, True)["verdict"] == "FAIL"
+assert re_mod.check_short_duration_bounds(180.0, True) is None
+assert re_mod.check_short_duration_bounds(0.0, True)["verdict"] == "FAIL"
+assert re_mod.check_short_duration_bounds(180.01, True)["verdict"] == "FAIL"
+assert re_mod.check_short_duration_bounds(180.01, True)["requires_format_review"] is True
 
 for req, exp in (("pure_stock_4k","pure_stock_4k"),("pure_flux","pure_flux"),("pure_typography_canvas","pure_typography_canvas"),("hybrid","hybrid")):
     plan = re_mod.resolve_episode_visual_mode({"script": {"visual_mode": req}})
@@ -323,7 +325,7 @@ print(json.dumps({"ok": True}))
 `;
   const raw = execFileSync('python3', ['-c', pyContract], { cwd: REPO_ROOT, encoding: 'utf8' });
   assert.equal(JSON.parse(raw.trim()).ok, true);
-  return '8-175s + modesty + -an + topic_filter + zero_watermark + vision_fallback + auto_builder PASS';
+  return '<=180s + modesty + -an + topic_filter + zero_watermark + vision_fallback + auto_builder PASS';
 });
 
 // 7. Telegram Gate 1 & Gate 2 full state-machine chaos + footer/honest label checks

@@ -3,6 +3,7 @@
  * =============================================================================
  */
 
+import { finishDraft } from '../../_short-closing.js';
 import {
   AI_COMEDY_CLICHE_BANLIST,
   CREATIVE_WRITER_MODELS,
@@ -126,7 +127,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
    • **تصميم الـ Viral Thumbnail (مسؤولية يارا AGT-05 + آدم AGT-08):** اختاروا \`thumbnail_style\` (\`curiosity_spotlight | editorial_poster | split_contrast_badge | cinematic_minimal_glow\`) + \`thumbnail_hook_ar\` قصير جداً وقاتل للفضول (**3 إلى 6 كلمات فقط** مش عنوان طويل!) + \`highlight_keywords_ar\` (أقوى كلمتين يضويان بلون متباين في الغلاف وأول مشهد!).
 2) اكتبوا بأسلوب مصري طبيعي صادق يلمس المشاهد من أول ثانيتين (فجوة فضول أو وجع إنساني حقيقي + تحوّل مريح)، وينتهي بدعوة دافئة وهادئة للتفاعل والاشتراك في القناة${isReligiousChannel ? ' والصلاة على النبي ﷺ في التعليقات' : ''}.
 ${shariaRules}
-كرّر بنية المشهد حسب العدد والمدة الأنسب للفكرة بحرية كاملة. اختاروا الشكل بحرية. حددوا format تقنيًا حسب المدة، ويتطلب long ما لا يقل عن 85 كلمة منطوقة. أرجع JSON صالح فقط:
+كرّر بنية المشهد حسب العدد والمدة الأنسب للفكرة بحرية كاملة. اختاروا الشكل بحرية. اختاروا format حسب أسلوب العرض. أرجع JSON صالح فقط:
 {
   "format": "short | long",
   "title_ar": "عنوان مصري فيروسي جذاب أقل من 65 حرف",
@@ -199,6 +200,7 @@ ${shariaRules}
     if (!tamModel) {
       return { ok: false, retryable: true, status: 'TAMANINA_GENERATION_UNVERIFIED' };
     }
+    finishDraft(tamEp.script, tamEp.format);
     const review = await reviewStudioDraft(env,db,channelId,tamEp);
     if (review.error) return {ok:false,status:review.error,episode:null};
     tamEp.script.agt07_review=review.receipt;
@@ -316,7 +318,7 @@ ${shariaRules}
     : (chosenSceneTheme.includes('cctv') ? 'cctv_night_scan' : chosenSceneTheme.includes('news') ? 'news_breaking_push' : 'podcast_hard_cut');
 
   // AGT-01 (كريم): Dynamic Token & Compute Budget Allocator scales EVERY employee's tokens to match episode duration & complexity!
-  // Shorts-Only default: 5 scenes (~22s) so 2 Shorts/day comfortably fit inside free HF ZeroGPU (~206s/300s) + Gemini 3.8 TTS (10/20 lines)!
+  // Resource planning estimates only. Never cut a draft to fit an estimate.
   const requestedDurSec = Number(targetDurationSec || councilSlot?.target_duration_sec || (chosenFormat === 'long' ? 300 : 22));
   const requestedScenesCount = Number(councilSlot?.scenes_count || (chosenFormat === 'short' ? 5 : 0));
   const isPodcastPlan = chosenFormat === 'long' || chosenSceneTheme.includes('podcast') || /بودكاست|podcast/i.test(effectiveTopic);
@@ -368,7 +370,6 @@ ${shariaRules}
       : 'اكتب نوع مشروعك في تعليق وهنقولك إزاي ترتب ردودك أوتوماتيك! 👇',
     description_ar: `${effectiveTopic}\n\nاشترك في قناة ${chRow.name} عشان تشوف مغامرات زوزو وسمبو وبندق وتوتة كل يوم!\n\n${seo.youtube_hashtags.join(' ')}`,
     script: {
-      pacing_target_sec: chosenFormat === 'short' ? 28 : 300,
       scene_theme: chosenSceneTheme,
       motion_reference_style: chosenMotionRef,
       color_grade: chosenSceneTheme === 'cctv_3am' ? 'cctv_night_vision' : 'warm_cairo_cinema',
@@ -461,7 +462,7 @@ ${bible.world_premise_ar ? `عالم القناة الأساسي: ${bible.world_
 
 الموضوع: ${effectiveTopic}
 اقتراح أولي من المجلس (ولكِ يا يارا مطلق الحرية في تغييره لأسلوب إخراج أقوى يناسب الفكرة!): scene_theme=${chosenSceneTheme} | visual_engine=${chosenVisualEngine} | motion=${chosenMotionRef}
-النوع: ${chosenFormat === 'short' ? `YouTube Short / TikTok سريع وخاطف (إجمالي 22–28 ثانية — **${tokenPlan.target_scenes} مشاهد سريعة رايحة جاية ومقاطعات**، كل مشهد 4 إلى 9 كلمات مصرية قصيرة ومضحكة جداً بدون إطالة!)` : `فيديو يوتيوب بودكاست/طويل حقيقي (مدة مستهدفة **${tokenPlan.target_duration_sec} ثانية** — **${tokenPlan.target_scenes} فصول/مشاهد حوارية غنية ومترابطة**، كل مشهد 28 إلى 48 كلمة مصرية طبيعية فيها شد وجذب ومقاطعات كوميدية! الفكرة الأساسية للفيديوهات الطويلة هي «بودكاست عائلة زوزو» بـ podcast_lip_sync + use_lip_sync=true!)`}
+النوع: ${chosenFormat} — اختاروا عدد المشاهد والإيقاع والمدة بما يخدم القصة.
 الهوية اللغوية الإلزامية الوحيدة: **عامية مصرية قاهرية طبيعية وخفيفة الدم 100%** (ممنوع تماماً الفصحى الرسمية وممنوع الخليجي وممنوع كليشيهات AI: ${AI_COMEDY_CLICHE_BANLIST.join(' ، ')}!).
 ${GOLD_CAIRO_SITCOM_EXAMPLES}
 عناوين سابقة ممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
@@ -469,14 +470,9 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
 
 قواعد الإخراج الحر والجودة (صفر Hardcoding!):
 1. المحتوى موجه للكبار والعائلة (25–44 سنة — Not Made for Kids) بدون أي كلمات أطفال أو مخالفات معلنين.
-2. **قواعد السيت كوم القاهري الحي (${chosenFormat === 'short' ? '5 ردود سريعة رايحة جاية بالضبط — التزم بـ 5 مشاهد فقط بدون زيادة!' : `${tokenPlan.target_scenes} مشاهد حوارية مترابطة`}):**
-   - المشهد 1: قفشة أو اتهام فوري في أول 1.5 ثانية.
-   - المشهد 2: تبرير عبيط أو إنكار فوري يكشف طبع الشخصية.
-   - المشهد 3: تريقة أو تعنتر كداب + فضيحة على الهواء!
-   - المشهد 4: مفاجأة (صاحب البيت/كارثة) تخلي القوي يقلب جبان فجأة!
-   - المشهد 5: قفلة مصرية غير متوقعة تموت من الضحك (ممنوع شحاتة الاشتراك أو الكومنتات في الكلام!).
+2. اكتبوا قصة أصلية ببناء حر وقفلة تخدم الفكرة. أمثلة JSON لتوضيح الحقول فقط.
    - **ممنوع تسميع اللزمات آلياً!** طبع كل قطة يبان في تصرفها وكلامها الطبيعي.
-   - **واكتب كمان "alt_dialogue_draft" (${chosenFormat === 'short' ? '5 سطور بديلة' : `${tokenPlan.target_scenes} سطور بديلة`} بزاوية كوميدية مختلفة تماماً)** عشان الناقد القاسي «خالد» (AGT-14) يقارن بين النسختين ويختار أضحك واحدة!
+   - **واكتب كمان "alt_dialogue_draft" (بنفس عدد المشاهد المختار بزاوية كوميدية مختلفة تماماً)** عشان الناقد القاسي «خالد» (AGT-14) يقارن بين النسختين ويختار أضحك واحدة!
 3. **حرية الإخراج الكاملة ليارا (AGT-05):** اختاري أسلوب الإخراج اللي يخدم الفكرة بأفضل شكل (مثلاً: فيلم قصير/كوميديا موقف، وثائقي ساخر، تحقيق ومحكمة، فلوج كاميرا مهتزة، نشرة أخبار، كاميرا مراقبة ليلية، تحدي طبخ، كواليس الشقة، أو بودكاست فقط لو الفكرة فعلاً بودكاست!).
    - اختاري visual_engine بحرية تامة ("real_video_broll" | "cinematic_ai_scenes" | "hybrid_per_scene" | "podcast_lip_sync") و use_lip_sync (true فقط لو الفكرة بودكاست أو مواجهة مباشرة للكاميرا، و false في باقي أساليب الإخراج!).
    - اختاري لكل مشهد على حدة visual_source ("pixabay_video" لفيديو حقيقي متحرك، "ai_scene" لمشهد سينمائي مرسوم، أو "podcast_studio" فقط للبودكاست) و use_lip_sync بحرية كاملة!
@@ -501,7 +497,6 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
   "description_ar": "وصف يوتيوب احترافي بالعامية المصرية الكوميدية (ممنوع الفصحى الإخبارية تماماً!) من 3-4 سطور: سطرين هوك مشوّق عن المصيبة اللي القطط عملوها من ورا صاحب البيت مع كلمات بحث طبيعية (دبلجة قطط مضحكة بالمصري، زوزو وسمبو وبندق وتوتة) + سطر دعوة اشتراك خفيفة الدم (بدون حشو هاشتاجات لأن آدم هيضيف الهاشتاجات المختارة في الآخر)",
   "alt_dialogue_draft": ["سطر بديل 1", "سطر بديل 2", "سطر بديل 3", "سطر بديل 4", "سطر بديل 5"],
   "script": {
-    "pacing_target_sec": ${chosenFormat === 'short' ? 22 : 300},
     "directing_style_ar": "وصف حر لأسلوب الإخراج المختار لهذه الفكرة تحديداً",
     "hud_badge_ar": "شارة اختيارية مناسبة للإخراج أو فارغ لسينما صافية",
     "scene_theme": "اسم_إنجليزي_حر_يعبر_عن_ديكور_الحلقة",
@@ -533,7 +528,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
       forbidGroq: true,
     });
     const parsed = extractJsonSafe(g?.text);
-    if (strictHydrogen && !(parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length >= 4 && g?.model === 'gemini-4-hydrogen')) {
+    if (strictHydrogen && !(parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length > 0 && g?.model === 'gemini-4-hydrogen')) {
       return {
         ok: false,
         retryable: true,
@@ -542,16 +537,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
         detail: 'gemini-4-hydrogen is currently busy (503 high demand) — retry politely in 60-90s.',
       };
     }
-    const maxAllowedScenes = chosenFormat === 'long' ? 16 : 8;
-    if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length >= 4 && parsed.script.scenes.length <= maxAllowedScenes) {
-      // Hard 5-scene cap for Shorts so 2 Shorts/day strictly fit inside free HF ZeroGPU (~206s/300s) + Gemini 3.8 TTS (10/20)!
-      if (chosenFormat === 'short' && parsed.script.scenes.length > 5) {
-        const sc = parsed.script.scenes;
-        parsed.script.scenes = [...sc.slice(0, 4), sc[sc.length - 1]];
-        if (Array.isArray(parsed.alt_dialogue_draft) && parsed.alt_dialogue_draft.length > 5) {
-          parsed.alt_dialogue_draft = [...parsed.alt_dialogue_draft.slice(0, 4), parsed.alt_dialogue_draft[parsed.alt_dialogue_draft.length - 1]];
-        }
-      }
+    if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length > 0) {
       // Enforce immutable character voices & appearances from Character Bible (hard invariant!)
       const charMap = Object.fromEntries(characters.map((c) => [c.id, c]));
       for (const s of parsed.script.scenes) {
@@ -699,6 +685,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
   episodeData.description_ar = `${baseDesc}\n\n${(seo.youtube_hashtags || []).join(' ')}`.trim();
 
   // AGT-07 (هاجر): Pre-Upload 100-Point YPP Monetization & Format-Duration Audit + Autonomous Self-Healing Loop!
+  finishDraft(episodeData.script, chosenFormat);
   let finalFormat = chosenFormat;
   let yppReport = runYppMonetizationAudit({
     channel: chRow,

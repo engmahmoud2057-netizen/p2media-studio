@@ -178,7 +178,7 @@ test('AGT-13 Nadia Algorithm Strategist blocks harmful Gulf dialect split below 
   assert.equal(ok.cohesion_score, 100);
 });
 
-test('Pre-render gate blocks 16-second script labeled long and profanity, then self-heals to short + ad-safe', async () => {
+test('Short narration preserves long layout while profanity is still repaired', async () => {
   const channel = { id: 'zozo_crew', audience_mode: 'NOT_MADE_FOR_KIDS', country_code: 'EG', ypp_status: 'active' };
   const seo = { youtube_hashtags: ['#عائلة_زوزو', '#قطط'], youtube_tags_chars: 180 };
   const badEp = {
@@ -196,7 +196,7 @@ test('Pre-render gate blocks 16-second script labeled long and profanity, then s
   };
   const audit = runYppMonetizationAudit({ channel, episode: { ...badEp, format: 'long', seo }, recentTitles: [] });
   assert.equal(audit.can_auto_publish, false);
-  assert.equal(audit.checks.find((c) => c.code === 'FORMAT_DURATION_FIT').passed, false);
+  assert.equal(audit.checks.find((c) => c.code === 'FORMAT_DURATION_FIT').passed, true);
   assert.equal(audit.checks.find((c) => c.code === 'AD_FRIENDLY').passed, false);
 
   const healed = await selfHealEpisodeForYpp({}, {
@@ -207,7 +207,7 @@ test('Pre-render gate blocks 16-second script labeled long and profanity, then s
     recentTitles: [],
     yppReport: audit,
   });
-  assert.equal(healed.resolvedFormat, 'short');
+  assert.equal(healed.resolvedFormat, 'long');
   assert.equal(healed.yppReport.can_auto_publish, true);
   assert.ok(!healed.episodeData.script.scenes[2].voiceover.includes('عيال الكلب'));
 });
@@ -258,7 +258,7 @@ test('Closed-loop QA remediation fixes AGT-11 blocked episode and requeues it as
   };
   const res = await remediateBlockedEpisodes({ DB: fakeDb }, { channelId: 'zozo_crew', maxRemediations: 1 });
   assert.equal(res.remediated_count, 1);
-  assert.equal(res.remediated[0].new_format, 'short');
+  assert.equal(res.remediated[0].new_format, 'long');
   assert.equal(res.remediated[0].new_visual_engine, 'real_video_broll');
   assert.equal(res.remediated[0].new_use_lip_sync, false);
   assert.equal(res.remediated[0].new_status, 'remediated_ready_to_rerender');

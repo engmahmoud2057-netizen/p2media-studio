@@ -1,7 +1,7 @@
 name: OMEGA 11 isolated validation
 on:
   push:
-    branches: [omega11-validation, 'omega11-engineering-*', 'r003/**', main]
+    branches: [omega11-validation, 'omega11-engineering-*', 'r003/**', 'r005/**', main]
     paths:
       - 'public/**'
       - 'contracts/**'

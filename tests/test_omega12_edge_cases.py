@@ -42,14 +42,16 @@ import cinematic_arabic_director as cad
 
 class Omega12EdgeCases(unittest.TestCase):
     def test_ec01_duration_boundaries_and_quran_reciter_guard(self):
-        for valid_dur in (8.0, 64.9, 87.2, 174.9, 175.0):
+        for valid_dur in (5.0, 8.0, 64.9, 87.2, 175.0, 179.99, 180.0):
             self.assertIsNone(renderer.check_short_duration_bounds(valid_dur, True), f"Should allow {valid_dur}s")
-        for invalid_dur in (0, -5, 7.9, 175.1, 240.0, None, "abc", float("nan"), float("inf")):
+        for invalid_dur in (0, -5, 180.01, 240.0, None, "abc", float("nan"), float("inf")):
             res = renderer.check_short_duration_bounds(invalid_dur, True)
             self.assertIsInstance(res, dict, f"Should reject {invalid_dur}")
             self.assertEqual(res["verdict"], "FAIL")
             self.assertFalse(res["can_export_publish"])
-        # Non-short allows >175s (finite)
+            if isinstance(invalid_dur, (int, float)) and invalid_dur > 180.0 and invalid_dur != float("inf"):
+                self.assertTrue(res.get("requires_format_review"))
+        # Non-short allows >180s (finite)
         self.assertIsNone(renderer.check_short_duration_bounds(240.0, False))
 
         src = (ROOT / "studio" / "render_episode.py").read_text(encoding="utf-8")

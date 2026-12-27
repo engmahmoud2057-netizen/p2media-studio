@@ -3,6 +3,7 @@
  * ===============================================================================================
  */
 
+import { finishDraft } from '../../_short-closing.js';
 import {
   AI_COMEDY_CLICHE_BANLIST,
   CREATIVE_WRITER_MODELS,
@@ -92,15 +93,8 @@ ${channelToneRule}
     }
   }
 
-  // Enforce Format vs Duration invariant: never let a 4-line ~16s script ship as 'long' (16:9)!
-  let resolvedFormat = format;
-  const totalWords = (healed?.script?.scenes || []).reduce(
-    (acc, sc) => acc + String(sc?.voiceover || '').trim().split(/\s+/).filter(Boolean).length, 0
-  );
-  if (resolvedFormat === 'long' && totalWords < 85) {
-    resolvedFormat = 'short';
-    if (healed.script) healed.script.pacing_target_sec = 24;
-  }
+  const resolvedFormat = format;
+  finishDraft(healed.script, resolvedFormat);
 
   // Ensure title uniqueness against recentTitles
   const titleNorm = (healed.title_ar || '').trim().toLowerCase();
@@ -136,14 +130,12 @@ export async function roastAndSelectWithKhaled(env, { channel, episodeData, altD
     critic_loop_rounds: 0,
     roast_ar: 'لم يُسجَّل تقييم موثوق من خالد.',
   };
-  if ((!env?.GEMINI_API_KEY && !env?.GROQ_API_KEY && !env?.OPENROUTER_API_KEY) || scenes.length < 4 || scenes.length > 16 || channel?.id !== 'zozo_crew') {
+  if ((!env?.GEMINI_API_KEY && !env?.GROQ_API_KEY && !env?.OPENROUTER_API_KEY) || !scenes.length || channel?.id !== 'zozo_crew') {
     return { episodeData, khaledReport: defaultReport };
   }
 
   const n = scenes.length;
-  const lengthGuide = format === 'long'
-    ? `كل سطر من الـ ${n} سطور لازم يكون فصل غني (18–30 كلمة مصرية طبيعية بإجمالي +110 كلمة)`
-    : `كل سطر من الـ ${n} سطور لازم يكون رد خاطف وسريع جداً (4 إلى 9 كلمات بس!) عشان يبقى فيه «أخد ورد ومقاطعات» زي سيت كوم حقيقي مش خطب طويلة`;
+  const lengthGuide = 'الطول والإيقاع حسب ما يحتاجه كل مشهد من غير اختصار قسري';
 
   let currentOut = JSON.parse(JSON.stringify(episodeData));
   let rejectedRound1 = null;
@@ -283,16 +275,14 @@ export async function evaluateAndSharpenComedy(env, { channel, episodeData, dial
     sharpened: false,
     punchline_note_ar: 'لم يُسجَّل تقييم موثوق من مازن.',
   };
-  if (!env?.GEMINI_API_KEY || scenes.length < 4 || scenes.length > 16 || channel?.id !== 'zozo_crew') {
+  if (!env?.GEMINI_API_KEY || !scenes.length || channel?.id !== 'zozo_crew') {
     return { episodeData, comedyReport: defaultReport };
   }
 
   const n = scenes.length;
   const dialectLabel = dialect === 'gulf' ? 'خليجي كوميدي ساخر خفيف' : 'عامية مصرية قاهرية حقيقية 100%';
   const scriptLines = scenes.map((s, i) => `S${i + 1} [${s.character}]: ${s.voiceover}`).join('\n');
-  const lengthRule = format === 'long'
-    ? `بنفس طول الفيديو الطويل الغني (18 إلى 32 كلمة لكل مشهد من الـ ${n} مشاهد بإجمالي +110 كلمة — ممنوع تقصيره أبداً!)`
-    : `بنفس إيقاع الـ Short الخاطف (4 إلى 9 كلمات لكل سطر من الـ ${n} سطور عشان يطلع سريع ومضحك في 22-28 ثانية!)`;
+  const lengthRule = 'خلّي طول كل رد مناسب للموقف من غير قص';
   const prompt = `أنت «مازن» (AGT-12) — مخرج الإيقاع والكوميديا النهائي في P2Media لقناة «عائلة زوزو» (المرحلة التالتة بعد نور وخالد):
 ${formatHelperPodBrief('comedy_sharpening')}
 
@@ -645,7 +635,8 @@ export async function reviewStudioDraft(env,db,channelId,episode,notes=[],fetchI
   }
   const reviewPrompt = [...headerLines, ...boundedNotes, episodeJson].join('\n');
   let unknown=false;
-  const review = reviewPrompt.length<=36000 && await callGeminiCreator(env,reviewPrompt,{
+  if (reviewPrompt.length>36000) return {error:'HARD_HOLD',notes:['REVIEW_CONTEXT_CAPACITY_EXCEEDED']};
+  const review = await callGeminiCreator(env,reviewPrompt,{
     fetchImpl,db,channelId,employeeId:'AGT-07',capability:'production_workday_episode_review',
     checkpointOnDualFailure:false,forbidGroq:true,jsonMode:true,thinkingLevel:'low',
     onFailure:f=>{unknown=Boolean(f.uncertain);},

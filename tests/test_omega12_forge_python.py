@@ -140,8 +140,9 @@ class TestOmega12ForgePython(unittest.TestCase):
         # Exact EP-CEC3F8BA duration (87.2s) MUST pass duration check and reach Gemini Vision QA
         self.assertIsNone(studio_render.check_short_duration_bounds(87.2, True))
         self.assertIsNone(studio_render.check_short_duration_bounds(175.0, True))
-        # Too short (<8s) or exceeding YouTube 3-min Short ceiling (>175s) MUST still fail closed
-        too_short = studio_render.check_short_duration_bounds(5.0, True)
+        self.assertIsNone(studio_render.check_short_duration_bounds(180.0, True))
+        self.assertIsNone(studio_render.check_short_duration_bounds(5.0, True))
+        too_short = studio_render.check_short_duration_bounds(0.0, True)
         self.assertIsNotNone(too_short)
         self.assertEqual(too_short["verdict"], "FAIL")
         too_long = studio_render.check_short_duration_bounds(181.0, True)
@@ -149,6 +150,16 @@ class TestOmega12ForgePython(unittest.TestCase):
         self.assertEqual(too_long["verdict"], "FAIL")
         # Long-form episodes are unaffected by Short bounds
         self.assertIsNone(studio_render.check_short_duration_bounds(300.0, False))
+        self.assertTrue(too_long["requires_format_review"])
+        self.assertTrue(studio_render.check_short_duration_bounds(180.01, True)["requires_format_review"])
+        self.assertFalse(studio_render.short_has_closing({"format": "short", "script": {"scenes": []}}))
+        last = {"voiceover": "نهاية. اللهم صلِّ وسلِّم على نبينا محمد."}
+        ep = {"format": "short", "script": {"scenes": [last]}}
+        self.assertTrue(studio_render.short_has_closing(ep))
+        last["voiceover"] += " وبعد ذلك"
+        self.assertFalse(studio_render.short_has_closing(ep))
+        ep["format"] = "long"
+        self.assertTrue(studio_render.short_has_closing(ep))
 
     def test_epic_decomposer_splits_large_engine_and_enforces_immutable_kernel(self):
         """Batch 3 Section 09: Multi-PR Epic Decomposer supports arbitrary-size forge/ & studio/ engines while locking IMMUTABLE_KERNEL."""

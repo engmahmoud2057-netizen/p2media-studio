@@ -30,8 +30,9 @@ ENV = {
     'P2MEDIA_STUDIO_RUNTIME': 'production', 'CREATOR_CHANNEL_ID': 'tamanina_space', 'EPISODE_ID': 'EP-claimed',
     'PUBLISH_YOUTUBE': 'true',
 }
+EP_SCRIPT = {'scenes': [{'scene_role': 'closing', 'voiceover': 'خاتمة قصيرة. اللهم صلِّ وسلِّم على نبينا محمد.'}]}
 EP = {'id': 'EP-claimed', 'channel_id': 'tamanina_space', 'title_ar': 'عنوان تجريبي', 'format': 'short',
-      'script': {'scenes': []}, 'script_json': '{"scenes": []}'}
+      'script': EP_SCRIPT, 'script_json': json.dumps(EP_SCRIPT, ensure_ascii=False)}
 PROOF = {'claim_id': 'claim-opaque-01', 'run_id': '71', 'run_attempt': 2, 'deployment_id': None,
          'deploy_sha': 'a' * 40, 'kill_epoch': 7, 'script_sha256': hashlib.sha256(EP['script_json'].encode()).hexdigest()}
 QA = {'can_export_publish': True, 'score': 99, 'verdict': 'PASS',
@@ -92,6 +93,7 @@ class StudioAtomicRuntime(unittest.TestCase):
         media = dir / 'fixture.mp4'
         media.write_bytes(b'not a media file')
         self.render.return_value = (media, dir / 'not-present.jpg', 1, [], {}, dict(QA))
+        stack.enter_context(patch.object(renderer, 'probe_duration', return_value=40.0))
         self.capture = stack.enter_context(patch.object(renderer,'capture_media_receipt', return_value=MEDIA))
         self.requests = []
         self.log = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))

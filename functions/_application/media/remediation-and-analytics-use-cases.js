@@ -3,6 +3,7 @@
  * ================================================================================================
  */
 
+import { finishDraft } from '../../_short-closing.js';
 import {
   CREATIVE_WRITER_MODELS,
   cairoNow,
@@ -189,6 +190,7 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
   for (const row of rows) {
     const script = (() => { try { return JSON.parse(row.script_json || '{}'); } catch { return {}; } })();
     const qa = (() => { try { return JSON.parse(row.qa_report_json || '{}'); } catch { return {}; } })();
+    if (qa.requires_format_review === true) continue; // Keep full artifact for editorial decision.
     const issues = Array.isArray(qa.issues) ? qa.issues : [];
     const issueBlob = `${issues.join(' | ')} ${qa.summary_ar || ''}`;
     const scenes = Array.isArray(script.scenes) ? script.scenes : [];
@@ -321,15 +323,8 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
       actionsTaken.push(`إصلاح إسناد المتكلم الذاتي (${selfAttrFix.fixes_count} مشهد)`);
     }
 
-    // 2. Fix Format-Duration mismatch (prevent 16s video being rendered as 16:9 cropped 'long')
-    let newFormat = row.format || 'short';
+    const newFormat = row.format || 'short';
     let updatedTitleAr = String(row.title_ar || '');
-    const totalWords = scenes.reduce((a, s) => a + String(s?.voiceover || '').trim().split(/\s+/).filter(Boolean).length, 0);
-    if (newFormat === 'long' && totalWords < 85) {
-      newFormat = 'short';
-      script.pacing_target_sec = 24;
-      actionsTaken.push(`تحويل الفورمات من long (${totalWords} كلمة فقط) إلى short 9:16 لمنع قص كادر الوجه تحت الترجمة`);
-    }
 
     // 2.5 Route structured defects cleanly for tamanina_space & general channels
     const isTamanina = (row.channel_id || channelId) === 'tamanina_space';
@@ -439,7 +434,6 @@ ${remMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى:\n${
           }
           actionsTaken.push('إيقاف الشفايف 2D للحلقة غير البودكاست والتحويل إلى لقطات فيديو 4K حقيقية (real_video_broll)');
         } else {
-          newFormat = 'short';
           script.visual_engine = 'podcast_lip_sync';
           script.use_lip_sync = true;
           script.motion_reference_style = 'comedy_punch_zoom';
@@ -447,7 +441,7 @@ ${remMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى:\n${
             sc.visual_source = 'podcast_studio';
             sc.use_lip_sync = true;
           }
-          actionsTaken.push('ضبط البودكاست على كادر 9:16 كامل + ترقية حركة الكاميرا إلى comedy_punch_zoom');
+          actionsTaken.push('الحفاظ على كادر البودكاست مع ترقية حركة الكاميرا إلى comedy_punch_zoom');
         }
       }
     }
@@ -712,7 +706,6 @@ export async function clipLongEpisodeToShorts(env, { channelId = 'zozo_crew', ep
     const shortTitle = `${truncateOnWordBoundary(longRow.title_ar, 44)} (مقطع ${win.clip_no}) 🎙️😹`;
     const shortScript = {
       ...longScript,
-      pacing_target_sec: 22,
       directing_style_ar: `مقطع فيروسي سريع من بودكاست «${longRow.title_ar}»`,
       visual_engine: longScript.visual_engine === 'podcast_lip_sync' ? 'podcast_lip_sync' : 'cinematic_ai_scenes',
       use_lip_sync: true,
@@ -728,6 +721,7 @@ export async function clipLongEpisodeToShorts(env, { channelId = 'zozo_crew', ep
       format: 'short',
       skipAiSeo: true,
     });
+    finishDraft(shortScript, 'short');
     const ypp = runYppMonetizationAudit({
       channel: chRow,
       episode: { title_ar: shortTitle, hook_ar: firstLine, description_ar: `${shortTitle}\n\n${seo.youtube_hashtags.join(' ')}`, format: 'short', seo, script: shortScript },

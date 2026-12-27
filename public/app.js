@@ -497,6 +497,24 @@ function renderAudienceIntel(ai) {
   }
 }
 
+let astraGeneration = 0;
+async function showAstraLink(id) {
+  const generation = ++astraGeneration;
+  const link = $('astraLink');
+  if (!link) return;
+  link.hidden = true;
+  link.removeAttribute('href');
+  if (!id) return;
+  const scope = 'tenant_id=p2media&business_id=' + encodeURIComponent(id);
+  try {
+    const cap = await api('/api/r003-read?view=capabilities&' + scope);
+    if (generation !== astraGeneration || id !== state.channelId ||
+        cap.flags?.R003_READ_CONTRACT_V2 !== true || cap.flags?.R003_UI_READ_SHELL_V2 !== true) return;
+    link.href = '/astra/?' + scope;
+    link.hidden = false;
+  } catch { /* Legacy panel remains available during rollback. */ }
+}
+
 function renderAll(d) {
   state.channelsData = d;
   const channels = d.channels || [];
@@ -508,6 +526,7 @@ function renderAll(d) {
       `<option value="${escapeHtml(c.id)}" ${c.id === ch?.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`
     ).join('');
   }
+  showAstraLink(ch?.id);
   if (!ch) return;
 
   state.channelId = ch.id;

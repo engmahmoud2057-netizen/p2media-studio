@@ -3,6 +3,7 @@
  * =======================================================================================
  */
 
+import { finishDraft } from '../../_short-closing.js';
 import { releasePolicy } from '../../_studio-reserve.js';
 import { verifyFirstDraftLessonCompliance } from '../../_omega-learning-verifier.js';
 import { getEmployeeCraftBrief } from '../../_omega-employee-craft-library.js';
@@ -708,7 +709,7 @@ ${specialistBriefAr}${freshMetricsBriefAr}${salmaBriefAr}${memBriefAr}${preHook?
    • اختاروا ألوان \`palette\` أصلية متباينة تناسب روح الحلقة، وصوت الراوي الأنسب لمزاج الحلقة من أصوات Gemini الرسمية (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Aoede | Kore | Leda | Zephyr\`) في \`locked_voice\`.
    • ${getEmployeeCraftBrief('AGT-05', { maxChars: 340 })?.brief_ar || ''}
 ${shariaRules}
-اختاروا الشكل بحرية. حددوا format تقنيًا حسب المدة، ويتطلب long ما لا يقل عن 85 كلمة منطوقة. أرجع JSON صالح فقط:
+اختاروا الشكل بحرية. اختاروا format حسب أسلوب العرض. أرجع JSON صالح فقط:
 {
   "format": "short | long",
   "topic_ar": "الموضوع الذي اخترتموه",
@@ -952,12 +953,7 @@ ${shariaRules}
       await reject({status:'ANTI_REPETITION_BLOCKED',code:'ANTI_REPETITION_BLOCKED',reasons:post.reasons});
       continue;
     }
-    const spokenWords = (Array.isArray(pTam.script?.scenes) ? pTam.script.scenes : [])
-      .map((s) => String(s?.voiceover || '').trim())
-      .join(' ')
-      .split(/\s+/)
-      .filter(Boolean).length;
-    const normalizedFormat = (pTam.format === 'long' && spokenWords < 85) ? 'short' : pTam.format;
+    const normalizedFormat = pTam.format;
     const rawPal = (pTam.script?.palette && typeof pTam.script.palette === 'object') ? pTam.script.palette : {};
     const validHex = (v) => /^#[0-9A-Fa-f]{6}$/.test(String(v || '').trim()) ? String(v).trim().toUpperCase() : null;
     const modelPalBg = validHex(rawPal.bg);
@@ -1021,6 +1017,7 @@ ${shariaRules}
       },
     };
 
+    finishDraft(finalEpData.script, finalEpData.format);
     let yppT = runYppMonetizationAudit({
       channel: chRow,
       episode: { ...finalEpData, seo: seoT },
@@ -1028,14 +1025,7 @@ ${shariaRules}
     });
     if (savedStep.episode) {
       finalEpData=savedStep.episode;
-      const savedWords = (Array.isArray(finalEpData.script?.scenes) ? finalEpData.script.scenes : [])
-        .map((s) => String(s?.voiceover || '').trim())
-        .join(' ')
-        .split(/\s+/)
-        .filter(Boolean).length;
-      if (finalEpData.format === 'long' && savedWords < 85) {
-        finalEpData = { ...finalEpData, format: 'short' };
-      }
+      finishDraft(finalEpData.script, finalEpData.format);
       yppT=runYppMonetizationAudit({channel:chRow,episode:{...finalEpData,seo:seoT},recentTitles});
     } else if (!state && !yppT.can_auto_publish) {
       let healedRes;
@@ -1065,13 +1055,10 @@ ${shariaRules}
     const currentEpisodeSha256 = await computeEpisodeMaterialDigest(finalEpData);
     savedStep.episode=finalEpData;
     // Material-change revocation: only reuse a checkpointed AGT-07 review if its bound digest
-    // matches the exact current episode revision (legacy checkpoints without reviewed_episode_sha256
-    // remain compatible unless a mismatched hash is present).
+    // matches the exact current episode revision.
     const reviewDigestMismatch = Boolean(
       savedStep.review
-      && currentEpisodeSha256
-      && savedStep.reviewed_episode_sha256
-      && savedStep.reviewed_episode_sha256 !== currentEpisodeSha256
+      && (!currentEpisodeSha256 || savedStep.reviewed_episode_sha256 !== currentEpisodeSha256)
     );
     if (reviewDigestMismatch) {
       savedStep.review = null;

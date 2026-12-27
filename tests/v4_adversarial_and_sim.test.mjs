@@ -372,7 +372,7 @@ test('ADV-17: AI comedy cliché banlist actively catches generic robotic Arabic 
   assert.ok(caught.length >= 1);
 });
 
-test('ADV-18: Format-duration invariant auto-corrects short 4-line script accidentally marked as long (16:9)', async () => {
+test('ADV-18: Preserve explicit 16:9 format even with four lines and conflicting Shorts metadata', async () => {
   const res = await selfHealEpisodeForYpp({}, {
     channel: { id: 'zozo_crew', audience_mode: 'NOT_MADE_FOR_KIDS' },
     episodeData: {
@@ -393,7 +393,10 @@ test('ADV-18: Format-duration invariant auto-corrects short 4-line script accide
     recentTitles: [],
     yppReport: { can_auto_publish: false, score: 60, checks: [{ code: 'FORMAT', passed: false, detail_ar: 'مدة قصيرة' }] },
   });
-  assert.equal(res.resolvedFormat, 'short');
+  assert.equal(res.resolvedFormat, 'long');
+  assert.equal(res.episodeData.script.scenes.length, 4);
+  assert.equal(res.episodeData.script.scenes.at(-1).voiceover, 'عيب كده!');
+  assert.equal(res.yppReport.can_auto_publish, false, 'Missing visual evidence still fails originality');
 });
 
 test('ADV-19: FLUX.2 Klein 4B endpoint never passes unsupported steps parameter & rejects unauthenticated callers', () => {

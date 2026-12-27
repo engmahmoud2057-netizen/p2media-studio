@@ -90,7 +90,10 @@ def probe_duration(path: Path) -> float:
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
         text=True,
     ).strip()
-    return max(2.2, float(out))
+    value = float(out)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("MEDIA_DURATION_UNVERIFIED")
+    return value
 
 
 def wrap_pcm_to_wav(pcm_bytes: bytes, sample_rate: int = 24000) -> bytes:
@@ -192,7 +195,7 @@ def fallback_zozo_episode(dialect: str = "egyptian") -> dict[str, Any]:
                     "video_query": "siamese cat blue eyes home", "visual_mode": "luxury_outro",
                     "micro_ui_top": "عائلة زوزو • @ZozoAndCrew", "micro_ui_text": "اشترك لسه الفضايح كتير!",
                     "accent_word": "فضايح",
-                    "voiceover": "وسمبو خان بندق وهرب! اشتركوا عشان تشوفون وش بيصير الفجر الجاي!",
+                    "voiceover": "وسمبو خان بندق وهرب! اشتركوا عشان تشوفون وش بيصير الفجر الجاي! اللهم صلِّ وسلِّم على نبينا محمد.",
                 },
             ],
         },
@@ -2226,6 +2229,10 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
     """AGT-09 (جنى): 100% Automated YouTube Data API v3 Resumable Upload + Autonomous publishAt Scheduling + Live SEO Tags + Not-Made-For-Kids + First Comment!"""
     if studio_production_required(os.environ) and studio_claim is None:
         raise StudioClaimError("STUDIO_UPLOAD_REQUIRES_ATOMIC_CLAIM")
+    if not short_has_closing(episode):
+        raise StudioClaimError("SHORT_CLOSING_REVIEW_REQUIRED")
+    if episode.get("format", "short") == "short" and check_short_duration_bounds(probe_duration(mp4_path), True):
+        raise StudioClaimError("SHORT_FORMAT_REVIEW_REQUIRED")
     ch_id = str(episode.get("channel_id") or "zozo_crew").strip()
     token = refresh_youtube_access_token(channel_id=ch_id)
     if not token:
@@ -2494,10 +2501,19 @@ def notify_tarek_telegram(
         ], check=False)
 
 
-YOUTUBE_SHORTS_MIN_DURATION_SEC = 8.0
-# YouTube Shorts officially supports vertical videos up to 180s (3 minutes); 175s keeps a safe encoding margin
-# while allowing Quranic reflection Shorts (e.g. EP-CEC3F8BA at 87.2s with full human recitation) to reach Vision QA.
-YOUTUBE_SHORTS_MAX_DURATION_SEC = 175.0
+YOUTUBE_SHORTS_MAX_DURATION_SEC = 180.0
+
+
+def short_has_closing(episode):
+    import unicodedata
+    if episode.get("format", "short") != "short":
+        return True
+    scenes = (episode.get("script") or {}).get("scenes") or []
+    if not scenes or scenes[-1].get("is_quran_recitation"):
+        return False
+    line = unicodedata.normalize("NFKC", str(scenes[-1].get("voiceover") or ""))
+    line = " ".join(re.sub(r"[ـ\u064b-\u065f]", "", line).split())
+    return bool(re.search(r"اللهم صل(?: وسلم)? على (?:نبينا |سيدنا )?محمد(?: وعلى آله وصحبه(?: أجمعين)?)?[^\w]*$", line))
 
 
 def escape_ffmpeg_drawtext(text: str) -> str:
@@ -2611,7 +2627,7 @@ def normalize_qa_score_0_100(
 
 
 def check_short_duration_bounds(dur: float, is_short: bool) -> dict[str, Any] | None:
-    """Validate Short duration against YouTube's official 3-minute Shorts ceiling (8-175s)."""
+    """Validate Short duration against YouTube's official 3-minute Shorts ceiling (up to 180s)."""
     try:
         d_val = float(dur)
     except (TypeError, ValueError):
@@ -2620,15 +2636,16 @@ def check_short_duration_bounds(dur: float, is_short: bool) -> dict[str, Any] | 
             "score": 45,
             "verdict": "FAIL",
             "can_export_publish": False,
-            "issues": ["Invalid non-numeric Short duration (expected 8-175s)"],
+            "issues": ["Invalid non-numeric Short duration (expected up to 180s)"],
         }
-    if not math.isfinite(d_val) or (is_short and (d_val < YOUTUBE_SHORTS_MIN_DURATION_SEC or d_val > YOUTUBE_SHORTS_MAX_DURATION_SEC)):
+    if not math.isfinite(d_val) or d_val <= 0 or (is_short and d_val > YOUTUBE_SHORTS_MAX_DURATION_SEC):
         return {
             "agent": "AGT-11 ليلى",
             "score": 45,
             "verdict": "FAIL",
             "can_export_publish": False,
-            "issues": [f"Short duration {d_val if math.isfinite(d_val) else 'NaN'}s outside YouTube Shorts range (8-175s)"],
+            "requires_format_review": math.isfinite(d_val) and d_val > YOUTUBE_SHORTS_MAX_DURATION_SEC,
+            "issues": [f"Short duration {d_val if math.isfinite(d_val) else 'NaN'}s outside YouTube Shorts range (up to 180s)"],
         }
     return None
 
@@ -3963,7 +3980,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         if is_quran and reciter_mp3.exists() and reciter_mp3.stat().st_size > 1000:
             wav_p = work / f"seg_{idx}_quran.wav"
             run_cmd(["ffmpeg", "-y", "-i", str(reciter_mp3), "-af", "apad=pad_dur=0.4", "-ar", "48000", "-ac", "2", str(wav_p)])
-            dur_s = max(4.0, min(58.0, round(probe_duration(wav_p), 2)))
+            dur_s = max(4.0, math.ceil(probe_duration(wav_p) * 100) / 100)
             tts_engines_used.append(f"verified_quran_reciter:{reciter}")
             narration_for_query = verified_ayah.get("exact_uthmani_text_ar") or ""
             scene_spec: dict[str, Any] = {
@@ -4036,7 +4053,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 os.environ["ALLOW_VOICE_FALLBACK"] = prev_fb
             wav_p = work / f"seg_{idx}_narration.wav"
             run_cmd(["ffmpeg", "-y", "-i", str(raw_wav), "-af", "apad=pad_dur=0.35", "-ar", "48000", "-ac", "2", str(wav_p)])
-            dur_s = max(3.5, min(58.0, round(probe_duration(wav_p), 2)))
+            dur_s = max(3.5, math.ceil(probe_duration(wav_p) * 100) / 100)
             tts_engines_used.append(eng)
             narration_for_query = line
             try:
@@ -5030,12 +5047,10 @@ def main() -> int:
             episode = fallback_zozo_episode(dialect)
     print(f"[EPISODE] id={episode.get('id')} | title={episode.get('title_ar')}")
 
-    # Pre-Render Sanity Gate: never let a 4-line (~16s) script render as 16:9 cropped 'long'!
     pre_scenes = (episode.get("script") or {}).get("scenes") or []
-    pre_words = sum(len(str(s.get("voiceover") or "").split()) for s in pre_scenes)
-    if str(episode.get("format", "short")) == "long" and pre_words < 85:
-        print(f"[PRE-RENDER GUARD] Format mismatch: format=long with only {pre_words} words -> auto-correcting to short (9:16)!")
-        episode["format"] = "short"
+    if not short_has_closing(episode):
+        print("SHORT_CLOSING_REVIEW_REQUIRED: return to editorial review before rendering")
+        return 1
 
     # Immediately notify the Founder on Telegram that an episode entered the active Render Run
     if publish_yt or os.environ.get("GITHUB_RUN_ID", "").strip():
@@ -5208,6 +5223,9 @@ def main() -> int:
                 f"• الحجم: {size_mb:.2f} MB | المدة: {dur:.1f}ث | الآية: {render_meta.get('verified_quran_citation')}\n"
                 f"• اعتماد النسخة النهائية: {qa_report.get('verdict')}"
             )
+        duration_hold = check_short_duration_bounds(probe_duration(mp4), episode.get("format", "short") == "short")
+        if duration_hold:
+            qa_report.update(duration_hold)
         # Persist artifact SHA-256 + GitHub Actions pointer inside qa_report before settlement
         # when running inside GitHub Actions (GITHUB_RUN_NUMBER present) so future QA_RECHECK_ONLY
         # or rendered_artifact_ready publish windows can retrieve the exact uploaded MP4 without re-render.
@@ -5443,16 +5461,12 @@ def main() -> int:
     # CLOSED-LOOP AUTO-REMEDIATION: Only trigger Attempt #2 if AGT-11 found REAL fixable issues (NOT pure 429 Vision QA outage!)
     remediation_log: dict[str, Any] | None = None
     is_pure_qa_outage = "conservative_fallback" in str(qa_report.get("agent") or "") and qa_report.get("lip_sync_ok") and qa_report.get("pronunciation_ok")
-    if not qa_report.get("can_export_publish", True) and not is_pure_qa_outage:
+    if not qa_report.get("can_export_publish", True) and not is_pure_qa_outage and not qa_report.get("requires_format_review"):
         issues_blob = " ".join(str(x) for x in (qa_report.get("issues") or [])) + " " + str(qa_report.get("summary_ar") or "")
         rem_ep = json.loads(json.dumps(episode))
         rem_sc = rem_ep.setdefault("script", {})
         rem_scenes = rem_sc.get("scenes") or []
         rem_actions: list[str] = []
-
-        if str(rem_ep.get("format", "short")) == "long" and pre_words < 85:
-            rem_ep["format"] = "short"
-            rem_actions.append("format:long->short_9x16")
 
         ai_rem_applied = False
         g_key = os.environ.get("GEMINI_API_KEY", "").strip()

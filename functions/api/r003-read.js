@@ -11,6 +11,7 @@
  *   5. `publish_confirmed` is emitted ONLY with a verified matching scoped publish receipt (G04).
  */
 
+import { astraRead } from '../_astra-read.js';
 import { isAuthorizedRequest, isStrictFounderAuthorized } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
 import { isR003FlagEnabled, resolveR003FeatureFlags } from '../_r003-feature-flags.js';
@@ -187,7 +188,7 @@ export async function onRequestGet({ request, env: rawEnv }) {
 
   const requestedScope = [tenantId, businessId];
   const authorizedScopes = parseAuthorizedScopes(env);
-  if (!authorizedScopes.has(`${tenantId}:${businessId}`)) {
+  if (tenantId !== 'p2media' || !/^[a-z0-9_-]{2,64}$/i.test(businessId) || !authorizedScopes.has(`${tenantId}:${businessId}`)) {
     return jsonResp({
       contract_version: R003_READ_CONTRACT_VERSION,
       contract_digest: R003_READ_CONTRACT_CANONICAL_SHA256,
@@ -201,6 +202,9 @@ export async function onRequestGet({ request, env: rawEnv }) {
     }, 403);
   }
 
+  if (view === 'astra' && !flags.ui.R003_UI_READ_SHELL_V2) {
+    return jsonResp({ error: { code: 'UI_DISABLED' }, snapshot: null }, 404);
+  }
   if (!db) {
     return jsonResp({
       contract_version: R003_READ_CONTRACT_VERSION,
@@ -301,7 +305,7 @@ export async function onRequestGet({ request, env: rawEnv }) {
       reason = 'APPROVED_READY_FOR_RENDER';
     }
 
-    const updatedMs = Date.parse(ch.updated_at || nowIso);
+    const updatedMs = Date.parse(ch.updated_at || '');
     const ageSeconds = Number.isFinite(updatedMs) ? Math.max(0, Math.round((Date.now() - updatedMs) / 1000)) : null;
     const isStale = ageSeconds !== null && ageSeconds > STALE_AFTER_SECONDS;
     const availability = effect === 'publish_unknown' ? 'partial' : (isStale ? 'stale' : 'ready');
@@ -313,6 +317,7 @@ export async function onRequestGet({ request, env: rawEnv }) {
       contract_digest: R003_READ_CONTRACT_CANONICAL_SHA256,
       request_generation: requestGeneration,
       requested_scope: requestedScope,
+      ...(view === 'astra' ? { astra: await astraRead(db, ch, latestEpisode) } : {}),
       availability,
       as_of: nowIso,
       time_zone: 'Africa/Cairo',
@@ -340,8 +345,8 @@ export async function onRequestGet({ request, env: rawEnv }) {
         receipt,
         metric: {
           unit: 'views',
-          value: Number.isFinite(Number(ch.views_28d)) ? Number(ch.views_28d) : null,
-          reason: Number.isFinite(Number(ch.views_28d)) ? null : 'source_unavailable',
+          value: ch.views_28d != null && Number.isFinite(Number(ch.views_28d)) ? Number(ch.views_28d) : null,
+          reason: ch.views_28d != null && Number.isFinite(Number(ch.views_28d)) ? null : 'source_unavailable',
           window: '28d',
         },
         capabilities: { can_initiate_work: canInitiateWork },

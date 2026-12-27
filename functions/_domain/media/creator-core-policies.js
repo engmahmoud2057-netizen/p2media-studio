@@ -732,17 +732,12 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [] })
       : 'اضبط طول الهوك أو قلّل عدد الهاشتاجات في الوصف عن 6.',
   });
 
-  // 6. Format vs Actual Script Duration Gate (Blocks 16s 4-sentence scripts from being labeled 'long' 16:9!)
-  const totalVoWords = scenes.reduce((acc, s) => acc + String(s?.voiceover || '').trim().split(/\s+/).filter(Boolean).length, 0);
-  const formatDurationOk = format !== 'long' || totalVoWords >= 85;
+  // Orientation is an editorial choice. Validate the actual file at delivery.
+  const formatDurationOk = ['short','long'].includes(format);
   if (!formatDurationOk) score -= 25;
   checks.push({
-    code: 'FORMAT_DURATION_FIT',
-    label_ar: 'تطابق الفورمات مع المدة الحقيقية للسكريبت (منع فيديو long مدته 16 ثانية)',
-    passed: formatDurationOk,
-    detail_ar: formatDurationOk
-      ? `تطابق سليم (${format} بـ ${totalVoWords} كلمة متوقعة ~${Math.max(8, Math.round(totalVoWords / 2.5))} ثانية).`
-      : `خلل: مختار format=long لكن السكريبت ${totalVoWords} كلمة فقط (~${Math.max(5, Math.round(totalVoWords / 2.5))} ثانية) — يجب تحويله لـ short أو توسعته قبل الريندر!`,
+    code: 'FORMAT_DURATION_FIT', label_ar: 'صلاحية صيغة العرض', passed: formatDurationOk,
+    detail_ar: formatDurationOk ? 'تُراجع مدة الملف النهائي عند التصدير.' : 'صيغة عرض غير محددة',
   });
 
   // 7. Egyptian Comedy Identity Guard for Zozo (Blocks formal Fusha textbook titles & Gulf dialect drift!)

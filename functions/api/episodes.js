@@ -663,7 +663,7 @@ export async function onRequest({ request, env: rawEnv }) {
       const structuredQa = (rawStatus === 'qa_blocked_needs_fix' || rawStatus === 'qa_recheck_pending')
         ? classifyAndBuildQaRejectionPayload(qa, { artifactSha256: qa.artifact_sha256 || null })
         : null;
-      const effectiveStatus = (rawStatus === 'qa_blocked_needs_fix' && structuredQa?.is_technical_qa_failure)
+      const effectiveStatus = (rawStatus === 'qa_blocked_needs_fix' && !qa?.requires_format_review && structuredQa?.is_technical_qa_failure)
         ? 'qa_recheck_pending'
         : rawStatus;
       const enrichedQaJson = structuredQa

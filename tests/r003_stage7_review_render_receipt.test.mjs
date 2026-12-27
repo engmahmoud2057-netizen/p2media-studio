@@ -263,6 +263,7 @@ test('Seam 2-01 (Material-Change Revocation — Real Entrypoint): Stale AGT-07 a
     // B) Verify fresh approval saved `reviewed_episode_sha256` on `workday_provenance.agt07_review`
     const epRow = sql.prepare(`SELECT * FROM creator_episodes WHERE id = ?`).get(primaryRes.episode_id);
     const savedScript = JSON.parse(epRow.script_json);
+    assert.ok(savedScript.scenes.at(-1).voiceover.endsWith('اللهم صلِّ وسلِّم على نبينا محمد.'));
     assert.match(String(savedScript.workday_provenance?.agt07_review?.reviewed_episode_sha256 || ''), /^[a-f0-9]{64}$/, 'Fresh Hajar receipt MUST bind exact reviewed_episode_sha256');
 
     // Before mutation, checkBeforeStudio passes (returns null)

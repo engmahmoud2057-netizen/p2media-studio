@@ -3,6 +3,7 @@
  * ===============================================================================================
  */
 
+import { finishDraft } from '../../_short-closing.js';
 import { checkBeforeStudio, releasePolicy } from '../../_studio-reserve.js';
 import { verifyFirstDraftLessonCompliance } from '../../_omega-learning-verifier.js';
 import { getEmployeeCraftBrief } from '../../_omega-employee-craft-library.js';
@@ -175,7 +176,7 @@ export async function releaseFastTrackZeroOutputEpisode(rawEnv, {
 توجيه بصري موسمي للإضاءة والمشاهد فقط: ${cairoSeasonT.season_ar}
 عناوين ومواضيع الحلقات السابقة الممنوع تكرارها نهائياً: ${[...recentTitles.slice(0, 8), ...(recentRepWindow?.topics || []).slice(0, 6)].join(' | ') || 'لا يوجد'}
 
-المطلوب: ابتكار حلقة شورت (short) واحدة جديدة تماماً وخارج الصندوق من 4 مشاهد بأسلوب مصري صادق ودافئ يوقف الإبهام من أول ثانيتين بموقف إنساني حقيقي أو قصة واقع يومي ملموسة، وينتهي بدعوة هادئة والصلاة على النبي ﷺ في التعليقات.
+المطلوب: ابتكار حلقة شورت (short) واحدة جديدة تماماً وخارج الصندوق بعدد مشاهد يناسب الفكرة بأسلوب مصري صادق ودافئ يوقف الإبهام من أول ثانيتين بموقف إنساني حقيقي أو قصة واقع يومي ملموسة، وينتهي بدعوة هادئة والصلاة على النبي ﷺ في التعليقات.
 • التزم حصراً بـ \`"verse_mode": "REFLECTION_ONLY"\` و\`"surah_ayah_ref": null\` بدون أي تلاوة أو اقتباس قرآني حرفي في هذا المسار السريع خارج محضر المجلس، وممنوع TTS للقرآن وممنوع الأحاديث غير الموثقة أو الفتاوى أو الموسيقى (\`music_allowed: false\`) أو النساء غير المحجبات.
 • اختر لمشاهد السرد صوت راوٍ رسمي مناسب من (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr\`)، واكتب \`on_screen_subtitle_ar\` مطابقاً حرفياً لـ \`voiceover\` بلا أي خطأ إملائي.
 أرجع JSON صالح فقط:
@@ -294,6 +295,7 @@ export async function releaseFastTrackZeroOutputEpisode(rawEnv, {
       },
     };
 
+    finishDraft(finalEpData.script, finalEpData.format);
     let yppT = runYppMonetizationAudit({ channel: chRow, episode: { ...finalEpData, seo: seoT }, recentTitles });
     if (!yppT.can_auto_publish) {
       const healed = await selfHealEpisodeForYpp(env, {
@@ -545,7 +547,7 @@ ${salmaSelfEvBrief?.brief_ar || ''}
 • **إخراج واستوديو حر 100% (بدون قالب ثابت ولا شرائح سادة فاضية):** امزجوا بحرية بين \`ai_video_gen\` (مع \`flux_prompt_en\` و\`motion_prompt_en\` لمشهد الهوك المبتكر)، و\`flux_ai_scenic\` (مع \`camera_motion\`)، و\`stock_footage\` (مع إمكانية تركيب \`custom_svg_art\` شفاف فوقه)، و\`motion_board\` (مع رسم أنيميشن حر أقل من 2500 حرف بعلامات \`'...'\` في \`custom_svg_art\` أو \`custom_scene_html\` بدون \`<script>\`)، واختاروا \`ambient_sound\` طبيعي حلال بدون موسيقى (\`none | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds\`). اختاروا ألوان \`palette\` أصلية، خط عربي عصري (\`font_family\`: \`Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria | Almarai\`)، وتصميم غلاف عصري (\`thumbnail_flux_prompt_en\` + \`thumbnail_style\` أو \`custom_thumbnail_html\`) مع \`thumbnail_hook_ar\` (2–4 كلمات خاطفة) و\`show_ornament: false\`.
 • **SEO حقيقي من آدم AGT-08:** اكتبوا في \`seo.youtube_tags\` من 8 إلى 14 كلمة بحثية مصرية مرتبطة بالحلقة + 3–4 هاشتاجات في \`seo.youtube_hashtags\`.
 • اختر صوتاً رسمياً من (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr\`) واجعل \`on_screen_subtitle_ar\` مطابقاً حرفياً لـ \`voiceover\`.
-• أرجع JSON صالح فقط يحتوي: \`format:"short"\`, \`topic_ar\`, \`release_decision:"APPROVE"\`, \`title_ar\`, \`hook_ar\`, \`description_ar\`, \`pinned_comment_ar\`, \`seo:{"youtube_tags":[...],"youtube_hashtags":[...]}\`, \`sharia_review:{"passed":true,"notes_ar":"..."}\`, و\`script\` به \`production_engine:"engine_d_hybrid"\`, \`font_family\`, \`palette\`, \`thumbnail_style\`, \`thumbnail_hook_ar\`, \`thumbnail_flux_prompt_en\`, \`custom_thumbnail_html\`, \`thumbnail_show_badge:false\`, \`thumbnail_cta_ar:""\`, \`hero_scene_index:0\`, \`show_ornament:false\`, و3 إلى 5 \`scenes\` (مع \`voiceover\`, \`on_screen_title_ar\`, \`on_screen_subtitle_ar\`, \`visual_source\`, \`flux_prompt_en\`, \`motion_prompt_en\`, \`camera_motion\`, \`ambient_sound\`, \`stock_query_en\`, \`custom_svg_art\`, \`custom_scene_html\`, \`locked_voice\`).`;
+• أرجع JSON صالح فقط يحتوي: \`format:"short"\`, \`topic_ar\`, \`release_decision:"APPROVE"\`, \`title_ar\`, \`hook_ar\`, \`description_ar\`, \`pinned_comment_ar\`, \`seo:{"youtube_tags":[...],"youtube_hashtags":[...]}\`, \`sharia_review:{"passed":true,"notes_ar":"..."}\`, و\`script\` به \`production_engine:"engine_d_hybrid"\`, \`font_family\`, \`palette\`, \`thumbnail_style\`, \`thumbnail_hook_ar\`, \`thumbnail_flux_prompt_en\`, \`custom_thumbnail_html\`, \`thumbnail_show_badge:false\`, \`thumbnail_cta_ar:""\`, \`hero_scene_index:0\`, \`show_ornament:false\`, وعدد مناسب من \`scenes\` (مع \`voiceover\`, \`on_screen_title_ar\`, \`on_screen_subtitle_ar\`, \`visual_source\`, \`flux_prompt_en\`, \`motion_prompt_en\`, \`camera_motion\`, \`ambient_sound\`, \`stock_query_en\`, \`custom_svg_art\`, \`custom_scene_html\`, \`locked_voice\`).`;
 
     const genRes = await callGeminiCreator(env, evPrompt, {
       fetchImpl,
@@ -636,6 +638,7 @@ ${salmaSelfEvBrief?.brief_ar || ''}
       tagsTextAr: seoT.youtube_tags.join(' '),
     }).catch(() => null);
 
+    finishDraft(finalEp.script, finalEp.format);
     const yppT = runYppMonetizationAudit({ channel: chRow, episode: { ...finalEp, seo: seoT }, recentTitles });
     if (!yppT.can_auto_publish || yppT.verdict !== 'MONETIZATION_SAFE') {
       return markFail('RESERVE_YPP_NOT_SAFE', { ypp_score: yppT.score, verdict: yppT.verdict });

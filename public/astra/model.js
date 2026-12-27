@@ -1,0 +1,50 @@
+export const digest = '74efe91ae49eba2a036258a313b6e5d5448afa78d8ecddc3c49d2b793e476051';
+
+export function validate(data,id,generation,tenant='p2media') {
+  const match = scope => Array.isArray(scope) && scope.length===2 &&
+    Boolean(tenant && id) && scope[0]===tenant && scope[1]===id;
+  const s=data?.snapshot;
+  if (data?.contract_version!=='2.0.0-draft.1' || data.contract_digest!==digest ||
+      data.request_generation!==generation || !match(data.requested_scope) ||
+      !match(s?.scope) || !['ready','empty','partial','stale'].includes(data.availability) ||
+      data.astra?.version!==1 || typeof s.paused!=='boolean') throw Error('INCOMPATIBLE');
+  for (const key of ['history','goals','lessons']) {
+    const list=data.astra[key];
+    if (list!==null && (!Array.isArray(list)||list.some(v=>!v||typeof v!=='object'))) throw Error('INCOMPATIBLE');
+  }
+  const r=s.receipt;
+  const evidence=r?.verified===true &&
+    typeof r.id==='string' && r.id.trim()!=='' && match(r.scope) && !!s.revision?.entity_revision &&
+    r.revision===s.revision.entity_revision;
+  const published=evidence && s.effect==='publish_confirmed' && r.operation==='publish';
+  const rendered=evidence && s.effect==='render_confirmed' && r.operation==='render';
+  const status=published?'نُشرت على يوتيوب':s.effect==='publish_unknown' || s.effect==='publish_confirmed'?
+    'النشر قيد التحقق':data.astra.formatHold===true?'بانتظار اختيار الصيغة':String(s.reason).startsWith('HOLD_FOR_PRODUCTION_RELEASE')?'بانتظار قرار الإنتاج':
+    rendered?'تم الرندر':s.effect==='render_pending'?'بانتظار الرندر':'لا يوجد إثبات نشر';
+  return {...data.astra,paused:s.paused,status,proof:published?r.id:null,
+    stale:data.availability==='stale'||data.freshness?.status!=='fresh',partial:data.availability==='partial'};
+}
+export function reader(load,show) {
+  let current=0, inflight;
+  return async id=>{
+    const generation=++current;
+    inflight?.abort();
+    inflight=new AbortController();
+    const controller=inflight;
+    const timer=setTimeout(()=>controller.abort(),15000);
+    show({loading:true});
+    try {
+      const data=await load(id,generation,inflight.signal);
+      if (current===generation) show({model:validate(data,id,generation)});
+    } catch(e) {
+      if (current===generation) show({error:e.message||'READ_ERROR'});
+    } finally { clearTimeout(timer); }
+  };
+}
+export async function readLive(id,generation,signal) {
+  const url=new URL('/api/r003-read',location.origin);
+  url.search=new URLSearchParams({tenant_id:'p2media',business_id:id,generation,view:'astra'});
+  const res=await fetch(url,{signal,cache:'no-store',credentials:'same-origin',redirect:'error',headers:{'X-P2Media-Dashboard':'1'}});
+  if (!res.ok) throw Error(String(res.status));
+  return res.json();
+}

@@ -1,0 +1,72 @@
+"""Read-only browser checks. All requests are fulfilled locally, no external traffic."""
+import unittest
+from pathlib import Path
+from urllib.parse import urlparse
+from playwright.sync_api import sync_playwright
+
+PUBLIC = Path(__file__).resolve().parents[1] / 'public' / 'astra'
+
+
+class AstraBrowser(unittest.TestCase):
+    def test_layout_navigation_and_failure(self):
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            try:
+                page = browser.new_page(locale='ar-EG')
+                errors, remote, reads = [], [], []
+                page.on('pageerror', lambda err: errors.append(str(err)))
+
+                def local(route):
+                    req = route.request
+                    parsed = urlparse(req.url)
+                    if req.method != 'GET' or parsed.netloc != 'astra.test':
+                        remote.append(req.url)
+                        return route.abort()
+                    if parsed.path == '/api/r003-read':
+                        reads.append(req)
+                        return route.fulfill(status=403, json={'error': {'code': 'SCOPE_DENIED'}})
+                    file = PUBLIC / (Path(parsed.path).name if not parsed.path.endswith('/') else 'index.html')
+                    if not file.is_file():
+                        return route.abort()
+                    return route.fulfill(path=str(file))
+
+                page.route('**/*', local)
+                page.set_default_timeout(4000)
+                page.goto('https://astra.test/astra/?demo=1')
+                page.wait_for_selector('.numbers')
+                for width in (320,390,768,1024,1360):
+                    page.set_viewport_size({'width':width, 'height':845})
+                    self.assertLessEqual(page.evaluate('document.body.scrollWidth'), width)
+                    self.assertTrue(page.locator('#demo').is_visible())
+                    self.assertEqual(page.locator('.numbers button').count(),4)
+                    self.assertEqual(page.locator('nav button').count(),5)
+                    self.assertEqual(page.locator('.columns section').count(),2)
+                    boxes = [item.bounding_box() for item in page.locator('.columns section').all()]
+                    self.assertTrue(boxes[1]['y'] >= boxes[0]['y']+boxes[0]['height']-1 or
+                                    boxes[1]['x']+boxes[1]['width'] <= boxes[0]['x']+1)
+                    self.assertGreater(len(page.screenshot()),5000)
+                page.locator('[data-metric="1"]').click()
+                self.assertEqual(page.locator('[data-metric="1"]').get_attribute('aria-pressed'),'true')
+                page.locator('nav [data-page=team]').click()
+                self.assertEqual(page.locator('[data-item]').count(),5)
+                page.locator('[data-item=team-0]').click()
+                self.assertIn('DEMO-0',page.locator('dialog').inner_text())
+                page.keyboard.press('Escape')
+                page.locator('nav [data-page=learn]').click()
+                page.locator('[data-item=learn-0]').click()
+                self.assertIn('غير مقاس',page.locator('dialog').inner_text())
+                page.keyboard.press('Escape')
+                page.locator('[data-choose]').click()
+                page.locator('[data-id=zozo_crew]').click()
+                page.get_by_text('التشغيل متوقف').wait_for()
+                self.assertNotIn('نور',page.locator('main').inner_text())
+                self.assertEqual(reads,[])
+                page.goto('https://astra.test/astra/?business_id=tamanina_space')
+                page.get_by_text('لا تملك صلاحية عرض القناة.').wait_for()
+                self.assertFalse(page.locator('#demo').is_visible())
+                self.assertEqual(page.locator('.numbers').count(),0)
+                self.assertEqual(len(reads),1)
+                self.assertEqual(reads[0].headers['x-p2media-dashboard'],'1')
+                self.assertEqual(remote+errors,[])
+            finally:
+                browser.close()
