@@ -910,6 +910,7 @@ export function extractAgt05DesignSpec(completedTasks = []) {
   let textPosition = null;
   let textAlign = null;
   let showOrnament = null;
+  let preferredMotionMode = null;
   const sourceIds = [];
 
   for (const t of artTasks) {
@@ -950,9 +951,16 @@ export function extractAgt05DesignSpec(completedTasks = []) {
     if (showOrnament === null && /(?:بلا زخرفة|بدون زخرفة|بلا تفاصيل مشتّتة|بلا تفاصيل مشتتة)/.test(verASlice)) {
       showOrnament = false;
     }
+    if (!preferredMotionMode) {
+      if (/إنفوجرافيك|infographics|مقارنة رقمية|نسب مئوية/i.test(verASlice)) preferredMotionMode = 'infographics';
+      else if (/خط زمني|timelines|تسلسل زمني/i.test(verASlice)) preferredMotionMode = 'timelines';
+      else if (/مخطط متحرك|animated_diagrams|خريطة ذهنية/i.test(verASlice)) preferredMotionMode = 'animated_diagrams';
+      else if (/سبورة بيضاء|whiteboard_animation|رسم يدوي خطي/i.test(verASlice)) preferredMotionMode = 'whiteboard_animation';
+      else if (/موشن جرافيك|motion_board|kinetic_typography|تايبوجرافي حركي/i.test(verASlice)) preferredMotionMode = 'creative_cinematic_motion_graphics';
+    }
   }
 
-  if (!bg && !accent && !text && !textPosition && !textAlign && showOrnament === null) return null;
+  if (!bg && !accent && !text && !textPosition && !textAlign && showOrnament === null && !preferredMotionMode) return null;
   return {
     palette: (bg || accent || text) ? {
       ...(bg ? { bg } : {}),
@@ -962,6 +970,7 @@ export function extractAgt05DesignSpec(completedTasks = []) {
     ...(textPosition ? { text_position: textPosition } : {}),
     ...(textAlign ? { text_align: textAlign } : {}),
     ...(showOrnament !== null ? { show_ornament: showOrnament } : {}),
+    ...(preferredMotionMode ? { preferred_motion_mode: preferredMotionMode } : {}),
     source_task_ids: sourceIds.slice(0, 4),
   };
 }
@@ -3414,8 +3423,11 @@ ${specialistBriefAr}${freshMetricsBriefAr}${salmaBriefAr}${memBriefAr}${preHook?
 
 1) لكم حرية إبداعية كاملة لتصميم الحلقة من 3 إلى 6 مشاهد بأسلوب مصري دافئ وصادق يوقف الإبهام من أول ثانيتين وينتهي بدعوة هادئة${isReligiousChannel ? ' والصلاة على النبي ﷺ في التعليقات' : ''}. ممنوع تماماً افتتاحيات الذكاء الاصطناعي المكررة («إزيك يا صديقي»، «إزيك يا صاحبي»، «أهلاً بكم في فيديو جديد»، «لو عجبك الفيديو اشترك وفعل الجرس»، «معلم روحاني»). ابدأ فوراً بموقف أو سؤال إنساني حقيقي يلمس القلب، واجعل لكل خانة (${slot}) فكرة وهوك مختلفين تماماً عن الخانة الأخرى في نفس اليوم. ولديكم أيضاً سلطة رفض التحرير (\`"release_decision": "REJECT"\`) إذا رأيتم تعارضاً شرعياً أو تكراراً تاماً لا يصلح للنشر.
 2) الإخراج البصري والغلاف والخط العصري (مسؤولية يارا AGT-05 ومالك AGT-15 وآدم AGT-08 — **إبداع حر 100% بدون قيود قوالب ثابتة!** مبني على كتب التصميم والـ Growth Hacking ومذكرة مروان وسلسلة تشريح سلمى):
-   • **لديكم ~80 صورة \`FLUX.2 Klein 4B\` مجانية يومياً (\`$0.00\`) + فيديو \`Stock 4K\` + محرك رسم جرافيك حر (\`custom_svg_art\` / \`custom_scene_html\`):**
-     - **ممنوع ترك أي مشهد كشريحة لون سادة فاضية عليها كلام بس!** لكل مشهد اختاروا بحرية: \`flux_ai_scenic\` (بـ \`flux_prompt_en\` سينمائي دقيق)، أو \`stock_footage\` متحرك، أو \`motion_board\` **مع رسم جرافيك مبتكر من يارا نفسها** في \`custom_svg_art\` (كود \`<svg viewBox='0 0 1080 1920'>...</svg>\` مختصر ونظيف أقل من 2500 حرف بـ 15–30 عنصر وعلامات تنصيص مفردة \`'...'\` عشان JSON يفضل سليم — يرسِم مقارنات بصرية، عداد أيام، أشكال رمزية، مخططات أو إضاءات حديثة على طراز قناة «سرد» ووكالات 2026) أو \`custom_scene_html\` (تصميم HTML/SVG/CSS كامل مختصر أقل من 3000 حرف بعلامات \`'...'\` معزول بدون \`<script>\` وبدون روابط خارجية، يدعم \`var(--p)\` و\`var(--accent)\` و\`{{HEADLINE}}\` و\`{{CAPTION}}\` و\`{{BG_IMAGE}}\`).
+   • **لديكم ~80 صورة \`FLUX.2 Klein 4B\` مجانية يومياً (\`$0.00\`) + فيديو \`Stock 4K\` + محرك موشن بورد جرافيك أنيميشن كامل (\`motion_board\`):**
+     - **ممنوع ترك أي مشهد كشريحة لون سادة فاضية عليها كلام بس!** لكل مشهد (أو للحلقة كلها عبر \`production_engine: "engine_c_motion_board"\`) اختاروا بحرية تامة:
+       1. \`flux_ai_scenic\` (بـ \`flux_prompt_en\` سينمائي دقيق).
+       2. \`stock_footage\` أو \`archive_clip\` متحرك.
+       3. \`motion_board\` (**موشن جرافيك وأنيميشن حقيقي متحرك فريم بفريم 24fps!**): اختاروا \`motion_mode\` (\`creative_cinematic_motion_graphics | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | islamic_geometric_patterns\`) مع تمرير بيانات الحركة (\`metrics\` للإنفوجرافيك المتحرك، أو \`steps\` للخط الزمني المتحرك، أو \`nodes\` للمخططات المتحركة) **أو** ارسموا أنيميشن مخصص بالكامل من يارا ومالك عبر \`custom_svg_art\` (يدعم تحريك SVG الحقيقي \`<animate>\` و\`<animateTransform>\` و\`{{PROGRESS_PCT}}\` و\`style='transform:...'\` — مختصر أقل من 2500 حرف بعلامات \`'...'\`) أو \`custom_scene_html\` (يدعم أنيميشن CSS \`@keyframes\` الحقيقي + \`var(--p)\` من 0 إلى 1 + \`var(--t)\` بالثواني + \`{{PROGRESS_PCT}}\` + \`{{HEADLINE}}\` + \`{{CAPTION}}\` — أقل من 3000 حرف بعلامات \`'...'\` بدون \`<script>\`).
    • **الخط العربي العصري (\`font_family\`):** اختاروا خطاً حديثاً يليق بمزاج الحلقة من (\`Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria | Almarai | Amiri\`) — لا تلتزموا بخط تقليدي واحد كل يوم!
    • **تصميم الغلاف العصري (\`thumbnail_flux_prompt_en\` + \`thumbnail_style\` أو \`custom_thumbnail_html\`):** صمّموا غلافاً عصرياً نظيفاً يخطف العين في 0.3 ثانية (\`2–4\` كلمات في \`thumbnail_hook_ar\` + بوستر AI مخصص في \`thumbnail_flux_prompt_en\` + تخطيط عصري حر أو تصميم غلاف HTML/SVG مخصص بالكامل من يارا في \`custom_thumbnail_html\` مع \`{{BG_IMAGE}}\` و\`{{HEADLINE}}\` + \`show_ornament: false\`).
    • اختاروا ألوان \`palette\` أصلية متباينة تناسب روح الحلقة، وصوت الراوي الأنسب لمزاج الحلقة من أصوات Gemini الرسمية (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Aoede | Kore | Leda | Zephyr\`) في \`locked_voice\`.
@@ -3453,7 +3465,7 @@ ${shariaRules}
     "craft_principles_applied": ["مبدأ كتاب أو نمط نجاح مطبّق في هذه الحلقة"],
     "competitor_secret_id": "",
     "viral_rationale_ar": "سبب اختيار الهوك والتصميم العصري والخط بناءً على الكتب والسوق",
-    "motion_mode": "creative_cinematic_motion_graphics | arabic_kinetic_typography | islamic_geometric_patterns | timelines | infographics | animated_diagrams",
+    "motion_mode": "creative_cinematic_motion_graphics | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | islamic_geometric_patterns",
     "directing_style_ar": "وصف أسلوب الإخراج",
     "recommended_publish_time_cairo": "HH:MM (ساعة النشر الأنسب لمصلحة القناة بتوقيت القاهرة على مدار 24 ساعة)",
     "publish_time_rationale_ar": "سبب اختيار هذه الساعة لجمهور القناة",
@@ -3465,7 +3477,7 @@ ${shariaRules}
     "show_ornament": false,
     "stock_nature_query": "...",
     "scenes": [
-      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"${isReligiousChannel ? 'الراوي الهادئ' : 'الراوي'}","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr","visual_source":"flux_ai_scenic | motion_board | stock_footage | archive_clip","flux_prompt_en":"detailed cinematic English prompt when visual_source=flux_ai_scenic","stock_query_en":"...","motion_mode":"...","custom_svg_art":"optional rich <svg viewBox='0 0 1080 1920'>...</svg> custom vector art designed by AGT-05 Yara when visual_source=motion_board (zero script, zero external URLs)","custom_scene_html":"optional full agent-authored HTML/SVG/CSS layout using var(--p), {{HEADLINE}}, {{CAPTION}} (zero script)","font_family":"Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria","text_position":"top | center | bottom","text_align":"right | center","eyebrow_ar":"","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"${isReligiousChannel ? 'الراوي الهادئ' : 'الراوي'}","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr","visual_source":"flux_ai_scenic | motion_board | stock_footage | archive_clip","flux_prompt_en":"detailed cinematic English prompt when visual_source=flux_ai_scenic","stock_query_en":"...","motion_mode":"creative_cinematic_motion_graphics | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation","metrics":[{"label":"optional metric for infographics","value":85,"max":100,"unit":"%"}],"steps":[{"title":"optional step for timelines","detail":"..."}],"nodes":[{"title":"optional node for animated_diagrams","detail":"..."}],"custom_svg_art":"optional animated <svg viewBox='0 0 1080 1920'>...</svg> with <animate>/<animateTransform>/{{PROGRESS_PCT}} designed by AGT-05 Yara when visual_source=motion_board","custom_scene_html":"optional full animated HTML/SVG/CSS scene with @keyframes, var(--p), var(--t), {{HEADLINE}}, {{CAPTION}} (zero script)","font_family":"Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria","text_position":"top | center | bottom","text_align":"right | center","eyebrow_ar":"","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
 }`;
@@ -3705,7 +3717,7 @@ ${shariaRules}
         seasonal_visual_mood_only: cairoSeasonT.season_ar,
         production_engine: pTam.script.production_engine || effEngine,
         visual_engine: pTam.script.visual_engine || pTam.script.production_engine || effEngine,
-        motion_mode: pTam.script.motion_mode || effMode,
+        motion_mode: pTam.script.motion_mode || agt05ArtSpec?.preferred_motion_mode || effMode,
         ...(Object.keys(resolvedPalette).length ? { palette: resolvedPalette } : {}),
         ...(pTam.script.text_position || agt05ArtSpec?.text_position ? { text_position: pTam.script.text_position || agt05ArtSpec.text_position } : {}),
         ...(pTam.script.text_align || agt05ArtSpec?.text_align ? { text_align: pTam.script.text_align || agt05ArtSpec.text_align } : {}),

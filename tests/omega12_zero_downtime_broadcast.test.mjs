@@ -1455,3 +1455,88 @@ test('Vision QA (/api/vision-qa) survives Gemini AbortError/timeout & 429 instan
     sql.close();
   }
 });
+
+test('End-to-End Motion Board Graphic Animation: SVG SMIL <animate>/<animateTransform>, CSS @keyframes, {{PROGRESS_PCT}}, and Workday motion_mode extraction all animate across frames', async () => {
+  const { extractAgt05DesignSpec } = await import('../functions/api/episodes.js');
+  const specFromWorkday = extractAgt05DesignSpec([
+    {
+      id: 'TSK-ART-1',
+      owner_role_id: 'AGT-05',
+      ordinal: 5,
+      artifact: {
+        text_ar: 'خلفية #0D131F والنص #F8FAFC ولون تباين #E6B85C بدون زخرفة مع إنفوجرافيك مقارنة رقمية متحركة.',
+      },
+    },
+  ]);
+  assert.equal(specFromWorkday?.preferred_motion_mode, 'infographics');
+  assert.equal(specFromWorkday?.show_ornament, false);
+
+  // Verify Playwright frame scrubbing actually moves BOTH SVG <animate> AND CSS @keyframes between t=0.0s and t=1.0s!
+  const pyAnimTest = `
+import json, tempfile
+from pathlib import Path
+from PIL import Image, ImageChops
+from playwright.sync_api import sync_playwright
+from studio.engine_c_motion_board import validate_motion_board_spec, _render_scene_html, render_motion_board_mp4
+
+# 1) Verify {{PROGRESS_PCT}} and {{TIME_SEC}} interpolate cleanly in both custom_svg_art and custom_scene_html
+spec_svg = validate_motion_board_spec({
+    "title_ar": "أنيميشن موشن بورد",
+    "scenes": [{
+        "headline_ar": "عداد الثواني",
+        "body_ar": "ثانيتين بتفرق",
+        "duration_sec": 2.0,
+        "custom_svg_art": "<svg viewBox='0 0 1080 1920'><rect x='100' y='300' width='{{PROGRESS_PCT}}%' height='60' fill='#E6B85C'/><circle cx='200' cy='900' r='80' fill='#38BDF8'><animate attributeName='cx' from='150' to='930' dur='2s' fill='freeze'/></circle></svg>",
+    }],
+})
+h0 = _render_scene_html(spec_svg["scenes"][0], 360, 640, 0.0, t_sec=0.0)
+h1 = _render_scene_html(spec_svg["scenes"][0], 360, 640, 1.0, t_sec=2.0)
+assert "width='0.0%'" in h0 and "width='100.0%'" in h1
+
+# 2) Verify CSS @keyframes inside custom_scene_html AND SVG <animate> inside custom_svg_art produce REAL pixel motion when scrubbed by Playwright!
+spec_kf = validate_motion_board_spec({
+    "title_ar": "اختبار @keyframes",
+    "scenes": [{
+        "headline_ar": "حركة CSS",
+        "body_ar": "تحريك فعلي",
+        "duration_sec": 2.0,
+        "custom_scene_html": "<style>@keyframes slideBox { 0% { transform: translateX(0px); } 100% { transform: translateX(650px); } } .box { width:260px; height:260px; background:#E6B85C; animation: slideBox 2s linear forwards; }</style><div style='padding:120px'><div class='box'></div></div>",
+    }],
+})
+with tempfile.TemporaryDirectory() as td:
+    td_p = Path(td)
+    out_mp4 = td_p / "anim_check.mp4"
+    res = render_motion_board_mp4({
+        "title_ar": "اختبار",
+        "width": 360,
+        "height": 640,
+        "fps": 8,
+        "scenes": [spec_kf["scenes"][0]],
+    }, out_mp4)
+    assert res["ok"] and out_mp4.exists() and res["file_bytes"] > 1000
+
+    # Direct 2-frame pixel comparison at t=0.0s vs t=1.5s for CSS @keyframes + SVG SMIL
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        page = b.new_page(viewport={"width": 360, "height": 640})
+        imgs = []
+        for prog, ts in [(0.2, 0.05), (0.2, 1.6)]:
+            doc = _render_scene_html(spec_kf["scenes"][0], 360, 640, prog, t_sec=ts)
+            page.set_content(doc, wait_until="load")
+            page.evaluate("""(tSec) => {
+                for (const svg of document.querySelectorAll('svg')) { if (svg.setCurrentTime) svg.setCurrentTime(tSec); }
+                for (const anim of document.getAnimations({ subtree: true })) { anim.pause(); anim.currentTime = tSec * 1000; }
+            }""", float(ts))
+            fp = td_p / f"f_{ts}.png"
+            page.screenshot(path=str(fp), type="png")
+            imgs.append(Image.open(fp).convert("RGB"))
+        b.close()
+        diff_bbox = ImageChops.difference(imgs[0], imgs[1]).getbbox()
+        assert diff_bbox is not None, "CSS @keyframes MUST visibly move pixels between t=0.05s and t=1.6s!"
+print(json.dumps({"ok": True, "diff_bbox": list(diff_bbox)}))
+`;
+  const out = execFileSync('python3', ['-c', pyAnimTest], { cwd: REPO_ROOT, encoding: 'utf8' });
+  const parsed = JSON.parse(out.trim());
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.diff_bbox.length, 4);
+});

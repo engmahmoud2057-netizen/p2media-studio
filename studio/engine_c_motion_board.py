@@ -668,6 +668,9 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
 
     custom_scene_html = sanitize_agent_custom_markup(scene.get("custom_scene_html") or "", allow_style=True, require_closed_svg=False)
     custom_svg_art = sanitize_agent_custom_markup(scene.get("custom_svg_art") or "", allow_style=False, require_closed_svg=True)
+    prog_str = str(round(progress, 4))
+    prog_pct_str = str(round(progress * 100.0, 2))
+    t_str = str(round(t, 3))
 
     # Full Agent-Authored Generative HTML/SVG/CSS Scene (AGT-05 Yara / AGT-15 Malek — ZERO fixed template!)
     # Always runs in a virtual 1080x1920 stage scaled proportionally to (width, height) so 720x1280 fast Playwright renders NEVER clip!
@@ -688,6 +691,9 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
             .replace("{{CAPTION}}", body)
             .replace("{{CTA}}", cta)
             .replace("{{CITATION}}", citation)
+            .replace("{{PROGRESS}}", prog_str)
+            .replace("{{PROGRESS_PCT}}", prog_pct_str)
+            .replace("{{TIME_SEC}}", t_str)
         )
         cta_guard_html = (
             f'<div style="position:absolute;bottom:330px;left:50%;transform:translateX(-50%);z-index:10;font-size:32px;font-weight:800;color:#ffffff;padding:14px 36px;border-radius:999px;background:rgba(4,9,16,0.76);backdrop-filter:blur(10px);border:2px solid {accent};white-space:nowrap;">{cta}</div>'
@@ -726,7 +732,13 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
 
     # Agent-Authored Custom SVG Visual Layer OR Modern Editorial Fail-Safe (so motion_board is NEVER an empty flat slide!)
     if custom_svg_art and not is_quran:
-        ambient_bg = f'<div class="agent-svg-layer" style="position:absolute;inset:0;z-index:1;pointer-events:none;overflow:hidden;opacity:{round(min(1.0, 0.72 + 0.28 * progress), 3)};">{custom_svg_art}</div>'
+        animated_svg_art = (
+            custom_svg_art
+            .replace("{{PROGRESS}}", prog_str)
+            .replace("{{PROGRESS_PCT}}", prog_pct_str)
+            .replace("{{TIME_SEC}}", t_str)
+        )
+        ambient_bg = f'<div class="agent-svg-layer" style="position:absolute;inset:0;z-index:1;pointer-events:none;overflow:hidden;opacity:{round(min(1.0, 0.72 + 0.28 * progress), 3)};">{animated_svg_art}</div>'
     elif (not has_bg_img) and (not ambient_bg) and mode != "whiteboard_animation" and not is_quran:
         ambient_bg = _modern_editorial_canvas_svg(accent, progress, t_sec=t)
 
@@ -802,6 +814,26 @@ def render_motion_board_mp4(
                         t_sec = f / float(max(1, fps))
                         html_doc = _render_scene_html(scene, render_w, render_h, prog, rtl=clean["rtl"], t_sec=t_sec)
                         page.set_content(html_doc, wait_until="load")
+                        # Scrub SVG SMIL (<animate>, <animateTransform>, <animateMotion>) & CSS @keyframes Web Animations
+                        # to exact timestamp `t_sec` so agent-authored motion graphics animate smoothly frame-by-frame!
+                        page.evaluate(
+                            """(tSec) => {
+                                for (const svg of document.querySelectorAll('svg')) {
+                                    if (typeof svg.setCurrentTime === 'function') {
+                                        try { svg.setCurrentTime(tSec); } catch {}
+                                    }
+                                }
+                                if (typeof document.getAnimations === 'function') {
+                                    for (const anim of document.getAnimations({ subtree: true })) {
+                                        try {
+                                            anim.pause();
+                                            anim.currentTime = tSec * 1000;
+                                        } catch {}
+                                    }
+                                }
+                            }""",
+                            float(t_sec),
+                        )
                         last_png = page.screenshot(type="png")
                     out_png = tmp_dir / f"frame_{frame_idx:05d}.png"
                     out_png.write_bytes(last_png)

@@ -3222,7 +3222,7 @@ def resolve_episode_visual_mode(episode: dict[str, Any]) -> dict[str, Any]:
             return {"visual_mode": "pure_stock_4k", "production_engine": "engine_b_stock_footage", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
         if only_src in ("flux_ai_scenic", "flux", "ai_scenic", "ai_art"):
             return {"visual_mode": "pure_flux", "production_engine": "flux_ai_scenic", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
-        if only_src in ("motion_board", "motion", "graphics", "typography_canvas"):
+        if only_src in ("motion_board", "motion", "motion_graphics", "motion_animation", "svg_animation", "graphics", "typography_canvas", "infographic", "infographics", "timeline", "timelines", "diagram", "animated_diagrams", "whiteboard", "whiteboard_animation"):
             return {"visual_mode": "pure_typography_canvas", "production_engine": "engine_c_motion_board", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
 
     return {
@@ -3784,15 +3784,29 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "is_quran_recitation": False,
             }
 
-        # Decide this scene's visual source 100% freely from AGT-15's visual_mode + per-scene script (NEVER force hybrid!)
+        # Decide this scene's visual source 100% freely from AGT-15/AGT-05's visual_mode + per-scene script (NEVER force hybrid over custom motion graphics!)
         explicit_src = str(s.get("visual_source") or "").strip().lower()
-        want_flux_scenic = explicit_src in ("flux_ai_scenic", "flux", "ai_scenic", "ai_art") or (not explicit_src and ep_visual_mode == "pure_flux")
+        has_explicit_motion_payload = bool(
+            str(s.get("custom_svg_art") or "").strip()
+            or str(s.get("custom_scene_html") or "").strip()
+            or (isinstance(s.get("metrics"), list) and len(s["metrics"]) > 0)
+            or (isinstance(s.get("steps"), list) and len(s["steps"]) > 0)
+            or (isinstance(s.get("nodes"), list) and len(s["nodes"]) > 0)
+        )
+        is_motion_src = explicit_src in (
+            "motion_board", "motion", "motion_graphics", "motion_animation", "svg_animation",
+            "graphics", "typography_canvas", "infographic", "infographics",
+            "timeline", "timelines", "diagram", "animated_diagrams", "whiteboard", "whiteboard_animation",
+        )
+        want_flux_scenic = explicit_src in ("flux_ai_scenic", "flux", "ai_scenic", "ai_art") or (
+            not explicit_src and not has_explicit_motion_payload and ep_visual_mode == "pure_flux"
+        )
         prefer_archive_cc = explicit_src in ("archive_clip", "trending_cc_clip", "public_domain_clip", "religious_clip")
         if want_flux_scenic:
             want_stock = False
         elif prefer_archive_cc or explicit_src in ("stock_footage", "stock", "video", "nature_stock"):
             want_stock = True
-        elif explicit_src in ("motion_board", "motion", "graphics", "typography_canvas"):
+        elif is_motion_src or (not explicit_src and has_explicit_motion_payload):
             want_stock = False
         elif ep_visual_mode == "pure_stock_4k":
             want_stock = True
