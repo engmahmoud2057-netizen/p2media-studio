@@ -44,6 +44,65 @@ SUPPORTED_MOTION_MODES = frozenset({
     "creative_cinematic_motion_graphics",
 })
 
+SUPPORTED_CAMERA_MOTIONS = frozenset({
+    "push_in",
+    "pull_out",
+    "pan_right",
+    "pan_left",
+    "tilt_up",
+    "tilt_down",
+    "dramatic_drift",
+    "static_clean",
+})
+
+
+def normalize_camera_motion(raw_cam: Any, *, default: str = "push_in") -> str:
+    c = str(raw_cam or "").strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "zoom_in": "push_in",
+        "ken_burns": "dramatic_drift",
+        "drift": "dramatic_drift",
+        "zoom_out": "pull_out",
+        "reveal": "pull_out",
+        "static": "static_clean",
+        "none": "static_clean",
+    }
+    c = aliases.get(c, c)
+    return c if c in SUPPORTED_CAMERA_MOTIONS else default
+
+
+def _compute_camera_css_transform(camera_motion: str, progress: float, t_sec: float = 0.0) -> str:
+    """Computes smooth 24fps CSS transform for FLUX / still-image backdrops freely chosen by AGT-15 Malek."""
+    p = max(0.0, min(1.0, float(progress)))
+    # Smooth cubic ease-out / ease-in-out feel
+    eased = round(p * p * (3.0 - 2.0 * p), 4)
+    cam = normalize_camera_motion(camera_motion)
+    if cam == "pull_out":
+        sc = round(1.14 - 0.14 * eased, 4)
+        return f"scale({sc})"
+    if cam == "pan_right":
+        tx = round(-4.5 + 9.0 * eased, 3)
+        return f"scale(1.13) translateX({tx}%)"
+    if cam == "pan_left":
+        tx = round(4.5 - 9.0 * eased, 3)
+        return f"scale(1.13) translateX({tx}%)"
+    if cam == "tilt_up":
+        ty = round(4.2 - 8.4 * eased, 3)
+        return f"scale(1.13) translateY({ty}%)"
+    if cam == "tilt_down":
+        ty = round(-4.2 + 8.4 * eased, 3)
+        return f"scale(1.13) translateY({ty}%)"
+    if cam == "dramatic_drift":
+        sc = round(1.04 + 0.11 * eased, 4)
+        tx = round(2.4 * math.sin(t_sec * 0.65), 3)
+        ty = round(1.8 * math.cos(t_sec * 0.50) - 1.5 * eased, 3)
+        return f"scale({sc}) translate({tx}%, {ty}%)"
+    if cam == "static_clean":
+        return "scale(1.0)"
+    # Default: push_in
+    sc = round(1.0 + 0.11 * eased, 4)
+    return f"scale({sc})"
+
 UNSAFE_CODE_RE = re.compile(
     r"(?:<\s*script\b|javascript\s*:|on(?:load|error|click)\s*=|\beval\s*\(|\bFunction\s*\(|"
     r"\bfetch\s*\(|\bXMLHttpRequest\b|process\.env|os\.system|subprocess|__import__)",
@@ -278,6 +337,7 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
             "steps": sc.get("steps") if isinstance(sc.get("steps"), list) else [],
             "nodes": sc.get("nodes") if isinstance(sc.get("nodes"), list) else [],
             "bg_image_data_uri": safe_bg_uri,
+            "camera_motion": normalize_camera_motion(sc.get("camera_motion"), default="push_in"),
             "custom_svg_art": sanitize_agent_custom_markup(sc.get("custom_svg_art") or "", allow_style=False, require_closed_svg=True),
             "custom_scene_html": sanitize_agent_custom_markup(sc.get("custom_scene_html") or "", allow_style=True, require_closed_svg=False),
         })
@@ -556,19 +616,19 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
     has_bg_img = bool(scene.get("bg_image_data_uri"))
     gstyle = str(scene.get("graphic_style") or scene.get("layout_style") or ("centered_card" if is_quran else ("editorial_luxury" if has_bg_img else "kinetic_spotlight"))).strip().lower()
     if has_bg_img:
-        zoom = round(1.0 + progress * 0.08, 4)
+        cam_transform = _compute_camera_css_transform(str(scene.get("camera_motion") or "push_in"), progress, t)
         bg_uri_esc = html.escape(scene["bg_image_data_uri"], quote=True)
         if gstyle == "split_cinematic":
             bg_img_layer = f"""
             <div style="position:absolute;top:0;left:0;right:0;height:58%;overflow:hidden;">
-              <img src="{bg_uri_esc}" style="width:100%;height:100%;object-fit:cover;transform:scale({zoom});filter:brightness(0.92) contrast(1.08) saturate(1.08);"/>
+              <img src="{bg_uri_esc}" style="width:100%;height:100%;object-fit:cover;transform:{cam_transform};transform-origin:center center;filter:brightness(0.92) contrast(1.08) saturate(1.08);"/>
               <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,9,16,0.14) 0%,rgba(4,9,16,0.02) 55%,{bg} 100%);"></div>
             </div>"""
         else:
             # Vibrant full-bleed cinema image (top 55%+ completely unobstructed, clean lower readability gradient!)
             bg_img_layer = f"""
             <div style="position:absolute;inset:0;overflow:hidden;">
-              <img src="{bg_uri_esc}" style="width:100%;height:100%;object-fit:cover;transform:scale({zoom});filter:brightness(0.86) contrast(1.07) saturate(1.08);"/>
+              <img src="{bg_uri_esc}" style="width:100%;height:100%;object-fit:cover;transform:{cam_transform};transform-origin:center center;filter:brightness(0.86) contrast(1.07) saturate(1.08);"/>
               <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,9,16,0.16) 0%,rgba(4,9,16,0.04) 44%,rgba(4,9,16,0.78) 78%,{bg}f2 100%);"></div>
             </div>"""
 
@@ -1111,13 +1171,20 @@ def render_transparent_arabic_overlay_png(
         </div>"""
 
     _, ov_font_link, ov_font_stack = resolve_modern_arabic_font(scene.get("font_family"), is_quran=is_quran)
+    ov_svg_raw = "" if is_quran else sanitize_agent_custom_markup(scene.get("custom_svg_art") or "", allow_style=False, require_closed_svg=True)
+    ov_svg_layer = (
+        f'<div class="agent-svg-layer" style="position:absolute;inset:0;z-index:2;pointer-events:none;overflow:hidden;">'
+        f'{ov_svg_raw.replace("{{PROGRESS}}", "0.6").replace("{{PROGRESS_PCT}}", "60.0").replace("{{TIME_SEC}}", "1.2")}'
+        f'</div>'
+    ) if ov_svg_raw else ""
     html_doc = f"""<!doctype html>
 <html lang="ar" dir="{dir_attr}">
 <head><meta charset="utf-8" />
 {ov_font_link}
 <style>
-  :root {{ --accent: {accent}; --bg: transparent; --text: #F8FAFC; }}
+  :root {{ --accent: {accent}; --bg: transparent; --text: #F8FAFC; --p: 0.6; --t: 1.2; }}
   * {{ box-sizing: border-box; margin: 0; padding: 0; letter-spacing: 0 !important; }}
+  .agent-svg-layer > svg {{ width: 100%; height: 100%; display: block; }}
   html, body {{
     width: {width}px; height: {height}px; overflow: hidden;
     background: transparent !important;
@@ -1128,6 +1195,7 @@ def render_transparent_arabic_overlay_png(
 </style>
 </head>
 <body>
+  {ov_svg_layer}
   {body_html}
 </body>
 </html>"""
@@ -1144,7 +1212,15 @@ def render_transparent_arabic_overlay_png(
     return output_png
 
 
-def _build_overlay_html_for_scene(scene: dict[str, Any], *, width: int = 1080, height: int = 1920, rtl: bool = True) -> str:
+def _build_overlay_html_for_scene(
+    scene: dict[str, Any],
+    *,
+    width: int = 1080,
+    height: int = 1920,
+    rtl: bool = True,
+    progress: float = 0.5,
+    t_sec: float = 1.0,
+) -> str:
     accent = str(scene.get("accent_hex") or "#E6C27A")
     if not re.match(r"^#[0-9a-fA-F]{6}$", accent):
         accent = "#E6C27A"
@@ -1167,19 +1243,30 @@ def _build_overlay_html_for_scene(scene: dict[str, Any], *, width: int = 1080, h
     progress_html = _modern_scene_progress_bar(scene_index, scenes_total, accent) if scenes_total >= 2 else ""
     phrase_pill = str(scene.get("_phrase_pill_html") or "")
     _, b_font_link, b_font_stack = resolve_modern_arabic_font(scene.get("font_family"), is_quran=is_quran)
+    ov_svg_raw = "" if is_quran else sanitize_agent_custom_markup(scene.get("custom_svg_art") or "", allow_style=False, require_closed_svg=True)
+    p_clamped = round(max(0.0, min(1.0, float(progress))), 4)
+    p_pct = round(p_clamped * 100.0, 2)
+    t_val = round(max(0.0, float(t_sec)), 3)
+    ov_svg_layer = (
+        f'<div class="agent-svg-layer" style="position:absolute;inset:0;z-index:2;pointer-events:none;overflow:hidden;">'
+        f'{ov_svg_raw.replace("{{PROGRESS}}", str(p_clamped)).replace("{{PROGRESS_PCT}}", str(p_pct)).replace("{{TIME_SEC}}", str(t_val))}'
+        f'</div>'
+    ) if ov_svg_raw else ""
     return f"""<!doctype html>
 <html lang="ar" dir="{dir_attr}">
 <head><meta charset="utf-8" />
 {b_font_link}
 <style>
-  :root {{ --accent: {accent}; --bg: transparent; --text: #F8FAFC; }}
+  :root {{ --accent: {accent}; --bg: transparent; --text: #F8FAFC; --p: {p_clamped}; --t: {t_val}; }}
   * {{ box-sizing: border-box; margin: 0; padding: 0; letter-spacing: 0 !important; }}
+  .agent-svg-layer > svg {{ width: 100%; height: 100%; display: block; }}
   html, body {{ width: {width}px; height: {height}px; overflow: hidden; background: transparent !important;
     font-family: {b_font_stack};
     font-feature-settings: "liga" 1, "calt" 1; color: #F8FAFC; }}
 </style></head>
 <body>
   <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,9,15,0.52) 0%,rgba(4,9,15,0.08) 32%,rgba(4,9,15,0.28) 58%,rgba(4,9,15,0.90) 100%);"></div>
+  {ov_svg_layer}
   {progress_html}
   <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:150px 112px 320px 84px;text-align:center;">
     {f'<div style="padding:10px 28px;border-radius:999px;background:rgba(6,14,22,0.56);border:1.5px solid {accent}88;font-size:30px;font-weight:700;color:{accent};">{eyebrow}</div>' if eyebrow else '<div></div>'}
@@ -1217,6 +1304,7 @@ def render_timed_caption_overlays_batch(
         launch_kwargs = {"headless": True, **({"executable_path": exe} if exe else {})}
         browser = p.chromium.launch(**launch_kwargs)
         page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=1)
+        total_dur = max(0.5, max((float(x.get("end") or 0.5) for x in phrases), default=3.5))
         for ph in phrases:
             dots = (
                 '<div style="display:inline-flex;gap:8px;align-items:center;margin-top:4px;">'
@@ -1227,10 +1315,22 @@ def render_timed_caption_overlays_batch(
                 )
                 + "</div>"
             )
+            t_mid = (float(ph["start"]) + float(ph["end"])) * 0.5
+            p_mid = min(1.0, max(0.0, t_mid / total_dur))
             ph_scene = {**scene, "body_ar": ph["text"], "_phrase_pill_html": dots}
-            html_doc = _build_overlay_html_for_scene(ph_scene, width=width, height=height, rtl=rtl)
+            html_doc = _build_overlay_html_for_scene(ph_scene, width=width, height=height, rtl=rtl, progress=p_mid, t_sec=t_mid)
             out_png = out_dir / f"cap_{ph['index']:02d}.png"
             page.set_content(html_doc, wait_until="load")
+            page.evaluate(
+                """(tSec) => {
+                    for (const svg of document.querySelectorAll('svg')) {
+                        if (typeof svg.setCurrentTime === 'function') {
+                            try { svg.setCurrentTime(tSec); } catch {}
+                        }
+                    }
+                }""",
+                float(t_mid),
+            )
             page.screenshot(path=str(out_png), type="png", omit_background=True)
             results.append((out_png, float(ph["start"]), float(ph["end"])))
         browser.close()

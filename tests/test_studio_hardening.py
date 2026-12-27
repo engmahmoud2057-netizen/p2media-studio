@@ -118,8 +118,8 @@ class TamaninaTtsAndCaptionSyncTests(unittest.TestCase):
     def test_all_stock_compositing_paths_use_timed_caption_helper_and_strip_audio(self):
         from pathlib import Path
         src = Path('studio/render_episode.py').read_text(encoding='utf-8')
-        # Definition + 4 call sites (Engine B Stock, Cinema Lab Stock, Yara Upgrade, Cinema Repair)
-        self.assertEqual(src.count('_composite_stock_with_timed_captions('), 5)
+        # Definition + 5 call sites (Wan 2.2 AI Video Gen, Engine B Stock, Cinema Lab Stock, Yara Upgrade, Cinema Repair)
+        self.assertEqual(src.count('_composite_stock_with_timed_captions('), 6)
         helper_body = src.split('def _composite_stock_with_timed_captions(', 1)[1].split('\ndef ', 1)[0]
         self.assertGreaterEqual(helper_body.count('"-an"'), 2)
         self.assertNotIn('overlay_upgraded.png', src)

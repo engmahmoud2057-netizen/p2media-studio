@@ -1540,3 +1540,88 @@ print(json.dumps({"ok": True, "diff_bbox": list(diff_bbox)}))
   assert.equal(parsed.ok, true);
   assert.equal(parsed.diff_bbox.length, 4);
 });
+
+test('Unconstrained Studio Superpowers ($0.00): camera_motion, SVG-over-Video RGBA overlays, Halal natural foley DSP (zero music), and ai_video_gen routing', async () => {
+  const pyStudioCheck = `
+import inspect, json, struct, tempfile, wave
+from pathlib import Path
+from PIL import Image
+from studio.engine_c_motion_board import (
+    _compute_camera_css_transform,
+    render_timed_caption_overlays_batch,
+    validate_motion_board_spec,
+)
+from studio.render_episode import (
+    _video_camera_crop_filter,
+    mix_halal_ambience_under_voice_wav,
+    normalize_halal_ambient_sound,
+    resolve_episode_visual_mode,
+    synthesize_halal_natural_ambience_wav,
+)
+from studio.cloud_gpu_client import call_hf_zerogpu_wan22_direct
+
+# 1) Camera motion freedom on both still/FLUX images and Stock/AI video
+assert "translateX(" in _compute_camera_css_transform("pan_right", 0.8, 1.5)
+assert "scale(1.0)" == _compute_camera_css_transform("static_clean", 0.5, 1.0)
+assert _compute_camera_css_transform("pull_out", 0.0) != _compute_camera_css_transform("pull_out", 1.0)
+assert "crop=1080:1920:x=" in _video_camera_crop_filter("pan_left", 4.0)
+assert "crop=1080:1920:x=" in _video_camera_crop_filter("dramatic_drift", 4.0)
+
+spec = validate_motion_board_spec({
+    "title_ar": "كاميرا حرة",
+    "scenes": [{"headline_ar": "لقطة", "camera_motion": "pan_right"}],
+})
+assert spec["scenes"][0]["camera_motion"] == "pan_right"
+
+# 2) AI Video Gen routing + ZeroGPU stream_timeout_sec guard
+vm = resolve_episode_visual_mode({"script": {"scenes": [{"visual_source": "ai_video_gen"}]}})
+assert vm["production_engine"] == "ai_video_gen"
+sig = inspect.signature(call_hf_zerogpu_wan22_direct)
+assert "stream_timeout_sec" in sig.parameters
+
+# 3) AGT-06 Halal Natural Foley & Ambience DSP (100% zero music fail-closed!)
+for banned_music in ("background_music", "piano_soft", "oud_melody", "guitar", "nasheed_chant", "synth_pad"):
+    assert normalize_halal_ambient_sound(banned_music) == "none", f"Music token MUST be blocked: {banned_music}"
+for allowed_nat in ("rain", "wind", "ocean", "clock_tick", "page_turn", "fireplace", "dawn_birds"):
+    assert normalize_halal_ambient_sound(allowed_nat) == allowed_nat
+
+with tempfile.TemporaryDirectory() as td:
+    td_p = Path(td)
+    for kind in ("rain", "clock_tick", "ocean", "dawn_birds", "page_turn"):
+        w_p = synthesize_halal_natural_ambience_wav(kind, 1.6, td_p / f"{kind}.wav", seed=7)
+        assert w_p is not None and w_p.exists() and w_p.stat().st_size > 20000
+
+    # Mix -24dB clock_tick under clean voice WAV via FFmpeg
+    voice_p = td_p / "voice.wav"
+    with wave.open(str(voice_p), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(48000)
+        wf.writeframes(struct.pack("<2h", 1200, -1200) * 48000)
+    mixed_kind = mix_halal_ambience_under_voice_wav(voice_p, "clock_tick", 1.0, td_p, gain_db=-24.0, seed=11)
+    assert mixed_kind == "clock_tick" and voice_p.exists() and voice_p.stat().st_size > 50000
+
+    # 4) SVG-over-Video transparent RGBA overlay with dynamic {{PROGRESS_PCT}}
+    ov_scene = {
+        "headline_ar": "مؤشر فوق الفيديو",
+        "accent_hex": "#E6B85C",
+        "custom_svg_art": "<svg viewBox='0 0 1080 1920'><rect x='120' y='260' width='840' height='90' rx='20' fill='#E6B85C' opacity='0.88'/></svg>",
+    }
+    phrases = [
+        {"text": "الجزء الأول", "start": 0.0, "end": 1.5, "index": 0, "total": 2},
+        {"text": "الجزء الثاني", "start": 1.5, "end": 3.0, "index": 1, "total": 2},
+    ]
+    ov_list = render_timed_caption_overlays_batch(ov_scene, phrases, td_p / "ovs", width=360, height=640)
+    assert len(ov_list) == 2 and ov_list[0][0].exists()
+    im_rgba = Image.open(ov_list[0][0])
+    assert im_rgba.mode == "RGBA", "SVG-over-Video overlay MUST preserve RGBA transparency"
+    # Top-left corner (5, 5) has semi-transparent dark vignette (alpha < 255), while SVG rect at (180, 100) has opaque gold!
+    assert im_rgba.getpixel((5, 5))[3] < 220
+    r_px, g_px, b_px, a_px = im_rgba.getpixel((180, 100))
+    assert r_px > 150 and g_px > 110 and a_px > 180, f"SVG rect must render visibly on transparent video overlay: {(r_px, g_px, b_px, a_px)}"
+
+print(json.dumps({"ok": True}))
+`;
+  const out = execFileSync('python3', ['-c', pyStudioCheck], { cwd: REPO_ROOT, encoding: 'utf8' });
+  assert.equal(JSON.parse(out.trim()).ok, true);
+});

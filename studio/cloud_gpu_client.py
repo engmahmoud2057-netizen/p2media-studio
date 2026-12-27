@@ -74,6 +74,7 @@ def call_hf_zerogpu_wan22_direct(
     steps: int = 4,
     seed: int = 42,
     negative_prompt: str = "blurry, distorted face, extra limbs, text, watermark, static frozen frame",
+    stream_timeout_sec: int = 240,
 ) -> dict[str, Any]:
     """Calls an Apache-2.0 Wan2.2 ZeroGPU Space via official authenticated Gradio 5 HTTP SSE API.
     Works across Python 3.9+, GitHub Actions Ubuntu, and macOS with ZERO extra binary dependencies!"""
@@ -122,7 +123,7 @@ def call_hf_zerogpu_wan22_direct(
     )
     event_type = ""
     out_data: tuple[str, str] | None = None
-    with urllib.request.urlopen(stream_req, timeout=240) as resp:
+    with urllib.request.urlopen(stream_req, timeout=max(15, int(stream_timeout_sec))) as resp:
         for raw_line in resp:
             line = raw_line.decode("utf-8", errors="replace").strip()
             if line.startswith("event:"):

@@ -3132,6 +3132,8 @@ CINEMA_VISUAL_MODE_MAP: dict[str, tuple[str, str]] = {
     "flux_ken_burns": ("pure_flux", "flux_ai_scenic"),
     "mode_b": ("pure_flux", "flux_ai_scenic"),
     "flux_ai_scenic": ("pure_flux", "flux_ai_scenic"),
+    "ai_video_gen": ("pure_flux", "ai_video_gen"),
+    "pure_ai_video": ("pure_flux", "ai_video_gen"),
     "pure_typography_canvas": ("pure_typography_canvas", "engine_c_motion_board"),
     "pure_typography": ("pure_typography_canvas", "engine_c_motion_board"),
     "pure_canvas": ("pure_typography_canvas", "engine_c_motion_board"),
@@ -3222,6 +3224,8 @@ def resolve_episode_visual_mode(episode: dict[str, Any]) -> dict[str, Any]:
             return {"visual_mode": "pure_stock_4k", "production_engine": "engine_b_stock_footage", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
         if only_src in ("flux_ai_scenic", "flux", "ai_scenic", "ai_art"):
             return {"visual_mode": "pure_flux", "production_engine": "flux_ai_scenic", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
+        if only_src in ("ai_video_gen", "ai_video", "flux_video", "wan_video", "image_to_video"):
+            return {"visual_mode": "pure_flux", "production_engine": "ai_video_gen", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
         if only_src in ("motion_board", "motion", "motion_graphics", "motion_animation", "svg_animation", "graphics", "typography_canvas", "infographic", "infographics", "timeline", "timelines", "diagram", "animated_diagrams", "whiteboard", "whiteboard_animation"):
             return {"visual_mode": "pure_typography_canvas", "production_engine": "engine_c_motion_board", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
 
@@ -3232,6 +3236,309 @@ def resolve_episode_visual_mode(episode: dict[str, Any]) -> dict[str, Any]:
         "selected_by": "default_when_unspecified",
         "forced_hybrid": False,
     }
+
+
+SUPPORTED_HALAL_AMBIENT_SOUNDS = frozenset({
+    "none",
+    "rain",
+    "wind",
+    "ocean",
+    "clock_tick",
+    "page_turn",
+    "fireplace",
+    "dawn_birds",
+})
+
+
+def normalize_halal_ambient_sound(raw_sound: Any) -> str:
+    """Normalizes AGT-06 Halal natural foley / ambience choices (100% ZERO music / instruments!)."""
+    s = str(raw_sound or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if not s or s in ("none", "silent", "silence", "dry", "off", "false"):
+        return "none"
+    # Strictly block any music/melody/instrument request — map to "none" fail-closed
+    if any(tok in s for tok in ("music", "piano", "guitar", "oud", "violin", "flute", "beat", "melody", "song", "synth", "nasheed", "chant")):
+        return "none"
+    aliases = {
+        "gentle_rain": "rain",
+        "rain_window": "rain",
+        "raindrops": "rain",
+        "dawn_breeze": "wind",
+        "breeze": "wind",
+        "air": "wind",
+        "desert_wind": "wind",
+        "sea_waves": "ocean",
+        "waves": "ocean",
+        "sea": "ocean",
+        "water": "ocean",
+        "ticking": "clock_tick",
+        "tick": "clock_tick",
+        "seconds_tick": "clock_tick",
+        "stopwatch": "clock_tick",
+        "watch_tick": "clock_tick",
+        "notebook": "page_turn",
+        "paper": "page_turn",
+        "book": "page_turn",
+        "warm_hearth": "fireplace",
+        "hearth": "fireplace",
+        "wood_fire": "fireplace",
+        "crackle": "fireplace",
+        "morning_birds": "dawn_birds",
+        "birds": "dawn_birds",
+        "nature_dawn": "dawn_birds",
+    }
+    s = aliases.get(s, s)
+    return s if s in SUPPORTED_HALAL_AMBIENT_SOUNDS else "none"
+
+
+def synthesize_halal_natural_ambience_wav(
+    kind: str,
+    duration_sec: float,
+    out_wav: Path,
+    *,
+    seed: int = 42,
+    sample_rate: int = 16000,
+) -> Path | None:
+    """Pure offline stochastic/impulse PCM WAV synthesizer for 100% Halal natural ambience & foley ($0.00, 0 musical instruments/chords).
+    Generates subtle cinema beds: rain, wind, ocean, clock_tick, page_turn, fireplace, dawn_birds."""
+    import random as _rnd
+    import struct as _struct
+    import wave as _wave
+
+    canon = normalize_halal_ambient_sound(kind)
+    if canon == "none":
+        return None
+    dur = max(1.0, min(62.0, float(duration_sec)))
+    n_samples = int(dur * sample_rate)
+    rng = _rnd.Random(int(seed))
+    samples = [0.0] * n_samples
+    fade_n = max(1, min(int(0.32 * sample_rate), n_samples // 5))
+
+    if canon == "rain":
+        lp1 = 0.0
+        lp2 = 0.0
+        for i in range(n_samples):
+            wn = rng.uniform(-1.0, 1.0)
+            lp1 += 0.18 * (wn - lp1)
+            lp2 += 0.08 * (lp1 - lp2)
+            samples[i] = lp2 * 0.55
+        # Soft window raindrops
+        n_drops = max(6, int(dur * 14))
+        for _ in range(n_drops):
+            pos = rng.randint(0, max(0, n_samples - 400))
+            amp = rng.uniform(0.18, 0.48)
+            decay = rng.uniform(75.0, 150.0)
+            for k in range(min(360, n_samples - pos)):
+                dt = k / float(sample_rate)
+                samples[pos + k] += amp * math.exp(-dt * decay) * rng.uniform(-0.8, 0.8)
+    elif canon == "wind":
+        lp = 0.0
+        lp_slow = 0.0
+        for i in range(n_samples):
+            t = i / float(sample_rate)
+            swell = 0.52 + 0.38 * math.sin(2.0 * math.pi * 0.21 * t) + 0.10 * math.cos(2.0 * math.pi * 0.09 * t)
+            wn = rng.uniform(-1.0, 1.0)
+            lp += 0.035 * (wn - lp)
+            lp_slow += 0.015 * (lp - lp_slow)
+            samples[i] = lp_slow * swell * 1.45
+    elif canon == "ocean":
+        lp = 0.0
+        for i in range(n_samples):
+            t = i / float(sample_rate)
+            wave_env = 0.30 + 0.65 * (0.5 + 0.5 * math.sin(2.0 * math.pi * 0.16 * t - 0.8)) ** 1.6
+            wn = rng.uniform(-1.0, 1.0)
+            lp += (0.025 + 0.055 * wave_env) * (wn - lp)
+            samples[i] = lp * wave_env * 1.15
+    elif canon == "clock_tick":
+        # Non-musical damped wooden wall-clock tick-tock every 1.0s
+        tick_len = min(int(0.055 * sample_rate), 900)
+        sec_i = 0
+        while True:
+            pos = int((0.18 + sec_i * 1.0) * sample_rate)
+            if pos >= n_samples - 40:
+                break
+            is_tock = (sec_i % 2 == 1)
+            decay = 115.0 if is_tock else 135.0
+            click_freq = 780.0 if is_tock else 1040.0
+            for k in range(min(tick_len, n_samples - pos)):
+                dt = k / float(sample_rate)
+                env = math.exp(-dt * decay)
+                knock = 0.65 * math.sin(2.0 * math.pi * click_freq * dt) * math.exp(-dt * 240.0) + 0.35 * rng.uniform(-1.0, 1.0)
+                samples[pos + k] += 0.72 * env * knock
+            sec_i += 1
+    elif canon == "page_turn":
+        # Crisp paper rustle near scene start (0.14s..0.44s) + ultra-quiet room air
+        lp = 0.0
+        rustle_start = int(0.14 * sample_rate)
+        rustle_len = int(0.30 * sample_rate)
+        for i in range(n_samples):
+            wn = rng.uniform(-1.0, 1.0)
+            lp += 0.03 * (wn - lp)
+            val = lp * 0.14
+            if rustle_start <= i < rustle_start + rustle_len:
+                p_r = (i - rustle_start) / float(max(1, rustle_len))
+                env = math.sin(math.pi * p_r) ** 1.3
+                hp = wn - lp
+                val += hp * env * 0.58
+            samples[i] = val
+    elif canon == "fireplace":
+        lp = 0.0
+        for i in range(n_samples):
+            wn = rng.uniform(-1.0, 1.0)
+            lp += 0.03 * (wn - lp)
+            samples[i] = lp * 0.48
+        n_pops = max(8, int(dur * 9))
+        for _ in range(n_pops):
+            pos = rng.randint(0, max(0, n_samples - 220))
+            amp = rng.uniform(0.22, 0.62)
+            for k in range(min(180, n_samples - pos)):
+                dt = k / float(sample_rate)
+                samples[pos + k] += amp * math.exp(-dt * 190.0) * rng.uniform(-1.0, 1.0)
+    elif canon == "dawn_birds":
+        lp = 0.0
+        for i in range(n_samples):
+            wn = rng.uniform(-1.0, 1.0)
+            lp += 0.025 * (wn - lp)
+            samples[i] = lp * 0.26
+        # Sparse natural high chirp glides (non-musical bird calls)
+        t_cur = 0.45
+        while t_cur < dur - 0.35:
+            pos = int(t_cur * sample_rate)
+            chirp_dur = rng.uniform(0.065, 0.115)
+            chirp_n = int(chirp_dur * sample_rate)
+            f0 = rng.uniform(2600.0, 3400.0)
+            f1 = f0 + rng.uniform(-550.0, 650.0)
+            phase = 0.0
+            for k in range(min(chirp_n, n_samples - pos)):
+                pr = k / float(max(1, chirp_n))
+                env = math.sin(math.pi * pr) ** 1.8
+                freq = f0 + (f1 - f0) * pr
+                phase += 2.0 * math.pi * freq / float(sample_rate)
+                samples[pos + k] += 0.24 * env * math.sin(phase)
+            t_cur += rng.uniform(0.55, 1.45)
+
+    # Apply smooth fade-in / fade-out & normalize peak safely
+    peak = max((abs(x) for x in samples), default=1e-6)
+    norm_gain = 0.82 / max(peak, 0.15)
+    pcm = bytearray(n_samples * 2)
+    for i, raw_v in enumerate(samples):
+        env_f = 1.0
+        if i < fade_n:
+            env_f = i / float(fade_n)
+        elif i > n_samples - fade_n:
+            env_f = max(0.0, (n_samples - i) / float(fade_n))
+        v = max(-0.98, min(0.98, raw_v * norm_gain * env_f))
+        _struct.pack_into("<h", pcm, i * 2, int(v * 32767.0))
+
+    out_wav = Path(out_wav)
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    with _wave.open(str(out_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(bytes(pcm))
+    return out_wav
+
+
+def mix_halal_ambience_under_voice_wav(
+    voice_wav: Path,
+    kind: str,
+    duration_sec: float,
+    work_dir: Path,
+    *,
+    gain_db: float = -24.0,
+    seed: int = 42,
+) -> str | None:
+    """Mixes 100% Halal natural foley/ambience quietly (-34dB..-18dB, default -24dB) beneath `voice_wav` in-place.
+    Uses fast pure-Python 16-bit PCM mixing (works offline on macOS & Linux even without ffmpeg!) with ffmpeg fallback.
+    MUST be called AFTER Faster-Whisper caption alignment so speech recognition stays 100% clean!"""
+    import struct as _struct
+    import wave as _wave
+
+    canon = normalize_halal_ambient_sound(kind)
+    if canon == "none" or not Path(voice_wav).exists():
+        return None
+    clamped_db = max(-34.0, min(-18.0, float(gain_db)))
+    amb_raw = Path(work_dir) / f"halal_amb_{seed}_{canon}.wav"
+    mixed_tmp = Path(work_dir) / f"halal_mixed_{seed}_{canon}.wav"
+
+    # Fast pure-Python 16-bit PCM mixer (zero external binary needed; matches exact sample rate & channels of voice_wav)
+    try:
+        with _wave.open(str(voice_wav), "rb") as vf:
+            n_ch = vf.getnchannels()
+            sw = vf.getsampwidth()
+            sr = vf.getframerate()
+            n_frames = vf.getnframes()
+            raw_v_bytes = vf.readframes(n_frames)
+        if sw == 2 and n_ch in (1, 2) and n_frames > 0:
+            gen = synthesize_halal_natural_ambience_wav(canon, max(duration_sec, n_frames / float(sr)), amb_raw, seed=seed, sample_rate=sr)
+            if gen and gen.exists():
+                with _wave.open(str(amb_raw), "rb") as af:
+                    amb_frames = af.getnframes()
+                    raw_a_bytes = af.readframes(amb_frames)
+                lin_gain = 10.0 ** (clamped_db / 20.0)
+                v_ints = _struct.unpack(f"<{n_frames * n_ch}h", raw_v_bytes)
+                a_ints = _struct.unpack(f"<{amb_frames}h", raw_a_bytes)
+                out_pcm = bytearray(len(raw_v_bytes))
+                if n_ch == 2:
+                    for fi in range(n_frames):
+                        av = int(a_ints[fi % amb_frames] * lin_gain) if amb_frames else 0
+                        l_s = max(-32767, min(32767, v_ints[fi * 2] + av))
+                        r_s = max(-32767, min(32767, v_ints[fi * 2 + 1] + av))
+                        _struct.pack_into("<2h", out_pcm, fi * 4, l_s, r_s)
+                else:
+                    for fi in range(n_frames):
+                        av = int(a_ints[fi % amb_frames] * lin_gain) if amb_frames else 0
+                        m_s = max(-32767, min(32767, v_ints[fi] + av))
+                        _struct.pack_into("<h", out_pcm, fi * 2, m_s)
+                with _wave.open(str(mixed_tmp), "wb") as out_wf:
+                    out_wf.setnchannels(n_ch)
+                    out_wf.setsampwidth(2)
+                    out_wf.setframerate(sr)
+                    out_wf.writeframes(bytes(out_pcm))
+                if mixed_tmp.exists() and mixed_tmp.stat().st_size > 1000:
+                    shutil.move(str(mixed_tmp), str(voice_wav))
+                    return canon
+    except Exception:
+        pass
+
+    ffmpeg_bin = shutil.which("ffmpeg") or shutil.which("ffmpeg", path="/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", ""))
+    if not ffmpeg_bin:
+        return None
+    gen = synthesize_halal_natural_ambience_wav(canon, duration_sec, amb_raw, seed=seed)
+    if not gen or not gen.exists():
+        return None
+    run_cmd([
+        ffmpeg_bin, "-y",
+        "-i", str(voice_wav),
+        "-i", str(amb_raw),
+        "-filter_complex",
+        f"[1:a]aresample=48000,aformat=channel_layouts=stereo,volume={clamped_db:.1f}dB[amb];"
+        "[0:a][amb]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]",
+        "-map", "[aout]",
+        "-ar", "48000", "-ac", "2",
+        str(mixed_tmp),
+    ])
+    if mixed_tmp.exists() and mixed_tmp.stat().st_size > 1000:
+        shutil.move(str(mixed_tmp), str(voice_wav))
+        return canon
+    return None
+
+
+def _video_camera_crop_filter(camera_motion: str, dur_s: float) -> str:
+    """Smooth zero-jitter FFmpeg camera pan/tilt/drift filter for 9:16 video clips (Stock 4K & AI Video Gen)."""
+    cam = str(camera_motion or "").strip().lower().replace("-", "_")
+    d = max(1.0, round(float(dur_s), 2))
+    if cam == "pan_right":
+        return f"scale=1200:2134:force_original_aspect_ratio=increase,crop=1080:1920:x='min(iw-1080,max(0,(iw-1080)*t/{d}))':y='(ih-1920)/2',fps=24"
+    if cam == "pan_left":
+        return f"scale=1200:2134:force_original_aspect_ratio=increase,crop=1080:1920:x='min(iw-1080,max(0,(iw-1080)*(1-t/{d})))':y='(ih-1920)/2',fps=24"
+    if cam == "tilt_up":
+        return f"scale=1200:2134:force_original_aspect_ratio=increase,crop=1080:1920:x='(iw-1080)/2':y='min(ih-1920,max(0,(ih-1920)*(1-t/{d})))',fps=24"
+    if cam == "tilt_down":
+        return f"scale=1200:2134:force_original_aspect_ratio=increase,crop=1080:1920:x='(iw-1080)/2':y='min(ih-1920,max(0,(ih-1920)*t/{d}))',fps=24"
+    if cam == "dramatic_drift":
+        return f"scale=1164:2070:force_original_aspect_ratio=increase,crop=1080:1920:x='min(iw-1080,max(0,(iw-1080)*(0.5+0.42*sin(0.7*t))))':y='min(ih-1920,max(0,(ih-1920)*(0.75-0.55*t/{d})))',fps=24"
+    return "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24"
 
 
 def _composite_stock_with_timed_captions(
@@ -3263,13 +3570,14 @@ def _composite_stock_with_timed_captions(
     cap_phrases = [] if is_quran else (
         pre_phrases or split_arabic_caption_phrases(str(scene_spec.get("spoken_caption_ar") or scene_spec.get("body_ar") or ""), dur_s, max_words=6)
     )
+    vid_scale_crop = _video_camera_crop_filter(str(scene_spec.get("camera_motion") or ""), dur_s)
     if len(cap_phrases) > 1:
         ov_items = render_timed_caption_overlays_batch(scene_spec, cap_phrases, cap_dir, width=1080, height=1920, rtl=True)
         ff_cmd = ["ffmpeg", "-y", "-an", "-stream_loop", "-1", "-i", str(stock_path)]
         for ov_p, _, _ in ov_items:
             ff_cmd += ["-i", str(ov_p)]
         ff_cmd += ["-i", str(wav_p)]
-        fc_parts = [f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq={lut_eq}[bg0]"]
+        fc_parts = [f"[0:v]{vid_scale_crop},eq={lut_eq}[bg0]"]
         prev_lbl = "bg0"
         for oi, (_, st_t, en_t) in enumerate(ov_items):
             nxt_lbl = f"ov{oi+1}"
@@ -3296,7 +3604,7 @@ def _composite_stock_with_timed_captions(
             "-i", str(overlay_png),
             "-i", str(wav_p),
             "-filter_complex",
-            f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq={lut_eq}[bg];"
+            f"[0:v]{vid_scale_crop},eq={lut_eq}[bg];"
             "[bg][1:v]overlay=0:0:format=auto,format=yuv420p[v]",
             "-map", "[v]", "-map", "2:a",
             "-t", f"{dur_s:.2f}",
@@ -3647,6 +3955,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     stock_attributions: list[dict[str, Any]] = []
     used_stock_ids: set[str] = set()
     used_stock_urls: set[str] = set()
+    ai_video_scenes_rendered = 0
+    max_ai_video_scenes = 2
 
     for idx, s in enumerate(raw_scenes):
         is_quran = bool(s.get("is_quran_recitation"))
@@ -3739,6 +4049,18 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             scene_caption_phrases = _split_caps(line, dur_s, max_words=6, word_spans=_w_spans, speech_span=_s_span)
             if _w_spans:
                 print(f"[WHISPER PHRASE SYNC] Scene {idx+1}: {len(scene_caption_phrases)} voice-locked RTL phrases ({len(_w_spans)} words)")
+            # AGT-06 Halal Natural Foley & Ambience Mixer (-24dB under voice, ZERO music, AFTER Whisper alignment!)
+            raw_amb = str(s.get("ambient_sound") or sc.get("ambient_sound") or "").strip()
+            raw_amb_db = s.get("ambient_volume_db") if isinstance(s.get("ambient_volume_db"), (int, float)) else -24.0
+            if raw_amb:
+                try:
+                    mixed_amb = mix_halal_ambience_under_voice_wav(
+                        wav_p, raw_amb, dur_s, work, gain_db=float(raw_amb_db), seed=ep_seed + idx * 17
+                    )
+                    if mixed_amb:
+                        print(f"[AGT-06 HALAL FOLEY] Scene {idx+1}: mixed natural '{mixed_amb}' at {max(-34.0, min(-18.0, float(raw_amb_db))):.1f}dB (zero music)")
+                except Exception as amb_err:
+                    print(f"[WARN] AGT-06 Halal ambience skipped on scene {idx+1} (non-fatal): {amb_err}")
             scene_spec = {
                 "mode": _norm_mode(str(s.get("motion_mode") or default_mode)),
                 "duration_sec": dur_s,
@@ -3779,6 +4101,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "metrics": s.get("metrics") if isinstance(s.get("metrics"), list) else (sc.get("metrics") if isinstance(sc.get("metrics"), list) else []),
                 "steps": s.get("steps") if isinstance(s.get("steps"), list) else (sc.get("steps") if isinstance(sc.get("steps"), list) else []),
                 "nodes": s.get("nodes") if isinstance(s.get("nodes"), list) else (sc.get("nodes") if isinstance(sc.get("nodes"), list) else []),
+                "camera_motion": str(s.get("camera_motion") or sc.get("camera_motion") or "push_in"),
                 "custom_svg_art": str(s.get("custom_svg_art") or ""),
                 "custom_scene_html": str(s.get("custom_scene_html") or ""),
                 "is_quran_recitation": False,
@@ -3798,7 +4121,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             "graphics", "typography_canvas", "infographic", "infographics",
             "timeline", "timelines", "diagram", "animated_diagrams", "whiteboard", "whiteboard_animation",
         )
-        want_flux_scenic = explicit_src in ("flux_ai_scenic", "flux", "ai_scenic", "ai_art") or (
+        want_ai_video = (not is_quran) and (
+            explicit_src in ("ai_video_gen", "ai_video", "flux_video", "wan_video", "image_to_video")
+            or (not explicit_src and not has_explicit_motion_payload and ep_engine == "ai_video_gen")
+        )
+        want_flux_scenic = want_ai_video or explicit_src in ("flux_ai_scenic", "flux", "ai_scenic", "ai_art") or (
             not explicit_src and not has_explicit_motion_payload and ep_visual_mode == "pure_flux"
         )
         prefer_archive_cc = explicit_src in ("archive_clip", "trending_cc_clip", "public_domain_clip", "religious_clip")
@@ -3821,7 +4148,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         rendered_stock = False
         used_stock_video_path: Path | None = None
 
-        # Optional 100% Free Cloudflare FLUX.2 Klein 4B Scenic Backdrop (9,000 free neurons/day, 0s GPU — enforces POLICY_RELIGIOUS_MODESTY_GUARD on tamanina_space!)
+        # Optional 100% Free Cloudflare FLUX.2 Klein 4B Scenic Backdrop + Optional Wan 2.2 ZeroGPU Image-to-Video ($0.00, 0s paid GPU!)
         if want_flux_scenic:
             base_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
             bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
@@ -3852,31 +4179,71 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         fd = json.loads(fr.read().decode("utf-8"))
                     img_b64 = str(fd.get("image_base64") or "").strip()
                     if img_b64 and is_valid_image_base64(img_b64, min_bytes=1024):
+                        clean_fp = work / f"clean_hero_scene_{idx:02d}.jpg"
                         try:
-                            clean_fp = work / f"clean_hero_scene_{idx:02d}.jpg"
                             clean_fp.write_bytes(base64.b64decode(img_b64))
                             if clean_fp.stat().st_size > 2000:
                                 clean_hero_frames[idx] = clean_fp
                         except Exception:
                             pass
-                        scene_spec["bg_image_data_uri"] = f"data:image/jpeg;base64,{img_b64}"
-                        mb_flux = render_motion_board_mp4(
-                            {
-                                "title_ar": str(episode.get("title_ar") or ch_id),
-                                "width": 1080,
-                                "height": 1920,
-                                "fps": 24,
-                                "music_allowed": music_allowed,
-                                "illustrations_allowed": illustrations_allowed,
-                                "scenes": [scene_spec],
-                            },
-                            seg_mp4,
-                            audio_path=wav_p,
-                        )
-                        if mb_flux.get("ok") and seg_mp4.exists():
-                            rendered_stock = True
-                            scene_engines_used.append("flux_ai_scenic_cloudflare")
-                            print(f"[FREE STUDIO FLUX SCENIC] Scene {idx+1}: generated original Cloudflare FLUX backdrop ({ch_id})")
+                        # Free $0.00 Image-to-Video via Wan 2.2 ZeroGPU when requested by AGT-15 Malek (capped to 2 scenes/ep + instant camera fallback!)
+                        hf_tok = os.environ.get("HF_TOKEN", "").strip()
+                        hf_space = os.environ.get("HF_ZEROGPU_SPACE_ID", "").strip() or "prithivMLmods/Wan2.2-Fast"
+                        if want_ai_video and ai_video_scenes_rendered < max_ai_video_scenes and hf_tok and clean_fp.exists():
+                            try:
+                                try:
+                                    from studio.cloud_gpu_client import call_hf_zerogpu_wan22_direct
+                                except ImportError:
+                                    from cloud_gpu_client import call_hf_zerogpu_wan22_direct
+                                raw_motion_en = str(s.get("motion_prompt_en") or f"subtle natural cinematic motion, {safe_flux_prompt}").strip()[:340]
+                                safe_motion_en = assert_tamanina_modesty_prompt_safe(raw_motion_en, channel_id=ch_id)
+                                wan_mp4 = work / f"seg_{idx:02d}_wan22_ai.mp4"
+                                wan_res = call_hf_zerogpu_wan22_direct(
+                                    ref_image_path=clean_fp,
+                                    motion_prompt=safe_motion_en,
+                                    out_mp4=wan_mp4,
+                                    hf_token=hf_tok,
+                                    space_id=hf_space,
+                                    duration_sec=min(5.0, max(2.0, dur_s)),
+                                    steps=4,
+                                    seed=ep_seed + idx * 31,
+                                    stream_timeout_sec=90,
+                                )
+                                if wan_res.get("ok") and is_valid_video_file(wan_mp4, min_bytes=15_000):
+                                    _composite_stock_with_timed_captions(
+                                        wan_mp4, scene_spec, wav_p, dur_s, seg_mp4, work / f"seg_{idx:02d}_ai_caps",
+                                        lut_eq=warm_lut_eq, is_quran=False,
+                                    )
+                                    if seg_mp4.exists() and seg_mp4.stat().st_size > 20_000:
+                                        rendered_stock = True
+                                        used_stock_video_path = wan_mp4
+                                        ai_video_scenes_rendered += 1
+                                        scene_engines_used.append("ai_video_gen_flux_wan22_zerogpu")
+                                        print(f"[FREE AI VIDEO GEN] Scene {idx+1}: FLUX.2 Klein -> Wan 2.2 ZeroGPU ({wan_res.get('inference_sec')}s, $0.00)")
+                            except Exception as wan_err:
+                                print(f"[WARN] AI video gen scene {idx+1} ZeroGPU busy/unavailable -> instant cinematic camera fallback: {wan_err}")
+
+                        if not rendered_stock:
+                            if want_ai_video and not s.get("camera_motion"):
+                                scene_spec["camera_motion"] = "dramatic_drift"
+                            scene_spec["bg_image_data_uri"] = f"data:image/jpeg;base64,{img_b64}"
+                            mb_flux = render_motion_board_mp4(
+                                {
+                                    "title_ar": str(episode.get("title_ar") or ch_id),
+                                    "width": 1080,
+                                    "height": 1920,
+                                    "fps": 24,
+                                    "music_allowed": music_allowed,
+                                    "illustrations_allowed": illustrations_allowed,
+                                    "scenes": [scene_spec],
+                                },
+                                seg_mp4,
+                                audio_path=wav_p,
+                            )
+                            if mb_flux.get("ok") and seg_mp4.exists():
+                                rendered_stock = True
+                                scene_engines_used.append("flux_ai_scenic_cloudflare")
+                                print(f"[FREE STUDIO FLUX SCENIC] Scene {idx+1}: generated original Cloudflare FLUX backdrop ({ch_id}, cam={scene_spec.get('camera_motion')})")
                     elif img_b64:
                         print(f"[WARN] FLUX scenic scene {idx+1} returned corrupt/invalid image bytes; falling back to stock/motion")
                         want_stock = True
@@ -4376,8 +4743,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 cand_seg = work / f"seg_{rec['idx']:02d}_repair_{iter_num}.mp4"
                 stock_path = rec.get("stock_video_path")
 
-                # Strategy 2: Swap stock clip using strict topic-relevance filter excluding prior clips!
-                if strategy == "offtopic_stock_clip_swap" and stock_path is not None:
+                # Strategy 2: Swap stock clip using strict topic-relevance filter excluding prior clips (NEVER overwrite Wan 2.2 AI-generated video)!
+                if strategy == "offtopic_stock_clip_swap" and stock_path is not None and "_wan22_ai" not in str(stock_path):
                     alt_clip_mp4 = work / f"seg_{rec['idx']:02d}_swap_{iter_num}.mp4"
                     alt_q = nature_queries_pool[(ep_seed + rec["idx"] + iter_num) % len(nature_queries_pool)]
                     alt_res = cinema_media_free.acquire_free_stock_clip(
