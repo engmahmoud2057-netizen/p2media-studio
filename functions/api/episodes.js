@@ -3379,14 +3379,17 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       .filter(Boolean);
     const publishTimeDirectiveAr = `\nتوقيت النشر (حرية كاملة للفريق 24 ساعة — لا تلتزموا بساعة ثابتة): اختاروا أنسب ساعة نشر بتوقيت القاهرة (صيغة HH:MM في recommended_publish_time_cairo مع تعليل قصير في publish_time_rationale_ar) بناءً على مصلحة القناة ومزاج الحلقة والجمهور المصري.${occupiedCairoSummary.length ? ` المواعيد المحجوزة حالياً على يوتيوب (اختاروا ساعة مختلفة لتجنب التزاحم): ${occupiedCairoSummary.join(' | ')}` : ''}`;
     const [liveYtAutocomplete, marwanPodBrief, salmaSelfPodBrief] = await Promise.all([
-      researchLiveTagsAndHashtags(env, {
-        topicAr: effTopic,
-        titleAr: agt08ApprovedTitle || '',
-        channel: chRow,
-        dialect: 'egyptian',
-        format: 'short',
-        skipAiSeo: true,
-      }).catch(() => null),
+      Promise.race([
+        researchLiveTagsAndHashtags(env, {
+          topicAr: effTopic,
+          titleAr: agt08ApprovedTitle || '',
+          channel: chRow,
+          dialect: 'egyptian',
+          format: 'short',
+          skipAiSeo: true,
+        }).catch(() => null),
+        new Promise((resolve) => setTimeout(() => resolve(null), 3500)),
+      ]),
       loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 650 }).catch(() => null),
       loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 550 }).catch(() => null),
     ]);
@@ -5208,13 +5211,16 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
     const [marwanEvBrief, salmaSelfEvBrief, evLiveAuto] = await Promise.all([
       loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 600 }).catch(() => null),
       loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 500 }).catch(() => null),
-      researchLiveTagsAndHashtags(env, {
-        topicAr: 'قصة إنسانية قصيرة حكمة وراحة نفسية',
-        channel: chRow,
-        dialect: 'egyptian',
-        format: 'short',
-        skipAiSeo: true,
-      }).catch(() => null),
+      Promise.race([
+        researchLiveTagsAndHashtags(env, {
+          topicAr: 'قصة إنسانية قصيرة حكمة وراحة نفسية',
+          channel: chRow,
+          dialect: 'egyptian',
+          format: 'short',
+          skipAiSeo: true,
+        }).catch(() => null),
+        new Promise((resolve) => setTimeout(() => resolve(null), 3500)),
+      ]),
     ]);
     const evLiveAutoTags = Array.isArray(evLiveAuto?.youtube_tags) ? evLiveAuto.youtube_tags.slice(0, 8) : [];
     const yaraCraftBrief = getEmployeeCraftBrief('AGT-05', { maxChars: 340 })?.brief_ar || '';

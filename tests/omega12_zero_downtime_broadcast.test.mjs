@@ -2168,3 +2168,74 @@ test('Dec 27 P0 SPOF Fix: 10-attempt Council timeout recovery + independent $0.0
   assert.equal(sql.prepare(`SELECT status FROM omega_tasks WHERE id='T-9'`).get().status, 'PENDING');
   sql.close();
 });
+
+test('Dec 27 Studio Failover Budget, Fast 8m Studio Stale-Lock Reaper, Stale Emergency Reservation Reap, and Sibling Paid->Gemini Guarantees', async () => {
+  const { computePaidProbeTimeoutMs } = await import('../functions/_omega-dual-intelligence.js');
+  const { reapStaleIdempotencyLocks } = await import('../functions/_omega-autonomous-institution.js');
+  const { ensureEmergencySpendTable, getEmergencyPaidDailyStatus } = await import('../functions/_omega-paid-emergency.js');
+
+  // 1) computePaidProbeTimeoutMs mathematically guarantees Google Gemini Backup never starves at 0ms
+  const now = Date.now();
+  assert.equal(
+    computePaidProbeTimeoutMs({ start: now - 92000 }, { hasBackupGemini: true, strictStrongOnly: true, baseCapMs: 20000, reserveForBackupMs: 26000 }),
+    0,
+    'When only 12s remain (Dec 27 15:02 regression), Paid MUST return 0 so Gemini Backup gets the remaining window immediately',
+  );
+  assert.equal(
+    computePaidProbeTimeoutMs({ start: now - 66000 }, { hasBackupGemini: true, strictStrongOnly: true, baseCapMs: 20000, reserveForBackupMs: 26000 }),
+    12000,
+    'When 38s remain, Paid gets 12s leaving >=26s guaranteed for Google Gemini Backup',
+  );
+  assert.equal(
+    computePaidProbeTimeoutMs({ start: now - 20000 }, { hasBackupGemini: true, strictStrongOnly: true, baseCapMs: 20000, reserveForBackupMs: 26000 }),
+    20000,
+    'When 84s remain, Paid gets full 20s cap',
+  );
+  assert.equal(
+    computePaidProbeTimeoutMs({ start: now - 90000 }, { hasBackupGemini: false, strictStrongOnly: true }),
+    null,
+    'Without Gemini Backup keys, Paid is not artificially capped',
+  );
+
+  // 2) reapStaleIdempotencyLocks reaps dead studio_workday_release locks at 8m when studioReleaseThresholdMinutes=8,
+  //    preserves 25m default when omitted, AND reconciles stale >5m RESERVED emergency spend rows conservatively.
+  const { DB, sql } = makeD1();
+  sql.exec(`
+    CREATE TABLE omega_idempotency_keys (idempotency_key TEXT PRIMARY KEY, scope TEXT, channel_id TEXT, correlation_id TEXT, status TEXT, response_json TEXT, created_at TEXT, updated_at TEXT);
+    CREATE TABLE omega_tasks (id TEXT PRIMARY KEY, status TEXT, error_msg TEXT, checkpoint_json TEXT, created_at TEXT, updated_at TEXT);
+    CREATE TABLE omega_resource_reservations (id TEXT PRIMARY KEY, status TEXT, call_category TEXT, units_reserved INTEGER, units_actual INTEGER, created_at TEXT, updated_at TEXT);
+  `);
+  await ensureEmergencySpendTable(DB);
+  const ts10mAgo = new Date(now - 10 * 60000).toISOString();
+  const ts6mAgo = new Date(now - 6 * 60000).toISOString();
+  sql.prepare(`INSERT INTO omega_idempotency_keys VALUES (?,?,?,?,?,?,?,?)`).run(
+    'studio-workday-release:tamanina_space:2026-12-27:primary', 'studio_workday_release', 'tamanina_space', 'C-REL', 'IN_PROGRESS',
+    JSON.stringify({ slot: 'primary', attempts: 1, code: 'STUDIO_STEP_INTERRUPTED' }), ts10mAgo, ts10mAgo,
+  );
+  sql.prepare(`INSERT INTO omega_emergency_spend_ledger VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    'OMG-EMG-STALE-1', '2026-12-27', 'production_workday_episode_release', 'tamanina_space', 'dual-1', 'emg:stale:1',
+    'deepseek/deepseek-v4.1-flash', 0.008253, null, 'RESERVED_ESTIMATE', 'RESERVED', null, ts6mAgo, ts6mAgo,
+  );
+
+  // Default 25m call does NOT prematurely reap 10m-old studio_workday_release (preserves existing 25m contract),
+  // but DOES reconcile the 6m-old stale RESERVED emergency spend row!
+  const defaultReap = await reapStaleIdempotencyLocks(DB, { nowMs: now });
+  assert.equal(sql.prepare(`SELECT status FROM omega_idempotency_keys WHERE idempotency_key LIKE '%:primary'`).get().status, 'IN_PROGRESS');
+  assert.equal(defaultReap.reaped_emergency_reservations, 1);
+  assert.equal(sql.prepare(`SELECT status FROM omega_emergency_spend_ledger WHERE id='OMG-EMG-STALE-1'`).get().status, 'RECONCILED_STALE_RESERVED');
+  const spendAfter = await getEmergencyPaidDailyStatus(DB, { P2MEDIA_EMERGENCY_DAILY_CAP_USD: '0.20' }, { dayUtc: '2026-12-27' });
+  assert.equal(spendAfter.spent_usd, 0.008253, 'Conservative budget accounting must still count reconciled stale reservations');
+
+  // Heartbeat 8m studio_workday_release TTL immediately reaps the 10m-old dead Worker lock!
+  const hbReap = await reapStaleIdempotencyLocks(DB, { thresholdMinutes: 25, nowMs: now, studioReleaseThresholdMinutes: 8 });
+  assert.equal(hbReap.reaped_count, 1);
+  assert.equal(sql.prepare(`SELECT status FROM omega_idempotency_keys WHERE idempotency_key LIKE '%:primary'`).get().status, 'ABANDONED_STALE_LOCK');
+
+  // 3) Verify sibling guards in source: Paid skipSecondTimeoutRetry covers <=24000, Telegram has Gemini Backup + strictStrongPrivate
+  const paidSrc = fs.readFileSync(new URL('../functions/_omega-paid-emergency.js', import.meta.url), 'utf8');
+  assert.match(paidSrc, /Number\(maxTimeoutMs\)\s*<=\s*24000/, 'skipSecondTimeoutRetry must cover 22s strict Paid probes');
+  const dualSrc = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
+  assert.match(dualSrc, /tryBackupGeminiPrivateBackup/, 'Telegram private path must include $0.00 Google Gemini Backup after Paid');
+  assert.match(dualSrc, /if \(!workersAiEmergencyOn \|\| strictStrongPrivate\) return null;/, 'Telegram private path must honor strict strong-provider-only mode');
+  sql.close();
+});

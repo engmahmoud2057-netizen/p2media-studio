@@ -89,6 +89,24 @@ export async function ensureEmergencySpendTable(db) {
   return true;
 }
 
+export async function reapStaleEmergencyReservations(db, { thresholdMinutes = 5, nowMs = Date.now() } = {}) {
+  if (!db || typeof db.prepare !== 'function') return { ok: false, reaped_count: 0 };
+  await ensureEmergencySpendTable(db);
+  const safeMin = Math.max(2, Number(thresholdMinutes || 5));
+  const nowIso = new Date(nowMs).toISOString();
+  const cutoffIso = new Date(nowMs - safeMin * 60 * 1000).toISOString();
+  const res = await db.prepare(`
+    UPDATE omega_emergency_spend_ledger
+       SET status = 'RECONCILED_STALE_RESERVED',
+           actual_usd = COALESCE(actual_usd, estimated_usd),
+           cost_source = 'STALE_RESERVED_RECONCILED',
+           updated_at = ?
+     WHERE status = 'RESERVED'
+       AND created_at < ?
+  `).bind(nowIso, cutoffIso).run().catch(() => null);
+  return { ok: true, reaped_count: Number(res?.meta?.changes || 0) };
+}
+
 export async function getEmergencyPaidDailyStatus(db, env = {}, { dayUtc = new Date().toISOString().slice(0, 10) } = {}) {
   const cap = resolveEmergencyDailyCapUsd(env);
   if (!db || typeof db.prepare !== 'function') {
@@ -97,8 +115,8 @@ export async function getEmergencyPaidDailyStatus(db, env = {}, { dayUtc = new D
   await ensureEmergencySpendTable(db);
   const row = await db.prepare(`
     SELECT
-      COALESCE(SUM(CASE WHEN status IN ('RESERVED','SETTLED') THEN COALESCE(actual_usd, estimated_usd) ELSE 0 END), 0) AS used_usd,
-      COUNT(CASE WHEN status IN ('RESERVED','SETTLED') THEN 1 END) AS calls
+      COALESCE(SUM(CASE WHEN status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED') THEN COALESCE(actual_usd, estimated_usd) ELSE 0 END), 0) AS used_usd,
+      COUNT(CASE WHEN status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED') THEN 1 END) AS calls
     FROM omega_emergency_spend_ledger
     WHERE day_utc = ?
   `).bind(dayUtc).first().catch(() => ({ used_usd: 0, calls: 0 }));
@@ -176,7 +194,7 @@ export async function callEmergencyPaidSandBase(db, env, {
     WHERE (
       SELECT COALESCE(SUM(COALESCE(actual_usd, estimated_usd)), 0)
       FROM omega_emergency_spend_ledger
-      WHERE day_utc = ? AND status IN ('RESERVED','SETTLED')
+      WHERE day_utc = ? AND status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED')
     ) + ? <= ?
     ON CONFLICT(idempotency_key) DO UPDATE SET
       id = excluded.id,
@@ -203,8 +221,10 @@ export async function callEmergencyPaidSandBase(db, env, {
   // Use 'none' directly when request headroom is tight (<26s), otherwise cap Attempt 1 ('low') to 18s
   // and auto-rescue with 1 inline 'none' retry (~4s) on BOTH empty content AND TimeoutError.
   const hasFastCap = Number.isFinite(Number(maxTimeoutMs)) && Number(maxTimeoutMs) >= 4000;
-  const skipSecondTimeoutRetry = hasFastCap && Number(maxTimeoutMs) <= 20000;
-  const forceNoneThinking = hasFastCap && Number(maxTimeoutMs) <= 10000;
+  // Any bounded probe <=24s means an independent provider (Google Gemini Backup) is queued right behind Paid;
+  // never run a second Paid timeout retry that would starve Gemini Backup of its reserved window!
+  const skipSecondTimeoutRetry = hasFastCap && Number(maxTimeoutMs) <= 24000;
+  const forceNoneThinking = hasFastCap && Number(maxTimeoutMs) <= 12000;
   const effThinking = isDeepSeekPaid
     ? ((rawThinking === 'none' || forceNoneThinking || (liveCtx && remMs < 26000)) ? 'none' : 'low')
     : (liveCtx && rawThinking === 'high' ? 'medium' : (['none', 'low', 'medium', 'high'].includes(rawThinking) ? rawThinking : 'medium'));

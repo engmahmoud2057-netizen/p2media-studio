@@ -476,8 +476,10 @@ export async function runPrivateTelegramGemini(env, prompt, {
   //   2. Gemini 3.8 -> 3.7 -> 3.6 ($0.00, soft reserve protecting Voice TTS & Vision QA)
   //   3. SandBase Paid Emergency ($0.10/day hard D1 fuse) — BEFORE Workers AI!
   //   4. Cloudflare Workers AI gpt-oss-120b ($0.00, protectedNeurons=500) — STRICTLY LAST RESORT!
+  const strictStrongPrivate = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
+  const hasBackupGeminiPrivate = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
   const tryWorkersAiPrivateBackup = async (reasonCode, priorCalls) => {
-    if (!workersAiEmergencyOn) return null;
+    if (!workersAiEmergencyOn || strictStrongPrivate) return null;
     try {
       const { executeProductionInteractiveWorkersAi, getQualifiedWorkersAiModels } = await import('./_omega-workers-ai.js');
       const qualified = await getQualifiedWorkersAiModels(env.ARENA_DB).catch(() => []);
@@ -527,6 +529,14 @@ export async function runPrivateTelegramGemini(env, prompt, {
     try {
       const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
       if (isEmergencyPaidEnabled(env, { capability: 'private_telegram_conversation', channelId })) {
+        const paidCapMs = computePaidProbeTimeoutMs(requestContext(), {
+          hasBackupGemini: hasBackupGeminiPrivate,
+          strictStrongOnly: strictStrongPrivate,
+          baseCapMs: 20000,
+          nonStrictCapMs: 14000,
+          reserveForBackupMs: 24000,
+        });
+        if (paidCapMs === 0) return null;
         const paidRes = await callEmergencyPaidSandBase(env.DB, env, {
           prompt: clean.text,
           channelId,
@@ -538,6 +548,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
           jsonMode: true,
           thinkingLevel: 'low',
           fetchImpl,
+          maxTimeoutMs: paidCapMs,
         });
         if (paidRes?.ok && paidRes.text) {
           return {
@@ -557,15 +568,45 @@ export async function runPrivateTelegramGemini(env, prompt, {
     } catch {}
     return null;
   };
+  const tryBackupGeminiPrivateBackup = async (reasonCode, priorCalls) => {
+    if (!hasBackupGeminiPrivate) return null;
+    try {
+      const gemRes = await callBackupGeminiEmergency(env.DB, env, {
+        prompt: clean.text,
+        channelId,
+        employeeId: employeeId || 'AGT-10',
+        capability: 'private_telegram_conversation',
+        maxTokens: 3072,
+        jsonMode: true,
+        fetchImpl,
+      });
+      if (gemRes?.ok && gemRes.text) {
+        return {
+          calls: priorCalls + 1,
+          text: gemRes.text,
+          executionKind: 'QUALIFIED_FALLBACK',
+          metadata: {
+            ...gemRes.provider_response,
+            failover_triggered: true,
+            failover_reason: `EMERGENCY_BACKUP_GEMINI_AFTER:${reasonCode}`,
+            ...(deepseekFirstReason ? { deepseek_primary_reason: deepseekFirstReason } : {}),
+            cost_usd: 0,
+            latency_ms: Date.now() - start,
+          },
+        };
+      }
+    } catch {}
+    return null;
+  };
   let deepseekAttempted = false;
   let priorCallsFromDs = 0;
   let deepseekFirstReason = null;
-  // Production GEMINI_VISION_ONLY isolation: text-only Telegram requests NEVER touch Gemini pools/cooldowns,
-  // and cleanly fail over SandBase :free -> SandBase Paid Emergency ($0.20/day cap) -> Workers AI (LAST RESORT).
+  // Production GEMINI_VISION_ONLY isolation: text-only Telegram requests NEVER touch primary Gemini Vision/TTS pools,
+  // and cleanly fail over SandBase :free -> SandBase Paid Emergency -> Google Gemini Backup ($0.00) -> (Workers AI only if non-strict).
   if (isGeminiVisionOnlyPolicy(env)) {
     const liveCtxVo = requestContext();
     const remVo = liveCtxVo ? (104000 - (Date.now() - liveCtxVo.start)) : null;
-    const hasVoBackup = Boolean(emergencyPaidReady || workersAiEmergencyOn);
+    const hasVoBackup = Boolean(emergencyPaidReady || hasBackupGeminiPrivate || (!strictStrongPrivate && workersAiEmergencyOn));
     const skipSlowVoForReserve = Boolean(liveCtxVo && remVo !== null && remVo < 42000 && hasVoBackup);
     const fb = skipSlowVoForReserve
       ? { skipped_for_fallback: true, calls: 0, reason: 'SANDBASE_SKIPPED_RESERVE_BUDGET' }
@@ -583,8 +624,12 @@ export async function runPrivateTelegramGemini(env, prompt, {
       const paidVo = await tryEmergencyPaidPrivateBackup(deepseekFirstReason, dsVoCalls);
       if (paidVo) return paidVo;
       const callsAfterPaidVo = emergencyPaidReady ? dsVoCalls + 1 : dsVoCalls;
-      const wVo = await tryWorkersAiPrivateBackup(deepseekFirstReason, callsAfterPaidVo);
-      if (wVo) return wVo;
+      const gemVo = await tryBackupGeminiPrivateBackup(deepseekFirstReason, callsAfterPaidVo);
+      if (gemVo) return gemVo;
+      if (!strictStrongPrivate) {
+        const wVo = await tryWorkersAiPrivateBackup(deepseekFirstReason, callsAfterPaidVo + (hasBackupGeminiPrivate ? 1 : 0));
+        if (wVo) return wVo;
+      }
     }
     return deny('DEEPSEEK_TEXT_POOL_UNAVAILABLE');
   }
@@ -611,13 +656,16 @@ export async function runPrivateTelegramGemini(env, prompt, {
       isVision: false,
     }).catch(() => ({ allowed: true }));
     if (!softReserve?.allowed) {
-      // Tier 2 (Gemini) soft-reserved -> Tier 3 (SandBase Paid $0.10/day) -> Tier 4 (Workers AI $0.00 LAST RESORT)!
+      // Tier 2 (Primary Gemini) soft-reserved -> SandBase Paid -> Google Gemini Backup ($0.00) -> (Workers AI only if non-strict)!
       const paidSoft = await tryEmergencyPaidPrivateBackup(softReserve.reason || deepseekFirstReason, priorCallsFromDs);
       if (paidSoft) return paidSoft;
       const callsAfterPaidSoft = emergencyPaidReady ? priorCallsFromDs + 1 : priorCallsFromDs;
-      const wBackup = await tryWorkersAiPrivateBackup(softReserve.reason || deepseekFirstReason, callsAfterPaidSoft);
+      const gemSoft = await tryBackupGeminiPrivateBackup(softReserve.reason || deepseekFirstReason, callsAfterPaidSoft);
+      if (gemSoft) return gemSoft;
+      const callsAfterGemSoft = hasBackupGeminiPrivate ? callsAfterPaidSoft + 1 : callsAfterPaidSoft;
+      const wBackup = await tryWorkersAiPrivateBackup(softReserve.reason || deepseekFirstReason, callsAfterGemSoft);
       if (wBackup) return wBackup;
-      const callsAfterW = workersAiEmergencyOn ? callsAfterPaidSoft + 1 : callsAfterPaidSoft;
+      const callsAfterW = (!strictStrongPrivate && workersAiEmergencyOn) ? callsAfterGemSoft + 1 : callsAfterGemSoft;
       return {
         calls: callsAfterW,
         reason: softReserve.reason || 'GEMINI_VISION_SOFT_RESERVE_PROTECTED',
@@ -2376,6 +2424,14 @@ async function executePublicNumericTask(db, env = {}, {
         const emergencyJsonMode = !isWorkdayWorker || draftJson || assignment?.review === true;
         const retryTag = `${assignment?.task_id || ''}:${Number(assignment?.retry || councilRetryCount || 0)}${councilRound ? `:round-${councilRound}` : ''}${timeoutPrior ? `:timeout-resume-${timeoutPrior.timeout_backup_attempts || 1}` : ''}${continuation ? ':cont' : ''}`;
         if (isEmergencyPaidEnabled(env, { capability: emergencyCap, channelId })) {
+          const paidCapMs = computePaidProbeTimeoutMs(requestContext(), {
+            hasBackupGemini: hasBackupGeminiKeys,
+            strictStrongOnly,
+            baseCapMs: 22000,
+            nonStrictCapMs: 12000,
+            reserveForBackupMs: 26000,
+          });
+          if (paidCapMs === 0) return null;
           const paid = await callEmergencyPaidSandBase(db, env, {
             prompt: (paidSanitized.text?.trim() ? paidSanitized.text : sanitized.text) + councilSchemaReminder,
             channelId,
@@ -2387,8 +2443,8 @@ async function executePublicNumericTask(db, env = {}, {
             jsonMode: emergencyJsonMode,
             thinkingLevel: 'low',
             fetchImpl,
-            // Keep 'low' thinking so Council 16-word-per-field constraints are respected, while bounding probe cleanly before Gemini Backup!
-            maxTimeoutMs: hasBackupGeminiKeys ? (strictStrongOnly ? 22000 : 12000) : null,
+            // Reserve >=26s for Google Gemini Backup so Paid never starves the independent backup provider!
+            maxTimeoutMs: paidCapMs,
           });
           if (paid?.ok && paid.text && (!hasBackupGeminiKeys || isUsableBackupCandidate(paid))) return paid;
         }
@@ -2867,6 +2923,27 @@ export function normalizeBackupCouncilJson(rawText, { councilParser = null, chan
   return serialized;
 }
 
+/**
+ * Budget-aware timeout allocator shared by Council, Workday, Studio, and Telegram Paid -> Gemini Backup cascades.
+ * Guarantees Google Gemini Backup ALWAYS receives a viable window (>= reserveForBackupMs) instead of starving at 0ms.
+ * Returns `0` when remaining Worker budget is already tight (< reserveForBackupMs + 2s) so callers skip slow Paid
+ * and route straight to fast $0.00 Google Gemini Backup.
+ */
+export function computePaidProbeTimeoutMs(liveCtx, {
+  hasBackupGemini = false,
+  strictStrongOnly = false,
+  baseCapMs = 22000,
+  nonStrictCapMs = 14000,
+  reserveForBackupMs = 24000,
+} = {}) {
+  if (!hasBackupGemini) return null;
+  const desiredCap = strictStrongOnly ? baseCapMs : nonStrictCapMs;
+  if (!liveCtx || !Number.isFinite(liveCtx.start)) return desiredCap;
+  const remMs = 104000 - (Date.now() - liveCtx.start);
+  if (remMs < (reserveForBackupMs + 2000)) return 0;
+  return Math.min(desiredCap, Math.max(10000, remMs - reserveForBackupMs));
+}
+
 export async function callBackupGeminiEmergency(db, env, {
   prompt,
   systemPrompt = '',
@@ -2900,16 +2977,19 @@ export async function callBackupGeminiEmergency(db, env, {
   let timeoutCount = 0;
   for (let kIdx = 0; kIdx < backupKeys.length && !timedOut; kIdx += 1) {
     const gKey = backupKeys[kIdx];
-    for (const model of BACKUP_GEMINI_EMERGENCY_MODELS) {
+    for (let mIdx = 0; mIdx < BACKUP_GEMINI_EMERGENCY_MODELS.length; mIdx += 1) {
+      const model = BACKUP_GEMINI_EMERGENCY_MODELS[mIdx];
       const elapsedMs = liveCtx ? (Date.now() - liveCtx.start) : 0;
-      // In strict strong-provider mode (no Workers AI fallback), use the full Cloudflare budget up to 98s;
+      // In strict strong-provider mode (no Workers AI fallback), use up to 101.5s (leaving 2.5s for D1 trace);
       // otherwise preserve >=22s before protectedBackup's 84s Workers AI cutoff.
-      const budgetLeftMs = liveCtx ? ((strictStrongOnly ? 98000 : 78000) - elapsedMs) : 50000;
-      if (budgetLeftMs < 6000) {
+      const budgetLeftMs = liveCtx ? ((strictStrongOnly ? 101500 : 78000) - elapsedMs) : 50000;
+      if (budgetLeftMs < 4500) {
         timedOut = true;
         break;
       }
-      const attemptTimeoutMs = Math.min(45000, Math.max(6000, budgetLeftMs));
+      const hasMoreModels = mIdx < BACKUP_GEMINI_EMERGENCY_MODELS.length - 1;
+      const perModelCapMs = (strictStrongOnly && hasMoreModels && budgetLeftMs >= 32000) ? 26000 : 45000;
+      const attemptTimeoutMs = Math.min(perModelCapMs, Math.max(4500, budgetLeftMs));
       const t0 = Date.now();
       const buildBody = (withThinking) => JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
@@ -3028,10 +3108,10 @@ export async function callBackupGeminiEmergency(db, env, {
         attemptNotes.push(`k${kIdx + 1}:${model}:${errTag}`);
         if (/Timeout|Abort/i.test(`${err?.name || ''} ${err?.message || ''}`)) {
           timeoutCount += 1;
-          const remAfterTimeoutMs = liveCtx ? (98000 - (Date.now() - liveCtx.start)) : 0;
+          const remAfterTimeoutMs = liveCtx ? ((strictStrongOnly ? 101500 : 78000) - (Date.now() - liveCtx.start)) : 30000;
           // Non-strict mode breaks after 1 timeout to preserve Tier-3 Workers AI;
-          // strict strong-provider mode allows at most 1 extra model attempt (e.g. hydrogen -> 3.8-flash) if >=24s remain.
-          if (!strictStrongOnly || timeoutCount >= 2 || remAfterTimeoutMs < 24000) {
+          // strict strong-provider mode allows rolling over (e.g. hydrogen -> 3.8-flash) while >=14s remain.
+          if (!strictStrongOnly || timeoutCount >= 2 || remAfterTimeoutMs < 14000) {
             timedOut = true;
             break;
           }
@@ -3379,20 +3459,22 @@ export async function callDeepSeekProvider(env, prompt, {
       && String(env.P2MEDIA_PREVIEW_ISOLATED || '').trim().toLowerCase() !== 'true'
       && String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
       && Boolean(String(env.SANDBASE_API_KEY || '').trim());
-    const hasAnyProdBackup = hasWorkersAiBackup || hasPaidEmergencyBackup;
-    const reserveForStudioRelease = Boolean(ctx && hasAnyProdBackup && isStudioReleaseCap && !arena && Date.now() - ctx.start < 50000);
+    const hasGeminiBackupKey = Boolean(String(env.GEMINI_API_KEY_BACKUP || env.GEMINI_API_KEY_BACKUP_2 || '').trim());
+    const hasAnyProdBackup = hasWorkersAiBackup || hasPaidEmergencyBackup || hasGeminiBackupKey;
+    const reserveForStudioRelease = Boolean(ctx && hasAnyProdBackup && isStudioReleaseCap && !arena && Date.now() - ctx.start < 55000);
     const reserveForPrivateTelegram = Boolean(ctx && capability === 'private_telegram_conversation' && !arena);
     const reserveForBackup=ctx && hasAnyProdBackup && Date.now()-ctx.start<60000
       && ['live_workday_council','live_workday_task','public_youtube_council_decision'].includes(capability)
       && (isHostedWorkday || isPublicCouncil) && !arena
       && (env.P2MEDIA_GEMINI_VISION_ONLY==='true'
           || String(env.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase()==='true'
-          || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase()==='true');
+          || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase()==='true'
+          || hasGeminiBackupKey);
     const resp = await fetchFn(chatUrl, {
       method: 'POST',
       headers,
       redirect: 'manual',
-      ...(reserveForStudioRelease ? { signal: AbortSignal.timeout(Math.min(25000, Math.max(8000, ctx.start + 65000 - Date.now()))) }
+      ...(reserveForStudioRelease ? { signal: AbortSignal.timeout(Math.min(18000, Math.max(8000, ctx.start + 55000 - Date.now()))) }
         : reserveForPrivateTelegram ? { signal: AbortSignal.timeout(Math.min(24000, Math.max(8000, ctx.start + 66000 - Date.now()))) }
         : reserveForBackup ? {signal:AbortSignal.timeout(Math.min(28000,Math.max(1,ctx.start+65000-Date.now())))}
         : hostedInference ? {} : { signal: arena ? AbortSignal.timeout(45000) : inferenceSignal(deadline) }),
@@ -4033,7 +4115,7 @@ export async function executeDualReasoning(db, env = {}, {
   async function studioFallback(dsResult) {
     if (['production_workday_episode_release','production_workday_episode_review'].includes(capability)
         && cleanChannel==='tamanina_space'
-        && dsResult?.provider==='sandbase_deepseek_free'
+        && (!dsResult?.provider || dsResult?.provider==='sandbase_deepseek_free')
         && dsResult?.status !== 402 && dsResult?.error_code !== 'DEEPSEEK_PAID_ROUTE_BLOCKED') {
       const code = String(dsResult?.error_code || '');
       const statusOrReason = [429, 503, 504].includes(dsResult.status)
@@ -4050,15 +4132,27 @@ export async function executeDualReasoning(db, env = {}, {
                   ? code
                   : null;
       if (!statusOrReason) return null;
-      // Founder-mandated ordering: SandBase DeepSeek V4.1 Paid (~$0.002-$0.004, hard $0.10/day D1 cap)
-      // ALWAYS runs BEFORE Cloudflare Workers AI (gpt-oss-120b / gemma-4-26b) on BOTH episode release
-      // and episode review when free SandBase/Gemini are down. Workers AI is strictly LAST resort.
+      // Founder-mandated ordering: SandBase DeepSeek V4.1 Paid (~$0.002-$0.004, hard $0.20/day D1 cap)
+      // -> Google Gemini Backup (gemini-4-hydrogen -> 3.8/3.6/3.7, $0.00) -> (Workers AI only if non-strict).
       const hasStudioBackupGemini = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
       const strictStudioStrongOnly = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
+      const studioLiveCtx = requestContext();
+      const studioRemMs = studioLiveCtx ? (104000 - (Date.now() - studioLiveCtx.start)) : 90000;
       const tryPaidStudio = async () => {
         try {
           const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
           if (isEmergencyPaidEnabled(env, { capability, channelId: cleanChannel })) {
+            const paidCapMs = computePaidProbeTimeoutMs(studioLiveCtx, {
+              hasBackupGemini: hasStudioBackupGemini,
+              strictStrongOnly: strictStudioStrongOnly,
+              baseCapMs: 20000,
+              nonStrictCapMs: 14000,
+              reserveForBackupMs: 26000,
+            });
+            if (paidCapMs === 0) return null;
+            const studioThinking = (capability === 'production_workday_episode_release' && studioLiveCtx && studioRemMs < 65000)
+              ? 'none'
+              : 'low';
             const paid = await callEmergencyPaidSandBase(db, env, {
               prompt: cleanPrompt.text,
               systemPrompt: cleanSystem?.text || '',
@@ -4069,11 +4163,11 @@ export async function executeDualReasoning(db, env = {}, {
               idempotencyKey: `emg:${capability}:${corr}`,
               maxTokens: capability === 'production_workday_episode_release' ? 4096 : 3072,
               jsonMode,
-              thinkingLevel: 'low',
+              thinkingLevel: studioThinking,
               // Never pass studioCall's free-only outbound() wrapper into the Founder-approved capped paid path;
               // keep _studio-transport.js freeRoute() 100% locked to $0.00 while allowing mock fetchImpl in tests.
               fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
-              maxTimeoutMs: hasStudioBackupGemini ? (strictStudioStrongOnly ? 22000 : 14000) : null,
+              maxTimeoutMs: paidCapMs,
             });
             if (paid?.ok && paid.text) {
               const reason = typeof statusOrReason === 'number' ? 'SANDBASE_HTTP_' + statusOrReason : statusOrReason;

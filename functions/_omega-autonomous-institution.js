@@ -461,10 +461,13 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
  * Deterministic Stale-Lock Reaper (>25m IN_PROGRESS locks, orphaned OMG-TSK-DEL-* delegations,
  * and stale >25m RESERVED SandBase reservations — $0.00 spend).
  */
-export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 25, nowMs = Date.now() } = {}) {
-  if (!db) return { ok: false, reaped_count: 0, reaped_keys: [], reaped_delegations: 0, reaped_sandbase_reservations: 0 };
+export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 25, nowMs = Date.now(), studioReleaseThresholdMinutes = null } = {}) {
+  if (!db) return { ok: false, reaped_count: 0, reaped_keys: [], reaped_delegations: 0, reaped_sandbase_reservations: 0, reaped_emergency_reservations: 0 };
   const safeMin = Math.max(5, Number(thresholdMinutes || 25));
   const limitMs = safeMin * 60 * 1000;
+  const studioRelMs = (Number.isFinite(Number(studioReleaseThresholdMinutes)) && Number(studioReleaseThresholdMinutes) >= 3)
+    ? Number(studioReleaseThresholdMinutes) * 60 * 1000
+    : null;
   const rows = (await db.prepare(
     `SELECT idempotency_key, scope, channel_id, updated_at, created_at
        FROM omega_idempotency_keys
@@ -480,7 +483,11 @@ export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 25, now
     if (!Number.isFinite(parsed)) continue;
     // GitHub render jobs have a 45-minute execution limit. An armed upload
     // is never reaped; a pre-upload bridge claim gets the whole job window.
-    const ttl=r.scope==='studio_atomic_claim'?Math.max(limitMs,45*60000):limitMs;
+    // Conversely, Cloudflare Worker studio_workday_release claims have a hard 104s limit + 30s heartbeats,
+    // so when the heartbeat reaper passes studioReleaseThresholdMinutes (e.g. 8m), orphaned Worker locks clear immediately.
+    const ttl = r.scope === 'studio_atomic_claim'
+      ? Math.max(limitMs, 45 * 60000)
+      : (r.scope === 'studio_workday_release' && studioRelMs !== null ? studioRelMs : limitMs);
     if ((nowMs - parsed) > ttl) {
       const reaped = await db.prepare(
         `UPDATE omega_idempotency_keys
@@ -517,6 +524,13 @@ export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 25, now
         AND created_at < ?`
   ).bind(nowIso, cutoffIso).run().catch(() => null);
   const reapedSandbaseReservations = Number(sbReap?.meta?.changes || 0);
+  // Anti-stall guard: conservatively reconcile stale >5m RESERVED emergency spend rows so dead Workers never leak budget locks
+  let reapedEmergencyReservations = 0;
+  try {
+    const { reapStaleEmergencyReservations } = await import('./_omega-paid-emergency.js');
+    const emgReap = await reapStaleEmergencyReservations(db, { thresholdMinutes: 5, nowMs }).catch(() => null);
+    reapedEmergencyReservations = Number(emgReap?.reaped_count || 0);
+  } catch {}
   return {
     ok: true,
     threshold_minutes: safeMin,
@@ -524,6 +538,7 @@ export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 25, now
     reaped_keys: reapedKeys,
     reaped_delegations: reapedDelegations,
     reaped_sandbase_reservations: reapedSandbaseReservations,
+    reaped_emergency_reservations: reapedEmergencyReservations,
     cost_usd: 0,
   };
 }
@@ -3211,7 +3226,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
       if (recoveryOnly) {
         const claimed = await db.prepare(`SELECT idempotency_key,status,response_json FROM omega_idempotency_keys
           WHERE scope='studio_workday_release' AND channel_id=? AND idempotency_key LIKE ?
-            AND NOT (status='IN_PROGRESS' AND response_json IS NULL AND datetime(updated_at)<=datetime('now','-4 minutes'))`)
+            AND NOT (status='IN_PROGRESS' AND (response_json IS NULL OR datetime(updated_at)<=datetime('now','-8 minutes')) AND datetime(updated_at)<=datetime('now','-4 minutes'))`)
           .bind(channelId, `studio-workday-release:${channelId}:${effectiveDate}:%`).all();
         const uncollected = slots.filter(slot => !claimed.results.some(r=>r.idempotency_key.endsWith(':'+slot))).slice(0, 1);
         const persistentOpts = { allowPersistentTransient: env?.P2MEDIA_RUNTIME_ENV === 'production' && env?.P2MEDIA_PERSISTENT_TASK_RETRY !== 'false' };
@@ -4091,15 +4106,33 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     return { ok: false, skipped: true, status: 'OMEGA_KILL_SWITCH_ACTIVE' };
   }
 
-  const reaped = await reapStaleIdempotencyLocks(db, { thresholdMinutes: 25 }).catch(() => ({ ok: false, reaped_count: 0 }));
+  const reaped = await reapStaleIdempotencyLocks(db, { thresholdMinutes: 25, nowMs, studioReleaseThresholdMinutes: 8 }).catch(() => ({ ok: false, reaped_count: 0 }));
   const { _guard_verdict: _hbGuardInternal, ...providerQuotaGuard } = await runLiveProviderQuotaGuardSweep(db, channelId)
     .catch(() => ({ guard_module_invoked: false, status: 'GUARD_SWEEP_ERROR' }));
-  const signals = await discoverLiveInstitutionalSignals(db, channelId).catch(() => []);
 
-  // (a.0) Deterministic critical workday recovery (0 LLM calls, NEVER starved by ownership cooldowns or 25m wait)
   const cairo = cairoNow();
+  // Peek today's workday FIRST (< 5ms D1 read) so when a COMPLETED/PARTIAL workday is waiting for
+  // studio_workday_release, we preserve ~90s of Cloudflare's 104s request budget for Writer LLM failover
+  // instead of starving Paid -> Gemini Backup behind slow non-essential pre-release sweeps!
+  const wdRow = await db.prepare(
+    `SELECT idempotency_key, status, updated_at, json_extract(response_json,'$.commit_sha') workday_sha FROM omega_idempotency_keys
+      WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key LIKE ?
+      ORDER BY updated_at DESC LIMIT 1`
+  ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
+  const completedWdWaitingStudio = Boolean(
+    wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status)
+    && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production'
+    && typeof releaseWorkdayFn === 'function'
+    && Number((await db.prepare(
+      `SELECT COUNT(*) AS cnt FROM omega_idempotency_keys
+        WHERE scope='studio_workday_release' AND channel_id=? AND idempotency_key LIKE ?
+          AND status IN ('COMPLETED','COMPLETED_REJECTED','OUTCOME_UNVERIFIED')`
+    ).bind(channelId, `studio-workday-release:${channelId}:${cairo.date}:%`).first().catch(() => ({ cnt: 2 })))?.cnt || 0) < 2
+  );
+
+  // (a.0) Deterministic critical workday recovery (0 LLM calls; skipped if today's workday is ALREADY COMPLETED!)
   let deterministicWorkdayRecovery = null;
-  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' && wdRow?.status !== 'COMPLETED') {
     deterministicWorkdayRecovery = await runDeterministicWorkdayRecoverySweep(env, {
       channelId,
       workdayDate: cairo.date,
@@ -4107,12 +4140,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     }).catch((err) => ({ ok: false, action: 'DETERMINISTIC_RECOVERY_ERROR', error: String(err?.message || err).slice(0, 140) }));
   }
 
-  // (a) Workday continuation / release check if workday is stalled >25m or completed awaiting release
-  const wdRow = await db.prepare(
-    `SELECT idempotency_key, status, updated_at, json_extract(response_json,'$.commit_sha') workday_sha FROM omega_idempotency_keys
-      WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key LIKE ?
-      ORDER BY updated_at DESC LIMIT 1`
-  ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
+  const signals = completedWdWaitingStudio ? [] : await discoverLiveInstitutionalSignals(db, channelId).catch(() => []);
   const {watchCouncil}=await import('./_council-watch.js');
   // The date-scoped recovery below must not hide a pending pre-midnight job.
   const carry= !wdRow && cairo.hhmm<'10:15' && await db.prepare(
@@ -4191,9 +4219,10 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
   // (a.1b) Essential Daily Intelligence Sweep ($0.00 via dedicated Backup Gemini keys):
   // Guarantees BOTH Marwan's same-day competitor video study AND Salma's own-channel visual self-audit
   // exist in D1 independently of /api/meeting's 100s timeout!
-  let dailyMarwanSalmaIntel = null;
+  // Deferred when an urgent studio_workday_release is about to consume this tick's LLM budget (runs on next tick).
+  let dailyMarwanSalmaIntel = completedWdWaitingStudio ? { status: 'DEFERRED_FOR_STUDIO_RELEASE' } : null;
   const hasBackupGemForIntel = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
-  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' && channelId === 'tamanina_space' && hasBackupGemForIntel && cairo.hhmm >= '00:10') {
+  if (!completedWdWaitingStudio && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' && channelId === 'tamanina_space' && hasBackupGemForIntel && cairo.hhmm >= '00:10') {
     try {
       const [todayMarwanRow, recentSalmaRow] = await Promise.all([
         db.prepare(
