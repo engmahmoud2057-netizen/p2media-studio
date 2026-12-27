@@ -367,7 +367,10 @@ test('RC-20 Dual-Window: reserveProviderBudget enforces rolling-24h carryover + 
 });
 
 test('Section-02: continuous assurance uses allowPriorVerifiedRelease and resolveVerifiedLearningEnvironment for durable readback', () => {
-  const src = readFileSync(new URL('../functions/_omega-continuous-assurance.js', import.meta.url), 'utf8');
+  const src = [
+    readFileSync(new URL('../functions/_omega-continuous-assurance.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../functions/_application/assurance/continuous-assurance-use-cases.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(src, /resolveVerifiedLearningEnvironment/);
   assert.match(src, /allowPriorVerifiedRelease:\s*true/);
 });
@@ -560,7 +563,11 @@ test('G17 Non-Starving Recovery: blocked Workers AI suite does NOT starve an eli
 });
 
 test('Section-02: arena native tool schema advertises persisted tools and FRACTAL adaptation exposes selected_skill_ids', () => {
-  const src = readFileSync(new URL('../functions/_omega-arena-cycle.js', import.meta.url), 'utf8');
+  const src = [
+    readFileSync(new URL('../functions/_omega-arena-cycle.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../functions/_domain/arena/arena-policies.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../functions/_application/arena/arena-cycle-use-cases.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(src, /buildArenaOpenAiTools\(trialTools,\s*reusableTools\)/);
   assert.match(src, /Persisted tools:/);
   assert.match(src, /candidate_spec:\s*spec/);
@@ -588,7 +595,10 @@ test('A-15/A-16 & A-09: setOmegaOperatingMode preserves circuit-breaker auto_pro
   const stateCleared = await getOmegaActivationState(db, env);
   assert.equal(Number(stateCleared.auto_protection_active), 0, 'Founder approval clears circuit breaker');
 
-  const fractalSrc = readFileSync(new URL('../functions/_omega-fractal-engine.js', import.meta.url), 'utf8');
+  const fractalSrc = [
+    readFileSync(new URL('../functions/_omega-fractal-engine.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../functions/_application/learning/fractal-engine-use-cases.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(fractalSrc, /typeof signed\.doc\.strongest_component_score === 'number'/);
   assert.match(fractalSrc, /strongestComponent !== null && signed\.after <= strongestComponent/);
 });
