@@ -456,7 +456,7 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
 
   // Never cannibalize primary Council/Workday paid emergency budget!
   try {
-    const { getEmergencyPaidDailyStatus, isEmergencyPaidEnabled } = await import('../_omega-paid-emergency.js');
+    const { getEmergencyPaidDailyStatus, isEmergencyPaidEnabled } = await import('../../_omega-paid-emergency.js');
     if (isEmergencyPaidEnabled(env, { capability: 'production_workday_episode_release', channelId })) {
       const budget = await getEmergencyPaidDailyStatus(db, env);
       if (Number(budget?.remaining_usd ?? 0) < minRemainingBudgetUsd) {

@@ -1334,7 +1334,7 @@ ${shariaRules}
     }
     // OMEGA 12: Automatically persist post-workday release learning into SYNAPSE v2 (continuous accumulation)
     try {
-      const { recordAutonomousLearning } = await import('../_omega-synapse-layer.js');
+      const { recordAutonomousLearning } = await import('../../_omega-synapse-layer.js');
       await recordAutonomousLearning(db, {
         channelId,
         employeeId: 'AGT-10',

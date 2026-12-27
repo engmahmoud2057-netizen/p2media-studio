@@ -291,7 +291,10 @@ test('Dec 21 P0 regression: paid emergency covers Council & Workday tasks inside
   assert.match(dual, /const geminiTransportUncertain = result\?\.status === 'GEMINI_OUTCOME_UNCERTAIN'/);
 
   // 4) Both workday proof() and meeting.js whitelist ONLY capped sandbase_deepseek_paid_emergency
-  const wd = fs.readFileSync(new URL('../functions/_omega-public-workday.js', import.meta.url), 'utf8');
+  const wd = [
+    fs.readFileSync(new URL('../functions/_omega-public-workday.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_infrastructure/d1/workday-evidence-and-receipts.js', import.meta.url), 'utf8'),
+  ].join('\n');
   const mtg = fs.readFileSync(new URL('../functions/api/meeting.js', import.meta.url), 'utf8');
   assert.match(wd, /const approvedEmergencyPaid = p\?\.provider === 'sandbase_deepseek_paid_emergency'/);
   assert.match(wd, /p\.usage\.cost_usd <= 0\.05/);

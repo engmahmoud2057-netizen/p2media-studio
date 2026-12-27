@@ -709,7 +709,10 @@ test('Egypt Public Trends Context: dawn Council & Workday receive optional Egypt
   const dualSrc = fs.readFileSync(path.resolve('functions/_omega-dual-intelligence.js'), 'utf8');
   assert.match(dualSrc, /egyptTrendQueries:\s*sample\.queries/);
   assert.match(dualSrc, /Optional Egypt Google Trends context/);
-  const wdSrc = fs.readFileSync(path.resolve('functions/_omega-public-workday.js'), 'utf8');
+  const wdSrc = [
+    fs.readFileSync(path.resolve('functions/_omega-public-workday.js'), 'utf8'),
+    fs.readFileSync(path.resolve('functions/_domain/workday/workday-policies.js'), 'utf8'),
+  ].join('\n');
   assert.match(wdSrc, /out\.egypt_trends_queries\s*=\s*q/);
 });
 

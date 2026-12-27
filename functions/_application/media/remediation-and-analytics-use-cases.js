@@ -270,7 +270,7 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
         `UPDATE creator_episodes SET publish_status = 'qa_exhausted_escalated', qa_report_json = ?, updated_at = ? WHERE id = ?`
       ).bind(JSON.stringify(escalatedQa), now, row.id).run();
       if (isProduction(env)) {
-        const { deliverInstitutionalTelegramReport } = await import('../_omega-telegram-executive.js').catch(() => ({}));
+        const { deliverInstitutionalTelegramReport } = await import('../../_omega-telegram-executive.js').catch(() => ({}));
         if (typeof deliverInstitutionalTelegramReport === 'function') {
           await deliverInstitutionalTelegramReport(env.DB, env, {
             channelId: row.channel_id || channelId,

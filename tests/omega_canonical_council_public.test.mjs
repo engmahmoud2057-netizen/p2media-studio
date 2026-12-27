@@ -1463,7 +1463,10 @@ test('retry-1 debited timeout hands off to independent text continuation and unb
 
 test('review validator allows omitted follow_ups or empty follow_ups with null follow_up while blocking conflicts and bad followup verdicts', async () => {
   const { readFileSync } = await import('node:fs');
-  const src = readFileSync(new URL('../functions/_omega-public-workday.js', import.meta.url), 'utf8');
+  const src = [
+    readFileSync(new URL('../functions/_omega-public-workday.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../functions/_application/workday/execute-workday-use-cases.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(src, /conflictingFollowUpFields/);
   assert.match(src, /followupSlotDecisionsValid/);
   assert.match(src, /priorRetries < OMEGA_CONTRACT_POLICY\.max_task_retries/);

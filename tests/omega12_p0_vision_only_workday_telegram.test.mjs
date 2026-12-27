@@ -258,7 +258,11 @@ test('P0-1 GEMINI_VISION_ONLY: text-only requests make ZERO Gemini calls even du
 });
 
 test('P0-2 Workday graceful <30m checkpoint, unified 25m stale reaper, and Telegram excluded from hasActiveMorningWorkflowRun', async () => {
-  const wdSrc = fs.readFileSync(new URL('../functions/_omega-public-workday.js', import.meta.url), 'utf8');
+  const wdSrc = [
+    fs.readFileSync(new URL('../functions/_omega-public-workday.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/workday/execute-workday-use-cases.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/workday/workday-recovery-and-reporting.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(wdSrc, /datetime\('now','-25 minutes'\)/);
   assert.doesNotMatch(wdSrc, /datetime\('now','-45 minutes'\)/);
 
