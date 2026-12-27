@@ -11,6 +11,7 @@ import {
   reconcileProviderBudget,
   reserveProviderBudget,
 } from '../_budget-controller.js';
+import { sanitizeAiVisualPromptForChannel } from '../_domain/media/ai-visual-policy.js';
 
 const CHAR_DESC_MAP = Object.fromEntries(
   (ZOZO_CANONICAL_CHARACTER_BIBLE.characters || []).map((c) => [c.id, c.locked_appearance_en])
@@ -161,8 +162,14 @@ export async function onRequestPost({ request, env }) {
       : '',
     directorShot.lighting_tint ? `Lighting Mood: ${String(directorShot.lighting_tint).trim()}` : '',
   ].filter(Boolean).join(' | ');
-  const creativeDirection = [customPrompt, shotDirectives].filter(Boolean).join(' | ')
+  const rawCreativeDirection = [customPrompt, shotDirectives].filter(Boolean).join(' | ')
     || (sceneTheme ? `Cinematic setting matching '${sceneTheme.replace(/_/g, ' ')}'` : 'Expressive cinematic Egyptian story scene');
+  const aiVisualPolicy = sanitizeAiVisualPromptForChannel(rawCreativeDirection, {
+    channelId: String(body.channel_id || '').trim(),
+    allowAiLivingBeings: typeof body.allow_ai_living_beings === 'boolean' ? body.allow_ai_living_beings : null,
+    isScenicOnly,
+  });
+  const creativeDirection = aiVisualPolicy.prompt_en || rawCreativeDirection;
 
   const unifiedPrompt = isScenicOnly
     ? [
@@ -218,6 +225,12 @@ export async function onRequestPost({ request, env }) {
         reference_used: refBlobs.length > 0,
         reference_role: 'identity_conditioning_only',
         character_manifest: requestedIds,
+        ai_visual_policy: {
+          policy: aiVisualPolicy.policy,
+          enforced: aiVisualPolicy.enforced,
+          reframed: aiVisualPolicy.reframed,
+          matched_terms: aiVisualPolicy.matched_terms,
+        },
         character_id: primaryChar,
         scene_theme: sceneTheme || 'custom_ai_direction',
         dimensions: { width: outW, height: outH },
@@ -291,6 +304,12 @@ export async function onRequestPost({ request, env }) {
           model: '@cf/black-forest-labs/flux-2-dev',
           reference_used: true,
           character_manifest: requestedIds,
+        ai_visual_policy: {
+          policy: aiVisualPolicy.policy,
+          enforced: aiVisualPolicy.enforced,
+          reframed: aiVisualPolicy.reframed,
+          matched_terms: aiVisualPolicy.matched_terms,
+        },
           character_id: primaryChar,
           fallback_from_klein: kleinError,
           mime_type: mime,

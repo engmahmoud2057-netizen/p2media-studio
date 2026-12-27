@@ -1,0 +1,232 @@
+"""
+P2Media Studio — Smart AI Living-Beings Visual Policy Router
+============================================================
+Enforces a zero-disruption, non-intrusive visual boundary on AI-SYNTHESIZED
+images/videos (FLUX, Wan 2.2, AI thumbnails) without interfering in the team's
+creative decisions, stories, or scripts and without modifying IMMUTABLE_KERNEL
+`studio/religious_content_guard.py`.
+
+How it works (Creative Sovereignty + Strict AI Boundary):
+  1. Employees (Yara AGT-05, Malek AGT-15, Nour AGT-04, Kareem AGT-01) retain
+     100% freedom to design any story, metaphor, or human/nature scene.
+  2. Real-camera licensed stock footage (`stock_footage`) is photography of real
+     creation — NOT AI-synthesized living beings — and stays allowed under
+     `POLICY_RELIGIOUS_MODESTY_GUARD`.
+  3. At the AI synthesis boundary (`flux_ai_scenic`, `ai_video_gen`,
+     `thumbnail_flux_prompt_en`) for channels where `ai_living_beings_allowed`
+     is False (e.g. `tamanina_space`):
+       - Pure scenic/architectural prompts pass straight to AI with an appended
+         hard negative lock so the model never hallucinates background people/birds.
+       - Scene prompts containing living beings are seamlessly REROUTED to
+         licensed real-camera stock (preserving the team's exact creative intent)
+         with a ready symbolic atmospheric fallback.
+       - AI thumbnail / forced-AI prompts containing living beings are
+         intelligently REFRAMED into poetic symbolic environmental compositions
+         preserving the exact lighting, color mood, and story metaphor — with
+         ZERO AI-generated humans, faces, hands, silhouettes, animals, or birds.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+try:
+    from studio.religious_content_guard import (
+        CREATURE_PROMPT_RE,
+        NEGATED_CREATURE_CLAUSE_RE,
+        assert_tamanina_modesty_prompt_safe,
+    )
+except ImportError:
+    from religious_content_guard import (
+        CREATURE_PROMPT_RE,
+        NEGATED_CREATURE_CLAUSE_RE,
+        assert_tamanina_modesty_prompt_safe,
+    )
+
+EXTRA_AI_LIVING_BEING_RE = re.compile(
+    r"(?:\b(?:crowd|crowds|family|families|friend|friends|elder|elders|childhood|youth|"
+    r"muslim|believer|believers|servant|doctor|teacher|student|neighbor|neighbors|stranger|strangers|"
+    r"fish|fishes|butterfly|butterflies|sparrow|sparrows|falcon|hawk|owl|fox|bear|whale|dolphin|"
+    r"kitten|puppy|wing|wings|feather|feathers|finger|fingers|palm|palms|foot|feet|head|heads|smile|tears\s+on\s+face)\b|"
+    r"(?<![\u0621-\u064A])(?:[وفبلك]?ال|[وفبل])?(?:شخص|انسان|بشري|جار|مسافر|عابد|مصلي|شيخ|عائلة|صديق|شاب|عجوز|عصفور|عصافير|حمام|سمك|فراشة|غزال|ذئب|خيل|خارجية\s+لشخص)(?![\u0621-\u064A]))",
+    re.I,
+)
+
+AI_NO_LIVING_BEINGS_LOCK_EN = (
+    "pure atmospheric environment, architecture and nature only, "
+    "strictly NO humans, NO people, NO faces, NO hands, NO silhouettes, "
+    "NO animals, NO birds, NO living creatures, clean textless cinematic art"
+)
+
+_METAPHOR_RULES: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(r"\b(?:pray|praying|prayer|dua|sujood|mosque|masjid|mihrab|worship|pilgrim|quran)\b", re.I),
+        "serene sunlit mosque courtyard and woven prayer mat facing a carved stone arch bathed in warm golden dawn rays, floating dust motes, quiet spiritual sanctuary",
+    ),
+    (
+        re.compile(r"\b(?:tea|coffee|cup|mug|rain|window|home|room|cozy|desk|notebook|book|read|reading|study|kitchen)\b", re.I),
+        "warm steaming ceramic tea cup resting beside an open notebook on a wooden sill next to a rain-streaked glass window, cozy amber interior lamp glow, quiet cinematic still life",
+    ),
+    (
+        re.compile(r"\b(?:traveler|walking|walk|journey|path|road|desert|dune|caravan|footsteps)\b", re.I),
+        "winding peaceful path across sweeping golden desert dunes with soft fading footprints leading toward warm horizon light at golden hour, expansive atmospheric landscape",
+    ),
+    (
+        re.compile(r"\b(?:bird|birds|dove|eagle|hawk|soar|soaring|fly|flying|wings|sea|ocean|waves|shore|beach)\b", re.I),
+        "luminous golden clouds and radiant sunbeams reflected over a tranquil turquoise ocean horizon at dawn, gentle rolling ripples, expansive peaceful sky",
+    ),
+    (
+        re.compile(r"\b(?:night|star|stars|starry|moon|crescent|lantern|candle|dark|lonely|grief|hope|peace|silence|calm)\b", re.I),
+        "glowing warm brass lantern resting on a quiet stone terrace under a vast deep-indigo starry sky and soft crescent moon, serene atmospheric contrast",
+    ),
+    (
+        re.compile(r"\b(?:garden|tree|forest|flower|meadow|mountain|valley|river|lake|spring|nature|mist)\b", re.I),
+        "sun-dappled misty green valley with gentle flowing stream, ancient olive trees, and soft morning sunbeams filtering through clear mountain air",
+    ),
+]
+
+_MOOD_TOKENS_RE = re.compile(
+    r"\b(?:dawn|sunrise|sunset|golden\s+hour|twilight|midnight|starry|rainy|misty|foggy|warm|amber|cool|deep\s+blue|"
+    r"emerald|minimalist|cinematic|dramatic\s+lighting|soft\s+light|volumetric\s+rays|candlelight|lantern\s+glow|"
+    r"autumn|winter|spring|summer|tranquil|serene|peaceful|moody|high\s+contrast)\b",
+    re.I,
+)
+
+
+def channel_forbids_ai_living_beings(
+    channel_id: str = "tamanina_space",
+    episode_script: dict[str, Any] | None = None,
+) -> bool:
+    """Determines whether AI-synthesized living beings are disallowed for this channel.
+    Default: True for `tamanina_space` and non-character channels with `illustrations_allowed=False`
+    or `ai_living_beings_allowed=False`; False for `zozo_crew` and cartoon character channels."""
+    ch = str(channel_id or "").strip().lower()
+    sc = episode_script if isinstance(episode_script, dict) else {}
+    if "ai_living_beings_allowed" in sc:
+        return not bool(sc.get("ai_living_beings_allowed"))
+    if ch == "zozo_crew":
+        return False
+    if ch == "tamanina_space":
+        return True
+    if sc.get("illustrations_allowed") is False:
+        return True
+    return False
+
+
+def detect_positive_living_beings_in_prompt(prompt_en: str) -> dict[str, Any]:
+    """Detects positive mentions of humans, faces, hands, silhouettes, animals, or birds
+    while ignoring explicit negation clauses like 'no humans, no animals'."""
+    raw = str(prompt_en or "").strip()
+    if not raw:
+        return {"has_living_beings": False, "matched_terms": []}
+    positive_only = NEGATED_CREATURE_CLAUSE_RE.sub(" ", raw)
+    matches: list[str] = []
+    for regex in (CREATURE_PROMPT_RE, EXTRA_AI_LIVING_BEING_RE):
+        for m in regex.finditer(positive_only):
+            tok = m.group(0).strip().lower()
+            if tok and tok not in matches:
+                matches.append(tok)
+    return {
+        "has_living_beings": len(matches) > 0,
+        "matched_terms": matches,
+    }
+
+
+def reframe_prompt_to_symbolic_environment(prompt_en: str, *, mood_hint: str = "") -> str:
+    """Intelligently reframes a prompt containing living beings into a high-CTR symbolic
+    environmental metaphor preserving the original mood, lighting, and setting — with
+    ZERO AI-generated humans, faces, hands, silhouettes, animals, or birds."""
+    raw = str(prompt_en or "").strip()
+    combined = f"{raw} {mood_hint}".strip()
+    moods = list(dict.fromkeys(m.group(0).strip().lower() for m in _MOOD_TOKENS_RE.finditer(combined)))[:4]
+    mood_suffix = f", {', '.join(moods)}" if moods else ""
+
+    for pattern, metaphor in _METAPHOR_RULES:
+        if pattern.search(combined):
+            return f"{metaphor}{mood_suffix}, {AI_NO_LIVING_BEINGS_LOCK_EN}"
+
+    # Fallback: preserve lighting/mood tokens inside a clean atmospheric architectural landscape
+    return (
+        f"serene atmospheric architectural archway opening onto a tranquil sunlit natural horizon"
+        f"{mood_suffix}, rich cinematic depth, {AI_NO_LIVING_BEINGS_LOCK_EN}"
+    )
+
+
+def route_ai_visual_prompt_smart(
+    prompt_en: str,
+    *,
+    channel_id: str = "tamanina_space",
+    purpose: str = "scene",
+    allow_stock_reroute: bool = True,
+    episode_script: dict[str, Any] | None = None,
+    mood_hint: str = "",
+) -> dict[str, Any]:
+    """Smart, non-intrusive visual policy router for AI synthesis boundaries.
+
+    - Always preserves `POLICY_RELIGIOUS_MODESTY_GUARD` for `tamanina_space` (still raises on
+      immodest / uncovered-woman prompts).
+    - Never blocks or rejects the team's creative idea or story.
+    - When a living being is detected in an AI prompt on a protected channel:
+        * For `purpose="scene"` with `allow_stock_reroute=True`: cleanly reroutes to licensed
+          real-camera stock (preserving the exact creative moment with zero AI living beings)
+          AND provides `reframed_ai_prompt_en` as a ready symbolic AI fallback.
+        * For `purpose="thumbnail"` (or `allow_stock_reroute=False`): reframes into a poetic
+          symbolic environmental FLUX poster with hard non-animate lock.
+    """
+    raw = str(prompt_en or "").strip()
+    if not raw:
+        raw = "serene golden sunrise over misty mountains and quiet sea, atmospheric cinematic photography"
+
+    # Keep existing modesty guard intact without duplicating or weakening it
+    safe_base = assert_tamanina_modesty_prompt_safe(raw, channel_id=channel_id) if str(channel_id or "").strip().lower() == "tamanina_space" else raw[:360]
+
+    if not channel_forbids_ai_living_beings(channel_id, episode_script):
+        return {
+            "policy": "SMART_AI_LIVING_BEINGS_ROUTER",
+            "enforced": False,
+            "action": "ALLOW_AI",
+            "prompt_en": safe_base,
+            "reroute_to_stock": False,
+            "reframed": False,
+            "matched_terms": [],
+        }
+
+    scan = detect_positive_living_beings_in_prompt(raw)
+    if not scan["has_living_beings"]:
+        return {
+            "policy": "SMART_AI_LIVING_BEINGS_ROUTER",
+            "enforced": True,
+            "action": "ALLOW_AI_SCENIC_LOCKED",
+            "prompt_en": f"{raw[:340]}, {AI_NO_LIVING_BEINGS_LOCK_EN}",
+            "reroute_to_stock": False,
+            "reframed": False,
+            "matched_terms": [],
+        }
+
+    reframed = reframe_prompt_to_symbolic_environment(raw, mood_hint=mood_hint)
+    if str(purpose or "scene").strip().lower() == "scene" and allow_stock_reroute:
+        # Clean concise English stock query preserving the team's visual subject for real-camera footage
+        clean_stock_q = re.sub(r"\s+", " ", raw).strip()[:140]
+        return {
+            "policy": "SMART_AI_LIVING_BEINGS_ROUTER",
+            "enforced": True,
+            "action": "REROUTE_TO_REAL_STOCK_OR_REFRAME",
+            "prompt_en": reframed,
+            "reframed_ai_prompt_en": reframed,
+            "stock_query_en": clean_stock_q,
+            "reroute_to_stock": True,
+            "reframed": True,
+            "matched_terms": scan["matched_terms"],
+        }
+
+    return {
+        "policy": "SMART_AI_LIVING_BEINGS_ROUTER",
+        "enforced": True,
+        "action": "REFRAME_AI_SYMBOLIC",
+        "prompt_en": reframed,
+        "reframed_ai_prompt_en": reframed,
+        "reroute_to_stock": False,
+        "reframed": True,
+        "matched_terms": scan["matched_terms"],
+    }

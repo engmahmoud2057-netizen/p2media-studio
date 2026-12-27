@@ -4177,7 +4177,33 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             ).strip()
             if base_url and bridge_key and raw_flux_prompt:
                 try:
-                    safe_flux_prompt = assert_tamanina_modesty_prompt_safe(raw_flux_prompt, channel_id=ch_id)
+                    try:
+                        from studio.ai_visual_policy_router import route_ai_visual_prompt_smart
+                    except ImportError:
+                        from ai_visual_policy_router import route_ai_visual_prompt_smart
+                    ai_route = route_ai_visual_prompt_smart(
+                        raw_flux_prompt,
+                        channel_id=ch_id,
+                        purpose="scene",
+                        allow_stock_reroute=True,
+                        episode_script=sc,
+                        mood_hint=str(sc.get("directing_style_ar") or ""),
+                    )
+                    if ai_route.get("reroute_to_stock"):
+                        print(
+                            f"[SMART AI VISUAL ROUTER] Scene {idx+1}: living-being detected in AI prompt "
+                            f"({', '.join(ai_route.get('matched_terms') or [])[:60]}) -> rerouted seamlessly "
+                            f"to licensed real-camera stock (0 AI-synthesized living beings, creative intent preserved)"
+                        )
+                        if not s.get("stock_query_en") and ai_route.get("stock_query_en"):
+                            s["stock_query_en"] = ai_route["stock_query_en"]
+                        want_stock = True
+                        want_flux_scenic = False
+                        safe_flux_prompt = ""
+                    else:
+                        safe_flux_prompt = str(ai_route.get("prompt_en") or assert_tamanina_modesty_prompt_safe(raw_flux_prompt, channel_id=ch_id))
+                    if not want_flux_scenic or not safe_flux_prompt:
+                        raise StopIteration("REROUTED_TO_REAL_CAMERA_STOCK")
                     f_req = urllib.request.Request(
                         f"{base_url}/api/scene-image",
                         data=json.dumps({
@@ -4213,7 +4239,14 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                                 except ImportError:
                                     from cloud_gpu_client import call_hf_zerogpu_wan22_direct
                                 raw_motion_en = str(s.get("motion_prompt_en") or f"subtle natural cinematic motion, {safe_flux_prompt}").strip()[:340]
-                                safe_motion_en = assert_tamanina_modesty_prompt_safe(raw_motion_en, channel_id=ch_id)
+                                motion_route = route_ai_visual_prompt_smart(
+                                    raw_motion_en,
+                                    channel_id=ch_id,
+                                    purpose="thumbnail",
+                                    allow_stock_reroute=False,
+                                    episode_script=sc,
+                                )
+                                safe_motion_en = str(motion_route.get("prompt_en") or assert_tamanina_modesty_prompt_safe(raw_motion_en, channel_id=ch_id))[:360]
                                 wan_mp4 = work / f"seg_{idx:02d}_wan22_ai.mp4"
                                 wan_res = call_hf_zerogpu_wan22_direct(
                                     ref_image_path=clean_fp,
@@ -4264,6 +4297,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     elif img_b64:
                         print(f"[WARN] FLUX scenic scene {idx+1} returned corrupt/invalid image bytes; falling back to stock/motion")
                         want_stock = True
+                except StopIteration:
+                    pass
                 except Exception as flx_err:
                     print(f"[WARN] FLUX scenic scene {idx+1} fallback to stock/motion: {flx_err}")
                     want_stock = True
@@ -4445,7 +4480,23 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         t_bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
         if t_base_url and t_bridge_key:
             try:
-                safe_thumb_prompt = assert_tamanina_modesty_prompt_safe(thumb_flux_prompt, channel_id=ch_id)
+                try:
+                    from studio.ai_visual_policy_router import route_ai_visual_prompt_smart
+                except ImportError:
+                    from ai_visual_policy_router import route_ai_visual_prompt_smart
+                thumb_route = route_ai_visual_prompt_smart(
+                    thumb_flux_prompt,
+                    channel_id=ch_id,
+                    purpose="thumbnail",
+                    allow_stock_reroute=False,
+                    episode_script=sc,
+                )
+                if thumb_route.get("reframed"):
+                    print(
+                        f"[SMART AI VISUAL ROUTER] Thumbnail {ep_clean}: living-being detected "
+                        f"({', '.join(thumb_route.get('matched_terms') or [])[:60]}) -> reframed to symbolic cinematic poster"
+                    )
+                safe_thumb_prompt = str(thumb_route.get("prompt_en") or assert_tamanina_modesty_prompt_safe(thumb_flux_prompt, channel_id=ch_id))
                 tf_req = urllib.request.Request(
                     f"{t_base_url}/api/scene-image",
                     data=json.dumps({

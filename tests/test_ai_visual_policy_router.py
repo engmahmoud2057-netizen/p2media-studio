@@ -1,0 +1,97 @@
+import unittest
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from studio.ai_visual_policy_router import (
+    channel_forbids_ai_living_beings,
+    detect_positive_living_beings_in_prompt,
+    reframe_prompt_to_symbolic_environment,
+    route_ai_visual_prompt_smart,
+)
+
+
+class TestSmartAiVisualPolicyRouter(unittest.TestCase):
+    def test_pure_scenic_passes_ai_with_hard_negative_lock(self):
+        res = route_ai_visual_prompt_smart(
+            "serene golden dawn over misty mountains and calm river, volumetric sunbeams",
+            channel_id="tamanina_space",
+            purpose="scene",
+        )
+        self.assertEqual(res["action"], "ALLOW_AI_SCENIC_LOCKED")
+        self.assertFalse(res["reroute_to_stock"])
+        self.assertFalse(res["reframed"])
+        self.assertIn("strictly NO humans", res["prompt_en"])
+        self.assertIn("NO animals", res["prompt_en"])
+
+    def test_negated_clauses_do_not_false_trigger(self):
+        scan = detect_positive_living_beings_in_prompt(
+            "quiet mosque courtyard at sunrise, strictly no humans, no faces, without animals or birds"
+        )
+        self.assertFalse(scan["has_living_beings"])
+        self.assertEqual(scan["matched_terms"], [])
+
+    def test_scene_with_living_being_reroutes_seamlessly_to_real_camera_stock(self):
+        res = route_ai_visual_prompt_smart(
+            "elderly man praying peacefully at dawn inside a quiet mosque",
+            channel_id="tamanina_space",
+            purpose="scene",
+            allow_stock_reroute=True,
+        )
+        self.assertEqual(res["action"], "REROUTE_TO_REAL_STOCK_OR_REFRAME")
+        self.assertTrue(res["reroute_to_stock"])
+        self.assertTrue(res["reframed"])
+        self.assertIn("man", res["matched_terms"])
+        self.assertIn("praying", res["stock_query_en"].lower())
+        # Ready symbolic fallback must contain zero positive living-being tokens!
+        fallback_scan = detect_positive_living_beings_in_prompt(res["reframed_ai_prompt_en"])
+        self.assertFalse(fallback_scan["has_living_beings"], f"Fallback leaked creature: {fallback_scan}")
+        self.assertIn("prayer mat", res["reframed_ai_prompt_en"].lower())
+
+    def test_thumbnail_with_living_being_reframes_to_symbolic_poster_without_crashing(self):
+        for prompt, expected_cue in [
+            ("lonely traveler walking in desert sunset", "desert dunes"),
+            ("hands holding warm cup of tea by rainy window", "tea cup"),
+            ("white dove soaring over calm ocean at dawn", "ocean horizon"),
+            ("person gazing at starry night sky in quiet hope", "brass lantern"),
+        ]:
+            res = route_ai_visual_prompt_smart(
+                prompt,
+                channel_id="tamanina_space",
+                purpose="thumbnail",
+                allow_stock_reroute=False,
+            )
+            self.assertEqual(res["action"], "REFRAME_AI_SYMBOLIC")
+            self.assertFalse(res["reroute_to_stock"])
+            self.assertTrue(res["reframed"])
+            self.assertIn(expected_cue, res["prompt_en"].lower())
+            post_scan = detect_positive_living_beings_in_prompt(res["prompt_en"])
+            self.assertFalse(post_scan["has_living_beings"], f"Reframed thumbnail leaked: {post_scan}")
+
+    def test_modesty_guard_still_blocks_immodest_or_uncovered_women(self):
+        with self.assertRaises(ValueError) as ctx:
+            route_ai_visual_prompt_smart(
+                "blonde woman with flowing hair walking on beach",
+                channel_id="tamanina_space",
+                purpose="scene",
+            )
+        self.assertIn("POLICY_RELIGIOUS_MODESTY_GUARD", str(ctx.exception))
+
+    def test_zozo_crew_remains_completely_unaffected(self):
+        self.assertFalse(channel_forbids_ai_living_beings("zozo_crew"))
+        res = route_ai_visual_prompt_smart(
+            "calico cat sitting on kitchen counter looking curious",
+            channel_id="zozo_crew",
+            purpose="scene",
+        )
+        self.assertEqual(res["action"], "ALLOW_AI")
+        self.assertFalse(res["enforced"])
+        self.assertFalse(res["reroute_to_stock"])
+        self.assertFalse(res["reframed"])
+
+
+if __name__ == "__main__":
+    unittest.main()
