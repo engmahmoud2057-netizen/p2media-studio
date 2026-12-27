@@ -612,7 +612,11 @@ test('Creative & SEO Bridge: extracts real AGT-08 tags/hashtags (stripping misle
   assert.equal(art.show_ornament, false);
 
   // 4) Static guard: tamPrompt no longer hardcodes #07141A/#E6C27A example and render_episode.py inherits episode-level layout
-  const epSrc = fs.readFileSync(path.resolve('functions/api/episodes.js'), 'utf8');
+  const epSrc = [
+    fs.readFileSync(path.resolve('functions/api/episodes.js'), 'utf8'),
+    fs.readFileSync(path.resolve('functions/_application/media/generate-episode-use-case.js'), 'utf8'),
+    fs.readFileSync(path.resolve('functions/_application/media/release-workday-episodes.js'), 'utf8'),
+  ].join('\n');
   assert.doesNotMatch(epSrc, /"palette": \{"bg": "#07141A", "accent": "#E6C27A", "text": "#F8FAFC"\}/);
   assert.match(epSrc, /flux_prompt_en/);
   const pySrc = fs.readFileSync(path.resolve('studio/render_episode.py'), 'utf8');
@@ -856,7 +860,11 @@ test('16 Employee Personas & Book Playbooks Library (L02) + Marwan Competitor Vi
   assert.ok(councilDigest.length <= 950);
   assert.match(EMPLOYEE_CRAFT_LIBRARY['AGT-05'].books.join(' '), /Arabic Typography/i);
   assert.match(EMPLOYEE_CRAFT_LIBRARY['AGT-08'].books.join(' '), /Hacking Growth/i);
-  const epSrc = fs.readFileSync(path.resolve('functions/api/episodes.js'), 'utf8');
+  const epSrc = [
+    fs.readFileSync(path.resolve('functions/api/episodes.js'), 'utf8'),
+    fs.readFileSync(path.resolve('functions/_application/media/generate-episode-use-case.js'), 'utf8'),
+    fs.readFileSync(path.resolve('functions/_application/media/release-workday-episodes.js'), 'utf8'),
+  ].join('\n');
   assert.match(epSrc, /liveYtAutocomplete/);
   assert.match(epSrc, /YouTube Egypt Autocomplete/);
   const cPrompt = publicCouncilPrompt('tamanina_space', 51, 30, []);

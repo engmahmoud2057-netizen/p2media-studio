@@ -301,7 +301,11 @@ test('Handoff Architecture Guard-08: _r003-handoff-bridge.js imports only pure z
   const imports = [...bridgeSrc.matchAll(/^import\s+.*?from\s+['"]([^'"]+)['"]/gm)].map((m) => m[1]);
   assert.ok(imports.every((spec) => /^\.\/_r003-[a-z0-9-]+\.js$/.test(spec)), `_r003-handoff-bridge.js may only import pure _r003-* domain modules, got ${JSON.stringify(imports)}`);
 
-  const episodesSrc = fs.readFileSync(new URL('../functions/api/episodes.js', import.meta.url), 'utf8');
+  const episodesSrc = [
+    fs.readFileSync(new URL('../functions/api/episodes.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/media/release-workday-episodes.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/media/generate-episode-use-case.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.equal(episodesSrc.includes('completedTasks.slice(0, 6)'), false, 'Legacy completedTasks.slice(0, 6) must remain retired');
   assert.equal(episodesSrc.includes("String(t.data.artifact?.text_ar || '').slice(0, 320)"), false, 'Legacy 320-char blind artifact clipping must remain retired');
   assert.equal(episodesSrc.includes('من 3 إلى 6 مشاهد'), false, 'Rigid 3-to-6 scene ceiling in episodes.js prompt must remain retired');

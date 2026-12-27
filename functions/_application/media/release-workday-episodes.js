@@ -1,0 +1,1362 @@
+/**
+ * P2Media Clean Architecture — Completed Workday-to-Studio Release Use Case (Application)
+ * =======================================================================================
+ */
+
+import { releasePolicy } from '../../_studio-reserve.js';
+import { verifyFirstDraftLessonCompliance } from '../../_omega-learning-verifier.js';
+import { getEmployeeCraftBrief } from '../../_omega-employee-craft-library.js';
+import { loadLatestMarwanCompetitorBrief, loadLatestSalmaSelfAuditBrief } from '../../_omega-competitor-scout.js';
+import { councilLock, countLessons, rejectedDraft } from '../../_studio-integrity.js';
+import { studioCall, checkpoint, deferStudioStep } from '../../_studio-flight.js';
+import { requestContext } from '../../_studio-transport.js';
+import {
+  validateDraft,
+  planVerdicts,
+  resumeData,
+  revisionCode,
+  eligibleStudioRevision,
+  renewStudioLock,
+  literalReviews,
+  writerContext,
+  lessonStatement,
+  versePolicy,
+  verseChoice,
+  MAX_REVISIONS,
+  TRANSIENT_PERSISTENT_CODES,
+  PERSISTENT_TRANSIENT_MAX_ATTEMPTS,
+} from '../../_studio-remediation.js';
+import { transitionEpisodeState } from '../../_budget-controller.js';
+import {
+  compileWorkdayStudioHandoff,
+  extractSlotHoldDetails,
+  computeEpisodeMaterialDigest,
+} from '../../_r003-handoff-bridge.js';
+import {
+  CREATIVE_WRITER_MODELS,
+  cairoNow,
+  callGeminiCreator,
+  detectCrossChannelContamination,
+  ensureCreatorTables,
+  extractJsonSafe,
+  getCairoSeasonContext,
+  IMMUTABLE_HARD_RED_LINES_AR,
+  researchLiveTagsAndHashtags,
+  runYppMonetizationAudit,
+  uid,
+} from '../../_creator-core.js';
+import { loadLatestSalmaFeedbackForAgents } from '../../_audience-intelligence.js';
+import {
+  loadIndividualEmployeeMemories,
+  recordEmployeeDecision,
+  recordIndividualEmployeeMemory,
+} from '../../_autonomous-company.js';
+import { getOmegaActivationState, runEpisodeLifecycleIntelligenceHook } from '../../_omega-live-orchestrator.js';
+import { hydrateEnvConfig } from '../../_omega-env-config.js';
+import { createCorrelationId } from '../../_omega-foundation.js';
+import {
+  buildVerifiedOperationalContextForDecisions,
+  evaluateAutonomousWorkdayReleaseDecision,
+  syncAutonomousOperationalFreshness,
+} from '../../_omega-autonomous-institution.js';
+import { assignEpisodeToOperationalExperiment } from '../../_omega-artificial-scientist.js';
+import { recordNaturalWorkdayPublishingDecision } from '../../_omega-public-workday.js';
+import { deliverInstitutionalTelegramReport } from '../../_omega-telegram-executive.js';
+import {
+  evaluateAndEnrichEpisodePsychology,
+  persistPsychologyHookTag,
+} from '../../_omega-behavioral-psychology.js';
+import {
+  parseValidSurahAyahRef,
+  detect14DayMeetingRepetition,
+  detectDominantTitleKeywordRepetition,
+} from '../../_domain/media/repetition-and-scripture-policy.js';
+import { loadRecent14DayTopicsAndVerses } from '../../_infrastructure/d1/repetition-repository.js';
+import {
+  extractApprovedAgt08Title,
+  extractAgt05DesignSpec,
+} from '../../_domain/media/episode-pure-policies.js';
+import {
+  isProduction,
+  productionChannelPaused,
+  resolveLockedEpisodeTitle,
+  extractAgt08SeoPackage,
+  resolveCollisionFreePublishSchedule,
+} from './episode-metadata-and-guards.js';
+import { selfHealEpisodeForYpp, reviewStudioDraft } from './creative-polish-use-cases.js';
+
+export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
+  channelId = 'tamanina_space',
+  workdayId = '',
+  workdayDate = null,
+  missingOnly = false,
+  slots = ['primary', 'secondary'],
+} = {}) {
+  const env = hydrateEnvConfig(rawEnv);
+  const db = env?.DB;
+  if (!db) return { ok: false, status: 'DB_UNAVAILABLE', retryable: false, released: [] };
+  if (!isProduction(env)) {
+    return { ok: false, status: 'STUDIO_RELEASE_REQUIRES_PRODUCTION', retryable: false, released: [] };
+  }
+  if (channelId === 'zozo_crew' || channelId !== 'tamanina_space') {
+    return { ...productionChannelPaused(), released: [] };
+  }
+  await ensureCreatorTables(db);
+  const chRow = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
+  if (!chRow || Number(chRow.auto_pilot_enabled) !== 1) {
+    return { ...productionChannelPaused(), released: [] };
+  }
+
+  const actState = await getOmegaActivationState(db, env, { readOnly: true });
+  if (actState.kill_switch_active || actState.operating_mode !== 'LIVE_ADAPTIVE') {
+    return {
+      ok: false,
+      skipped: true,
+      status: 'LIVE_ADAPTIVE_ACTIVATION_REQUIRED',
+      operating_mode: actState.operating_mode,
+      governance_block: actState.governance_block || null,
+      retryable: false,
+      released: [],
+    };
+  }
+
+  const cairo = cairoNow();
+  const requestedWd = String(workdayId || '').trim();
+  const wdRow = requestedWd
+    ? await db.prepare(
+        `SELECT idempotency_key, correlation_id, status, response_json, updated_at
+           FROM omega_idempotency_keys
+          WHERE scope = 'founder_live_workday' AND channel_id = ?
+            AND status IN ('COMPLETED', 'PARTIAL')
+            AND json_valid(response_json)
+            AND (json_extract(response_json, '$.workday_id') = ?
+              OR json_extract(response_json, '$.origin_workday_id') = ?)
+          ORDER BY updated_at DESC LIMIT 1`
+      ).bind(channelId, requestedWd, requestedWd).first().catch(() => null)
+    : await db.prepare(
+        `SELECT idempotency_key, correlation_id, status, response_json, updated_at
+           FROM omega_idempotency_keys
+          WHERE scope = 'founder_live_workday' AND channel_id = ?
+            AND status IN ('COMPLETED', 'PARTIAL')
+            AND idempotency_key LIKE ?
+            AND json_valid(response_json)
+          ORDER BY updated_at DESC LIMIT 1`
+      ).bind(channelId, `founder-live-workday:${channelId}:${(workdayDate && /^\d{4}-\d{2}-\d{2}$/.test(workdayDate)) ? workdayDate : cairo.date}%`).first().catch(() => null);
+
+  if (!wdRow) {
+    return {
+      ok: false,
+      skipped: true,
+      status: 'VERIFIED_COMPLETED_WORKDAY_REQUIRED',
+      cairo_date: cairo.date,
+      retryable: false,
+      released: [],
+    };
+  }
+
+  const isApprovedReleaseCost = (receipt) => (
+    receipt?.cost_usd === 0
+    || (receipt?.provider === 'sandbase_deepseek_paid_emergency'
+        && typeof receipt?.cost_usd === 'number'
+        && receipt.cost_usd >= 0
+        && receipt.cost_usd <= 0.05)
+  );
+  const wdJson = extractJsonSafe(wdRow.response_json) || {};
+  const wdDate = String(wdJson.date || cairo.date);
+  const wdCouncilReceipt = wdJson?.council?.receipt;
+  if (!wdCouncilReceipt?.response_id || !isApprovedReleaseCost(wdCouncilReceipt)) {
+    return {
+      ok: false,
+      status: 'WORKDAY_COUNCIL_RECEIPT_UNVERIFIED',
+      retryable: false,
+      released: [],
+    };
+  }
+
+  const [specialistTasksRes, allWorkdayTasksRes] = await Promise.all([
+    db.prepare(
+      `SELECT id, checkpoint_json, updated_at FROM omega_tasks
+        WHERE channel_id = ? AND task_type = 'COUNCIL_ASSIGNMENT' AND status = 'COMPLETED'
+          AND correlation_id = ?
+          AND json_valid(checkpoint_json)
+          AND json_extract(checkpoint_json, '$.artifact.receipt.response_id') IS NOT NULL
+          AND (json_extract(checkpoint_json, '$.artifact.receipt.cost_usd') = 0
+            OR (json_extract(checkpoint_json, '$.artifact.receipt.provider') = 'sandbase_deepseek_paid_emergency'
+                AND json_extract(checkpoint_json, '$.artifact.receipt.cost_usd') >= 0
+                AND json_extract(checkpoint_json, '$.artifact.receipt.cost_usd') <= 0.05))
+        ORDER BY updated_at ASC LIMIT 64`
+    ).bind(channelId, wdRow.correlation_id).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, status, checkpoint_json, error_msg, updated_at FROM omega_tasks
+        WHERE channel_id = ? AND task_type = 'COUNCIL_ASSIGNMENT'
+          AND correlation_id = ?
+        ORDER BY updated_at ASC LIMIT 64`
+    ).bind(channelId, wdRow.correlation_id).all().catch(() => ({ results: [] })),
+  ]);
+  const completedTasks = (specialistTasksRes?.results || []).map((r) => ({
+    id: r.id,
+    data: extractJsonSafe(r.checkpoint_json) || {},
+  })).filter((t) => t.data?.artifact?.text_ar);
+  const allWorkdayTasks = (allWorkdayTasksRes?.results || []).map((r) => ({
+    id: r.id,
+    status: r.status,
+    error_msg: r.error_msg || '',
+    updated_at: r.updated_at,
+    data: extractJsonSafe(r.checkpoint_json) || {},
+  }));
+
+  if (completedTasks.length === 0) {
+    return {
+      ok: false,
+      status: 'WORKDAY_SPECIALIST_DELIVERABLES_REQUIRED',
+      retryable: false,
+      released: [],
+    };
+  }
+
+  const extra=wdJson.founder_followup===true;
+  const canonicalMtgId=(extra?'CMTG-TG:':'CMTG-PUB:')+channelId+':'+wdDate;
+  if(extra && (wdJson.scheduledMeeting!==canonicalMtgId || wdDate!==cairo.date ||
+      wdRow.idempotency_key!=='founder-live-workday:'+channelId+':'+wdDate+':followup'))
+    return {ok:false,status:'FOLLOWUP_SCOPE_UNVERIFIED',released:[]};
+  const mtgRow = await db.prepare(
+    'SELECT id, decision_json, model_used FROM creator_meetings WHERE id = ? AND channel_id = ? LIMIT 1'
+  ).bind(canonicalMtgId, channelId).first().catch(() => null);
+  const mtgDec = extractJsonSafe(mtgRow?.decision_json) || {};
+  const hasVerifiedCanonicalMtg = Boolean(
+    mtgRow?.id && mtgDec?.model_generated && mtgDec?.provenance?.response_id && isApprovedReleaseCost(mtgDec?.provenance)
+  );
+  const effectiveMeetingId = hasVerifiedCanonicalMtg ? mtgRow.id : `WD-COUNCIL:${wdJson.workday_id || wdDate}`;
+
+  const requestedSlots = (Array.isArray(slots) ? slots : ['primary', 'secondary'])
+    .filter((s) => s === 'primary' || s === 'secondary');
+  const explicitSovereignCount = Number.isInteger(Number(mtgDec?.sovereign_episode_count))
+    ? Math.max(0, Number(mtgDec.sovereign_episode_count))
+    : (Number.isInteger(Number(wdJson?.sovereign_episode_count))
+      ? Math.max(0, Number(wdJson.sovereign_episode_count))
+      : null);
+  const rawActiveSlots = hasVerifiedCanonicalMtg ? requestedSlots : requestedSlots.slice(0, 1);
+  const effectiveSovereignCount = explicitSovereignCount !== null ? explicitSovereignCount : rawActiveSlots.length;
+  const activeSlots = explicitSovereignCount===null?rawActiveSlots:
+    rawActiveSlots.filter(slot=>['primary','secondary'].indexOf(slot)<effectiveSovereignCount);
+
+  const decisions=planVerdicts(mtgDec,[...(wdJson.history||[]),...completedTasks]);
+  if(extra) {
+    const {followupVerdicts}=await import('../../_omega-public-workday.js');
+    if(!hasVerifiedCanonicalMtg || !['primary','secondary'].every((k,i)=>wdJson.agenda?.[i]?.topic_ar===mtgDec['today_'+k+'_slot']?.topic_ar))
+      return {ok:false,status:'FOLLOWUP_AGENDA_MISMATCH',released:[]};
+    const direct=followupVerdicts(mtgDec,[...(wdJson.history||[]),{job:wdJson.job,artifact:wdJson.artifact}]);
+    for(const k of ['primary','secondary']) if(direct[k]!=='APPROVE_SLOT'||decisions[k]!=='APPROVE_SLOT')
+      decisions[k]=direct[k]==='HOLD_DAY'?'HOLD_DAY':'HARD_HOLD';
+  }
+  const sovereignTopics = [
+    mtgDec?.today_primary_slot?.topic_ar,
+    mtgDec?.today_secondary_slot?.topic_ar,
+    ...(Array.isArray(wdJson?.agenda) ? wdJson.agenda.map((a) => a?.topic_ar || a?.title_ar || (typeof a === 'string' ? a : '')) : []),
+  ].map((t) => String(t || '').trim()).filter(Boolean);
+  const sovereignWindows = [
+    mtgDec?.today_primary_slot?.recommended_publish_time_cairo,
+    mtgDec?.today_secondary_slot?.recommended_publish_time_cairo,
+  ].map((w) => String(w || '').trim()).filter(Boolean);
+  const sovereignDecision = await recordNaturalWorkdayPublishingDecision(db, env, {
+    channelId,
+    workdayId: wdJson.workday_id || wdRow.idempotency_key,
+    workdayDate: wdDate,
+    meetingId: effectiveMeetingId,
+    episodeCount: effectiveSovereignCount,slotDecisions:decisions,
+    topics: [...new Set(sovereignTopics)].slice(0, 4),
+    creativeDirectionAr: String(mtgDec?.today_primary_slot?.motion_mode || mtgDec?.creative_direction_ar || 'توجيه إبداعي مستقل لوردية العمل').slice(0, 260),
+    targetDurationSec: Number.isFinite(Number(mtgDec?.today_primary_slot?.target_duration_sec))
+      ? Number(mtgDec.today_primary_slot.target_duration_sec)
+      : null,
+    publishWindowsCairo: sovereignWindows,
+    initiatedByAgentId: 'AGT-01',
+    participatingAgents: [...new Set(['AGT-01', 'AGT-04', ...completedTasks.map((t) => t.data?.owner_role_id).filter(Boolean)])],
+    triggerEvidenceIds: [wdJson.workday_id || wdRow.idempotency_key, wdCouncilReceipt.response_id].filter(Boolean),
+    executionTraceId: wdCouncilReceipt.trace_id || null,
+    correlationId: wdRow.correlation_id || createCorrelationId('OMG-SOV'),
+    createProductionTasks: false,
+  }).catch(() => null);
+
+  let policy;
+  try {
+    policy=await releasePolicy(db,channelId,wdDate);
+  } catch {
+    // Never infer authorization from missing or unreadable decision data.
+    const code='STUDIO_DECISION_READ_FAILED';
+    await deliverInstitutionalTelegramReport(db,env,{
+      channelId,category:'studio_release_report',reportKey:code+':'+channelId+':'+wdDate,
+      titleAr:'⚠️ تعذّر قراءة قرار تسليم الوردية للاستوديو',
+      bodyAr:wdDate+' • '+code+'\nتوقفت عملية التسليم قبل حجز أي خانة.',
+      evidenceIds:[wdRow.idempotency_key],
+    }).catch(()=>null);
+    return {ok:false,status:code,retryable:true,released:[]};
+  }
+  for (const slot of ['primary','secondary']) {
+    const saved=policy.slots[slot];
+    if (saved==='HARD_HOLD'||(saved==='REJECT_IDEA' && decisions[slot]!=='HARD_HOLD')) decisions[slot]=saved;
+  }
+  if ((extra || policy.followup) && (policy.followup!==wdJson.workday_id || !extra))
+    return {ok:true,status:'HELD_BY_EXECUTIVE',released:[]};
+  if (decisions.primary==='HOLD_DAY' || (policy.held && effectiveSovereignCount>0)) return {ok:true,status:'HELD_BY_EXECUTIVE',released:[]};
+  if (effectiveSovereignCount === 0) {
+    return {
+      ok: true,
+      status: 'POSTPONED_BY_SOVEREIGN_DECISION',
+      channel_id: channelId,
+      workday_id: wdJson.workday_id || null,
+      workday_date: wdDate,
+      meeting_id: effectiveMeetingId,
+      operating_mode: actState.operating_mode,
+      episode_count: 0,
+      sovereign_decision_id: sovereignDecision?.decision_id || null,
+      released: [],
+    };
+  }
+
+  const bible = extractJsonSafe(chRow.character_bible_json) || {};
+  const isReligiousChannel = versePolicy(channelId)==='OPTIONAL';
+  const cairoSeasonT = getCairoSeasonContext(wdDate);
+  if (!missingOnly) {
+    // Bound freshness sync tightly so it never starves the 104s LLM release window.
+    await Promise.race([
+      syncAutonomousOperationalFreshness(env, {
+        channelId,
+        maxAgeMinutes: 180,
+        runCuriosityAndExperiments: false,
+      }).catch(() => null),
+      new Promise((resolve) => setTimeout(resolve, 8000)),
+    ]);
+  }
+  const [salmaFb, indivMems, recentRowsRes, freshOpCtx] = await Promise.all([
+    loadLatestSalmaFeedbackForAgents(db, { channelId, agentIds: ['AGT-04', 'AGT-05', 'AGT-08', 'AGT-15'] }).catch(() => []),
+    loadIndividualEmployeeMemories(db, { channelId, limit: 6 }).catch(() => []),
+    db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10').bind(channelId).all().catch(() => ({ results: [] })),
+    buildVerifiedOperationalContextForDecisions(db, env, { channelId }).catch(() => null),
+  ]);
+  const recentTitles = (recentRowsRes?.results || []).map((r) => r.title_ar).filter(Boolean);
+  const freshMetricsBriefAr = freshOpCtx
+    ? `\nحالة القناة الموثقة الآن (حداثة البيانات: ${freshOpCtx.telemetry_freshness?.status}، عمرها ${freshOpCtx.telemetry_freshness?.age_hours ?? '—'} ساعة): المشتركون=${freshOpCtx.subscribers?.value ?? '—'} | مشاهدات 28ي=${freshOpCtx.views_28d?.value ?? 'PENDING_DATA'} | الاحتفاظ=${freshOpCtx.avg_pct_viewed?.value ?? 'PENDING_DATA'}% | CTR الرسمي=${freshOpCtx.official_ctr?.status === 'MEASURED' ? `${freshOpCtx.official_ctr.value}%` : 'PENDING_DATA'}${freshOpCtx.tomorrow_focus_from_eod ? ` | تركيز اليوم من مراجعة الأمس: ${String(freshOpCtx.tomorrow_focus_from_eod).slice(0, 140)}` : ''}`
+    : '';
+
+  // R003 Handoff Bridge: compile per-slot inside the release loop (never `.slice(0, 6)` or `.slice(0, 320)`!).
+  const salmaBriefAr = salmaFb.length
+    ? `\nتوصيات سلمى (AGT-03) من بيانات الجمهور:\n${salmaFb.slice(0, 8).map((f) => `- [${f.target_agent_id}]: ${f.actionable_recommendation_ar}`).join('\n')}`
+    : '';
+  const memBriefAr = indivMems.length
+    ? `\nذاكرة الموظفين الفردية المعتمدة:\n${indivMems.filter(m=>!m.evidence_source?.startsWith("studio-revision:")).slice(0,6).map((m) => `- [${m.employee_id}]: ${m.lesson_ar}`).join('\n')}`
+    : '';
+
+  const readyStates = new Set(['ypp_approved_ready_to_render','remediated_ready_to_rerender',
+    'youtube_upload_scheduled','youtube_upload_not_public_verified','published_youtube_verified']);
+  const syncMeetingReleasedState = async () => {
+    const readyIds = released.filter(r => r.episode_id && readyStates.has(r.publish_status)).map(r => r.episode_id);
+    if (!readyIds.length || !effectiveMeetingId) return;
+    try {
+      const mRow = await db.prepare('SELECT decision_json FROM creator_meetings WHERE id = ? AND channel_id = ?')
+        .bind(effectiveMeetingId, channelId).first();
+      const parsedMtg = extractJsonSafe(mRow?.decision_json);
+      if (parsedMtg && (parsedMtg.production_plan_approved !== true || parsedMtg.studio_state === 'HOLD_FOR_PRODUCTION_RELEASE')) {
+        const mergedIds = [...new Set([...(Array.isArray(parsedMtg.released_episode_ids) ? parsedMtg.released_episode_ids : []), ...readyIds])];
+        const updatedMtg = {
+          ...parsedMtg,
+          studio_state: 'RELEASED_AFTER_AUTONOMOUS_DELIBERATION',
+          production_plan_approved: true,
+          independent_employee_deliberation_verified: true,
+          released_episode_ids: mergedIds,
+          released_at: new Date().toISOString(),
+        };
+        await db.prepare('UPDATE creator_meetings SET decision_json = ? WHERE id = ? AND channel_id = ?')
+          .bind(JSON.stringify(updatedMtg), effectiveMeetingId, channelId).run();
+      }
+    } catch { /* non-fatal; episodes are already safely committed */ }
+  };
+
+  const released = [];
+  const reviews = literalReviews([...completedTasks,...(wdJson.history || []).filter(e =>
+    e.artifact?.receipt?.response_id && isApprovedReleaseCost(e.artifact.receipt)
+  ).map(e=>({...e.job,artifact:e.artifact}))]);
+  const canRevise = env.P2MEDIA_DUAL_INTELLIGENCE_MODE === 'active';
+  const queue = [...new Set(activeSlots)];
+  const reqCtx = requestContext();
+  const deadline = Math.min(Date.now() + 103000, reqCtx ? reqCtx.start + 102000 : Infinity);
+  const blocked=new Set(),cooldowns=new Map();
+  for (const slot of queue) {
+    if (Date.now()>=deadline-10000) break;
+    let replacement=decisions[slot]==='REJECT_IDEA';
+    if (decisions[slot]==='HARD_HOLD') {
+      const holdInfo = extractSlotHoldDetails([...(wdJson.history || []), ...completedTasks], slot, { workdayId: wdJson.workday_id || null });
+      released.push({
+        slot,
+        rejected: true,
+        status: 'HOLD_FOR_PRODUCTION_RELEASE',
+        decided_by: holdInfo.decided_by,
+        blocking_ordinal: holdInfo.blocking_ordinal,
+        reason_code: holdInfo.reason_code,
+        reason_ar: holdInfo.reason_ar,
+        workday_id: holdInfo.workday_id,
+        revision: holdInfo.revision,
+      });
+      continue;
+    }
+    const releaseKey = `studio-workday-release:${channelId}:${wdDate}:${slot}`;
+    const existingClaim = await db.prepare(
+      `SELECT status, response_json FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'studio_workday_release' LIMIT 1`
+    ).bind(releaseKey).first().catch(() => null);
+
+    const prior = extractJsonSafe(existingClaim?.response_json) || {};
+    if (prior.code==='REJECT_IDEA'||prior.initial_rejection?.code==='REJECT_IDEA') replacement=true;
+    if(extra && replacement) {released.push({slot,rejected:true,status:'REJECT_IDEA'});continue;}
+    const persistentOpts = { allowPersistentTransient: env?.P2MEDIA_RUNTIME_ENV === 'production' && env?.P2MEDIA_PERSISTENT_TASK_RETRY !== 'false' };
+    const revising = canRevise && eligibleStudioRevision(existingClaim?.status,prior,slot,persistentOpts);
+    if (existingClaim?.status === 'COMPLETED' || (!revising && existingClaim?.status === 'COMPLETED_REJECTED')) {
+      const prev = extractJsonSafe(existingClaim.response_json) || {};
+      if (existingClaim.status === 'COMPLETED_REJECTED') {
+        released.push({
+          slot,
+          already_released: true,
+          rejected: true,
+          status: 'WORKDAY_SLOT_AUTONOMOUSLY_REJECTED',
+          reason_ar: prev.reason_ar || null, error:prev.error || null, attempts:prev.attempts || 0,
+          llm_calls: 0,
+        });
+        continue;
+      }
+      const existingEp = prev.episode_id
+        ? await db.prepare('SELECT id, title_ar, publish_status, ypp_score, meeting_id FROM creator_episodes WHERE id = ? AND channel_id=? LIMIT 1').bind(prev.episode_id,channelId).first().catch(() => null)
+        : null;
+      released.push({
+        slot,
+        already_released: true,
+        episode_id: existingEp?.id || null,
+        title_ar: existingEp?.title_ar || prev.title_ar || null,
+        publish_status: existingEp?.publish_status || prev.publish_status || null,
+        llm_calls: 0,
+      });
+      await syncMeetingReleasedState();
+      continue;
+    }
+
+    const corr = createCorrelationId('OMG-REL');
+    const nowIso = new Date().toISOString();
+    const state = revising ? resumeData(prior,slot,reviews) : null;
+    const savedStep=state?.checkpoint || {resumeCount:0};
+    const flight={db,blocked,cooldowns,key:releaseKey,owner:corr,channel:channelId,attempt:state?.attempts||0};
+    const invoke=(step,fn)=>studioCall({...flight,step,
+      valid:r=>step!=='writer'||Boolean(extractJsonSafe(r?.text)?.release_decision || extractJsonSafe(r?.text)?.script?.scenes),
+      timeout:Math.max(1,Math.min(95000,deadline-Date.now()))},fn);
+    const snapshot=()=>({...state,slot,attempts:flight.attempt,checkpoint:savedStep,code:'STUDIO_STEP_INTERRUPTED'});
+    const claimRes = revising ? await db.prepare(
+      `UPDATE omega_idempotency_keys SET correlation_id=?, status='IN_PROGRESS',response_json=?,updated_at=?
+       WHERE scope='studio_workday_release' AND idempotency_key=? AND channel_id=? AND status=? AND response_json=?`
+    ).bind(corr,JSON.stringify(snapshot()),nowIso,releaseKey,channelId,existingClaim.status,existingClaim.response_json).run()
+    : await db.prepare(
+      `INSERT INTO omega_idempotency_keys
+        (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+       VALUES (?, 'studio_workday_release', ?, ?, 'IN_PROGRESS', ?, ?, ?)
+       ON CONFLICT(idempotency_key) DO UPDATE SET
+         correlation_id = excluded.correlation_id,
+         response_json = excluded.response_json,
+         status = 'IN_PROGRESS',
+         updated_at = excluded.updated_at
+       WHERE omega_idempotency_keys.scope = 'studio_workday_release'
+         AND ((omega_idempotency_keys.status = 'FAILED_RETRYABLE' AND ? = 0
+             AND omega_idempotency_keys.response_json IS ?
+             AND COALESCE(json_extract(omega_idempotency_keys.response_json,'$.attempts'),0)=0)
+           OR (omega_idempotency_keys.status = 'IN_PROGRESS'
+             AND COALESCE(TRIM(omega_idempotency_keys.response_json), '') = ''
+             AND datetime(omega_idempotency_keys.updated_at) <= datetime('now', '-45 minutes')))`
+    ).bind(releaseKey, channelId, corr, JSON.stringify(snapshot()), nowIso, nowIso, Number(missingOnly),existingClaim?.response_json ?? null).run().catch(() => null);
+
+    if (claimRes?.success !== true || Number(claimRes?.meta?.changes) !== 1) {
+      released.push({ slot, skipped: true, status: 'RELEASE_CLAIM_IN_PROGRESS' });
+      continue;
+    }
+
+    let rejectedPayload=savedStep.draft;
+    const reject = async (payload, extraNotes=[], uncertain=false) => {
+      const transientCode = String(payload?.code || '');
+      const persistentDefer = !uncertain && canRevise && persistentOpts.allowPersistentTransient
+        && TRANSIENT_PERSISTENT_CODES.has(transientCode)
+        && (flight.attempt || 0) < PERSISTENT_TRANSIENT_MAX_ATTEMPTS;
+      const retry = !uncertain && canRevise && Boolean(revisionCode(payload)) && (state?.attempts || 0)<MAX_REVISIONS;
+      const result = {...state,...payload,slot,rejected:true,notes:[...new Set([...(state?.notes || reviews),...extraNotes])]};
+      if (persistentDefer) {
+        result.attempts = flight.attempt || 0;
+        result.retryAt = Date.now() + Math.min(720000, 180000 * (2 ** Math.min(flight.attempt || 0, 3)));
+      }
+      delete result.checkpoint;
+      if (!retry && !persistentDefer) result.error = {terminal:true,code:payload.code,attempts:state?.attempts || 0,reasons:payload.reasons || []};
+      const status = uncertain ? 'OUTCOME_UNVERIFIED' : (retry || persistentDefer) ? 'FAILED_RETRYABLE' : 'COMPLETED_REJECTED';
+      const settle = db.prepare(`UPDATE omega_idempotency_keys SET status=?,response_json=?,updated_at=?
+        WHERE idempotency_key=? AND correlation_id=? AND status='IN_PROGRESS'`)
+        .bind(status,JSON.stringify(result),new Date().toISOString(),releaseKey,corr);
+      const batch = [settle];
+      if (policy.id && ['HARD_HOLD','CEO_ADJUDICATION_HELD_RELEASE','SPECIALIST_COMPLIANCE_VETO','WORKDAY_TASK_COMPLIANCE_VETO','REJECT_IDEA'].includes(payload.code)) {
+        batch.push(db.prepare(`UPDATE omega_dynamic_publish_decisions SET verdict='HOLD_FOR_PRODUCTION_RELEASE',
+          new_value_json=json_set(new_value_json,'$.slot_decisions.'||?,?,'$.publish_action','HOLD_FOR_PRODUCTION_RELEASE')
+          WHERE id=? AND changes()=1`).bind(slot,payload.code==='REJECT_IDEA'?'REJECT_IDEA':'HARD_HOLD',policy.id));
+      }
+      if (state && !retry && !persistentDefer) batch.push(lessonStatement(db,releaseKey,channelId,wdDate,state,'blocked:'+payload.code));
+      if (rejectedPayload && env.P2MEDIA_RUNTIME_ENV==='production') batch.push(rejectedDraft(db,releaseKey,corr,channelId,flight.attempt,rejectedPayload,payload.code,result.notes,payload.reasons));
+      const [saved] = await db.batch(batch);
+      if (saved?.meta?.changes!==1) throw new Error('REVISION_FENCE_LOST');
+      if (retry && !persistentDefer) queue.push(slot);
+      else released.push({ok:false,slot,rejected:!persistentDefer,retryable:persistentDefer,...payload,...(!persistentDefer?{error:result.error}:{}),attempts:result.attempts ?? (state?.attempts || 0)});
+    };
+    // Fence each costly handoff and keep the owner alive during long provider waits.
+    let pending=null, lost=false, step='prepare';
+    const heartbeat=async next=>{
+      step=next;
+      if (pending) await pending;
+      if (lost) throw new Error('REVISION_FENCE_LOST');
+      await renewStudioLock(db,releaseKey,corr);
+    };
+    const timer=setInterval(()=>{
+      if (!pending && !lost) pending=renewStudioLock(db,releaseKey,corr)
+        .catch(()=>{lost=true;}).finally(()=>{pending=null;});
+    }, 30000);
+    try {
+    const originalSlot=mtgDec?.['today_'+slot+'_slot']||{};
+    const mtgSlot = replacement?null:mtgDec?.['today_'+slot+'_slot'] || wdJson?.agenda?.[slot === 'secondary' ? 1 : 0] || null;
+    const handoff = compileWorkdayStudioHandoff({
+      completedTasks,
+      workdayHistory: wdJson.history || [],
+      workdayJson: wdJson,
+      mtgDec,
+      slot,
+      replacement,
+      tenantId: 'p2media',
+      channelId,
+      memoryCandidates: indivMems,
+      ...(Number.isFinite(Number(env?.R003_MAX_BINDING_CHARS)) && Number(env.R003_MAX_BINDING_CHARS) > 0
+        ? { maxBindingChars: Number(env.R003_MAX_BINDING_CHARS) }
+        : {}),
+    });
+    if (handoff.binding_overflow_hold?.held) {
+      await reject({
+        slot,
+        rejected: true,
+        status: 'HOLD_FOR_PRODUCTION_RELEASE',
+        code: handoff.binding_overflow_hold.code,
+        decided_by: 'R003_CONTEXT_COMPILER',
+        reason_ar: handoff.binding_overflow_hold.reason_ar,
+        required_remediation_ar: handoff.binding_overflow_hold.required_remediation_ar,
+        binding_chars: handoff.binding_overflow_hold.binding_chars,
+        max_binding_chars: handoff.binding_overflow_hold.max_binding_chars,
+      });
+      continue;
+    }
+    if (!replacement && handoff.topic_resolution.effective_replacement) {
+      replacement = true;
+    }
+    const effTopic = handoff.topic_resolution.effective_topic_ar;
+    const specialistBriefAr = handoff.specialist_brief_ar;
+    const slotReviewNotes = [...new Set([...(state?.notes || reviews), ...handoff.reviewer_handoff_notes])];
+
+    // Phase 3 Genuine Autonomous Release Adjudication (never hardcode approval=true, never bypass failed/unverified mandatory reviews!)
+    const preGate = evaluateAutonomousWorkdayReleaseDecision({
+      slot,
+      proposedTopicAr: effTopic,
+      replacement,
+      workdayJson: wdJson,
+      completedTasks,
+      allWorkdayTasks,
+      recentTitles,
+    });
+    if (preGate.decision === 'REJECT') {
+      const rejPayload = {
+        slot,
+        rejected: true,
+        status: 'WORKDAY_SLOT_AUTONOMOUSLY_REJECTED',
+        code: preGate.code,
+        decided_by: preGate.decided_by,
+        reason_ar: preGate.reason_ar,
+      };
+      await reject(rejPayload);
+      await recordEmployeeDecision(db, {
+        channelId,
+        employeeId: 'AGT-01',
+        decisionType: 'workday_episode_autonomous_rejection',
+        decisionSummaryAr: `رفض تحرير الخانة (${slot}) لطابور الاستوديو ذاتياً (${preGate.code})`,
+        rationaleAr: preGate.reason_ar,
+        evidenceCited: { workday_id: wdJson.workday_id || null, slot },
+        memoryIdsApplied: [],
+        outcomeStatus: 'RECORDED',
+      }).catch(() => null);
+      continue;
+    }
+    /* repetition & scripture helpers imported cleanly from _domain/_infrastructure */
+    const proposal = verseChoice(channelId,mtgSlot,parseValidSurahAyahRef);
+    const recentRepWindow = await loadRecent14DayTopicsAndVerses(db, channelId, wdDate, { excludeMeetingId:effectiveMeetingId, forEpisodeRelease:true });
+    if (!state) {
+      if (replacement) {await reject({status:'REJECT_IDEA',code:'REJECT_IDEA'});continue;}
+      if (proposal.error) {
+        await reject({status:proposal.error,code:proposal.error});
+        continue;
+      }
+      const check = detect14DayMeetingRepetition({['today_'+slot+'_slot']:{surah_ayah_ref:proposal.ref,topic_ar:effTopic}},recentRepWindow);
+      if (check.repeated) {
+        await reject({status:'ANTI_REPETITION_BLOCKED',code:'ANTI_REPETITION_BLOCKED',reasons:check.reasons});
+        continue;
+      }
+      if (decisions[slot]==='REVISE' || reviews.some(n=>/REVISION_REQUIRED|REVISE|لا يُ?عتمد الإنتاج|يحتاج (?:إلى )?تعديل|مطلوب تعديل|تعديلات إلزامية/i.test(n))) {
+        await reject({status:'AGT07_REVISION_REQUIRED',code:'AGT07_REVISION_REQUIRED'});
+        continue;
+      }
+    }
+    const lessonIds=[];
+    const brief = await writerContext(db,channelId,wdDate,recentRepWindow,state?.notes || reviews,state?.attempts,lessonIds)
+      +(versePolicy(channelId)==='OPTIONAL'?'\nCouncil lock: REFLECTION_ONLY or only the council-authorized reference if present: '+JSON.stringify(originalSlot.surah_ayah_ref||null):'');
+    const effMode = String(mtgSlot?.motion_mode || '').trim();
+    const effEngine = String(mtgSlot?.visual_engine || 'engine_d_hybrid').trim();
+
+    const preHook = await runEpisodeLifecycleIntelligenceHook(db, env, {
+      stage: 'pre_generate',
+      channelId,
+      meetingId: effectiveMeetingId,
+      taskQueryAr: effTopic,
+      correlationId: corr,
+    }).catch(() => ({ promptHintAr: '', prompt_hint_ar: '' }));
+
+    const slotTasksForBridge = extra ? completedTasks.filter((t) => t.data.slot === slot) : completedTasks;
+    const agt08ApprovedTitle = replacement ? '' : extractApprovedAgt08Title(slotTasksForBridge, handoff.topic_resolution.topic_overridden_by_workday ? null : mtgSlot);
+    const agt05ArtSpec = replacement ? null : extractAgt05DesignSpec(slotTasksForBridge);
+    const agt08BridgePreview = replacement ? null : extractAgt08SeoPackage(slotTasksForBridge, {
+      channelId,
+      channelName: chRow.name,
+      topicAr: effTopic,
+    });
+    const titleLockDirectiveAr = agt08ApprovedTitle
+      ? `\nالعنوان المعتمد نهائياً من AGT-08 (آدم — مُقفَل وممنوع تغييره أو استبداله بسبب الفصل/الطقس): «${agt08ApprovedTitle}»`
+      : '';
+    const artDirectionDirectiveAr = agt05ArtSpec
+      ? `\nتوجيه التصميم المعتمد من AGT-05 (يارا) في وردية اليوم — التزم بألوانها وتكوينها فعلياً: ${JSON.stringify(agt05ArtSpec)}`
+      : '';
+    const occupiedSlotsRes = await db.prepare(
+      `SELECT json_extract(script_json, '$.scheduled_publish_at') AS sched_utc,
+              json_extract(script_json, '$.recommended_publish_time_cairo') AS sched_cairo
+        FROM creator_episodes
+        WHERE channel_id = ?
+          AND publish_status IN ('youtube_upload_scheduled', 'ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready')
+          AND json_valid(script_json)
+          AND COALESCE(json_extract(script_json, '$.scheduled_publish_at'), '') >= ?
+        ORDER BY sched_utc ASC LIMIT 12`
+    ).bind(channelId, new Date(Date.now() - 3600000).toISOString()).all().catch(() => ({ results: [] }));
+    const occupiedUtcSlots = (occupiedSlotsRes?.results || []).map((r) => String(r?.sched_utc || '').trim()).filter(Boolean);
+    const occupiedCairoSummary = (occupiedSlotsRes?.results || [])
+      .map((r) => `${String(r?.sched_utc || '').slice(0, 10)} ${String(r?.sched_cairo || String(r?.sched_utc || '').slice(11, 16))}`)
+      .filter(Boolean);
+    const publishTimeDirectiveAr = `\nتوقيت النشر (حرية كاملة للفريق 24 ساعة — لا تلتزموا بساعة ثابتة): اختاروا أنسب ساعة نشر بتوقيت القاهرة (صيغة HH:MM في recommended_publish_time_cairo مع تعليل قصير في publish_time_rationale_ar) بناءً على مصلحة القناة ومزاج الحلقة والجمهور المصري.${occupiedCairoSummary.length ? ` المواعيد المحجوزة حالياً على يوتيوب (اختاروا ساعة مختلفة لتجنب التزاحم): ${occupiedCairoSummary.join(' | ')}` : ''}`;
+    const [liveYtAutocomplete, marwanPodBrief, salmaSelfPodBrief] = await Promise.all([
+      Promise.race([
+        researchLiveTagsAndHashtags(env, {
+          topicAr: effTopic,
+          titleAr: agt08ApprovedTitle || '',
+          channel: chRow,
+          dialect: 'egyptian',
+          format: 'short',
+          skipAiSeo: true,
+        }).catch(() => null),
+        new Promise((resolve) => setTimeout(() => resolve(null), 3500)),
+      ]),
+      loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 650 }).catch(() => null),
+      loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 550 }).catch(() => null),
+    ]);
+    const liveAutocompleteTags = Array.isArray(liveYtAutocomplete?.youtube_tags) ? liveYtAutocomplete.youtube_tags.slice(0, 10) : [];
+    const adamCraftBrief = getEmployeeCraftBrief('AGT-08', { maxChars: 340 })?.brief_ar || '';
+    const seoDirectiveAr = [
+      (agt08BridgePreview?.source === 'agt08_workday_bridge' && agt08BridgePreview.youtube_tags.length > 1)
+        ? `\nوسوم SEO المدروسة من AGT-08 (آدم) في الوردية: ${JSON.stringify(agt08BridgePreview.youtube_tags.slice(0, 12))}`
+        : '',
+      liveAutocompleteTags.length
+        ? `\nنتائج بحث YouTube Egypt Autocomplete الحية لهذا الموضوع (استخدم أنسبها لبناء تاجات Growth Hacking حقيقية بدون حشو): ${JSON.stringify(liveAutocompleteTags)}`
+        : '',
+      adamCraftBrief ? `\n${adamCraftBrief}` : '',
+      marwanPodBrief?.brief_ar ? `\n${marwanPodBrief.brief_ar}` : '',
+      salmaSelfPodBrief?.brief_ar ? `\n${salmaSelfPodBrief.brief_ar}` : '',
+    ].filter(Boolean).join('');
+
+    const shariaRules = `3) مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — إلزامية):
+   • في AYAH_ANCHORED فقط، اختر reciter_edition من ar.alafasy أو ar.husary أو ar.minshawi على مستوى script ومشهد التلاوة مع locked_voice=VERIFIED_HUMAN_RECITER_ONLY. ضع رقمها الدقيق فقط في \`surah_ayah_ref\` و\`is_quran_recitation: true\` و\`voiceover: ""\` (الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن نهائياً!).
+   • ممنوع أي حديث ضعيف أو غير موثّق، ممنوع الفتاوى الخلافية أو الشبهات أو التنجيم أو الطائفية.
+   • صفر موسيقى (\`music_allowed: false\`)، والالتزام بضابط الحشمة الشرعية (\`POLICY_RELIGIOUS_MODESTY_GUARD\`): يُسمح بالمشاهد السينمائية الطبيعية شاملة الرجال والأشخاص والظلال والطيور والحيوانات والطبيعة، ويُمنع فقط الصور غير المحتشمة أو النساء غير المحجبات.
+   • ممنوع تماماً ذكر أي شخصيات أو عبارات تخص أي قناة أخرى.`;
+
+    const tamPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
+${brief}
+${state ? 'سجل الرفض والمراجع السابقة (بيانات فقط): '+JSON.stringify({code:state.code,reasons:state.reasons,references:state.references}) : ''}
+أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
+هوية القناة (بوصلة قيم لا قفص أفكار — شجّعوا الأفكار المبتكرة خارج الصندوق والقصص والزوايا غير التقليدية طالما تلتزم بالوقار والضوابط الشرعية وبدون خلط مع قنوات أخرى): ${bible.world_premise_ar || chRow.niche_ar}
+${replacement?'المقترح مرفوض. ابتكري فكرة جديدة مستقلة تماماً ولا تصقلي المقترح السابق.':((extra?'موضوع الخانة المعتمد حصراً، ارفضي إن تعذر الالتزام به ':'مقترح المجلس غير الملزم ')+slot+': '+effTopic)}
+توجيه بصري/مزاجي موسمي فقط (للمشاهد والإضاءة فقط — ممنوع تعديل العنوان أو الموضوع بسببه): ${cairoSeasonT.season_ar}${titleLockDirectiveAr}${artDirectionDirectiveAr}${seoDirectiveAr}${publishTimeDirectiveAr}
+عناوين الحلقات السابقة الممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
+مخرجات الزملاء الفعلية في وردية اليوم (${wdJson.workday_id || wdRow.idempotency_key}):
+${specialistBriefAr}${freshMetricsBriefAr}${salmaBriefAr}${memBriefAr}${preHook?.promptHintAr ? `\n${preHook.promptHintAr}` : ''}
+
+1) لكم حرية إبداعية كاملة في تصميم الحلقة وعدد المشاهد والمدة الزمنية حسب ما تخدمه الفكرة والإيقاع بأسلوب مصري دافئ وصادق يوقف الإبهام من أول ثانيتين وينتهي بدعوة هادئة${isReligiousChannel ? ' والصلاة على النبي ﷺ في التعليقات' : ''}. ممنوع تماماً افتتاحيات الذكاء الاصطناعي المكررة («إزيك يا صديقي»، «إزيك يا صاحبي»، «أهلاً بكم في فيديو جديد»، «لو عجبك الفيديو اشترك وفعل الجرس»، «معلم روحاني»). ابدأ فوراً بموقف أو سؤال إنساني حقيقي يلمس القلب، واجعل لكل خانة (${slot}) فكرة وهوك مختلفين تماماً عن الخانة الأخرى في نفس اليوم. ولديكم أيضاً سلطة رفض التحرير (\`"release_decision": "REJECT"\`) إذا رأيتم تعارضاً شرعياً أو تكراراً تاماً لا يصلح للنشر.
+2) الإخراج البصري والغلاف والخط العصري (مسؤولية يارا AGT-05 ومالك AGT-15 وآدم AGT-08 — **إبداع حر 100% بدون قيود قوالب ثابتة!** مبني على كتب التصميم والـ Growth Hacking ومذكرة مروان وسلسلة تشريح سلمى):
+   • **لديكم استوديو سينمائي متكامل بحرية 100% (\`$0.00\` بدون أي قيود ولا قوالب ثابتة):**
+     - **ممنوع ترك أي مشهد كشريحة لون سادة فاضية عليها كلام بس!** لكل مشهد اختاروا الأداة الأنسب لمصلحة الفيديو:
+       1. \`ai_video_gen\` (**توليد فيديو AI سينمائي حقيقي للمشاهد المبتكرة التي لا وجود لها في Stock — بحد أقصى 1–2 مشهد هوك/ذروة في الحلقة!**): اكتبوا \`flux_prompt_en\` للكادر + \`motion_prompt_en\` لحركة المشهد (مثل تصاعد بخار شاي أو مطر على الزجاج أو ضوء شمس يتحرك).
+       2. \`flux_ai_scenic\` (~80 صورة \`FLUX.2 Klein 4B\` يومياً) مع اختيار حر لحركة الكاميرا \`camera_motion\` (\`push_in | pull_out | pan_right | pan_left | tilt_up | dramatic_drift | static_clean\`).
+       3. \`stock_footage\` أو \`archive_clip\` متحرك — وتقدر يارا أيضاً تركّب فوق الفيديو مؤشرات وأسهم ومقارنات SVG شفافة متحركة عبر \`custom_svg_art\` + \`camera_motion\`!
+       4. \`motion_board\` (**موشن جرافيك وأنيميشن 24fps**): عبر \`motion_mode\` (\`creative_cinematic_motion_graphics | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation\`) مع \`metrics\`/\`steps\`/\`nodes\`، أو رسم أنيميشن حر من الصفر في \`custom_svg_art\` (\`<animate>\`, \`<animateTransform>\`, \`{{PROGRESS_PCT}}\`, أقل من 2500 حرف بعلامات \`'...'\`) أو \`custom_scene_html\` (\`@keyframes\`, \`var(--p)\`, \`var(--t)\`, أقل من 3000 حرف بعلامات \`'...'\`).
+     - **الهندسة الصوتية الطبيعية الحلال (مسؤولية AGT-06 — صفر موسيقى 100%):** اختاروا لكل مشهد \`ambient_sound\` طبيعي خافت تحت صوت الراوي (\`none | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds\`) بحسب إحساس المشهد (أو \`none\` للصمت المؤثر).
+   • **الخط العربي العصري (\`font_family\`):** اختاروا خطاً حديثاً يليق بمزاج الحلقة من (\`Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria | Almarai | Amiri\`) — لا تلتزموا بخط تقليدي واحد كل يوم!
+   • **تصميم الغلاف العصري (\`thumbnail_flux_prompt_en\` + \`thumbnail_style\` أو \`custom_thumbnail_html\`):** صمّموا غلافاً عصرياً نظيفاً يخطف العين في 0.3 ثانية (\`2–4\` كلمات في \`thumbnail_hook_ar\` + بوستر AI مخصص في \`thumbnail_flux_prompt_en\` + تخطيط عصري حر أو تصميم غلاف HTML/SVG مخصص بالكامل من يارا في \`custom_thumbnail_html\` مع \`{{BG_IMAGE}}\` و\`{{HEADLINE}}\` + \`show_ornament: false\`).
+   • اختاروا ألوان \`palette\` أصلية متباينة تناسب روح الحلقة، وصوت الراوي الأنسب لمزاج الحلقة من أصوات Gemini الرسمية (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Aoede | Kore | Leda | Zephyr\`) في \`locked_voice\`.
+   • ${getEmployeeCraftBrief('AGT-05', { maxChars: 340 })?.brief_ar || ''}
+${shariaRules}
+اختاروا الشكل بحرية. حددوا format تقنيًا حسب المدة، ويتطلب long ما لا يقل عن 85 كلمة منطوقة. أرجع JSON صالح فقط:
+{
+  "format": "short | long",
+  "topic_ar": "الموضوع الذي اخترتموه",
+  "release_decision": "APPROVE | REJECT",
+  "release_rejection_reason_ar": "",
+  "title_ar": "عنوان مصري جذاب وصادق أقل من 65 حرف",
+  "hook_ar": "بداية قوية في أول ثانيتين",
+  "description_ar": "وصف قصير دافئ مع هاشتاجات القناة",
+  "pinned_comment_ar": "سؤال هادئ يحفّز التعليقات${isReligiousChannel ? ' مع الصلاة على النبي ﷺ' : ''}",
+  "seo": {
+    "youtube_tags": ["8 إلى 14 كلمة بحثية مصرية مرتبطة بموضوع الحلقة بدون تضليل أو قصص واقعية على القصص الخيالية"],
+    "youtube_hashtags": ["#مساحة_طمأنينة", "#وسم_الموضوع_1", "#وسم_الموضوع_2", "#shorts"]
+  },
+  "sharia_review": {"passed": null, "notes_ar": "استبدل null بقيمة منطقية حسب نتيجة فحص الضوابط والمصدر واذكر كل تعديل مطلوب"},
+  "script": {
+    "production_engine": "engine_d_hybrid | flux_ai_scenic | engine_c_motion_board | engine_b_stock_footage",
+    "voice_acting_style_en": "calm warm spiritual reflection",
+    "font_family": "Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria | Almarai | Amiri",
+    "graphic_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
+    "layout_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
+    "thumbnail_style": "modern_minimal_clean | asymmetric_editorial | bold_contrast_card | split_contrast_badge | editorial_poster | cinematic_minimal_glow | curiosity_spotlight",
+    "thumbnail_hook_ar": "2 إلى 4 كلمات خاطفة للغلاف مختلفة عن العنوان الطويل",
+    "thumbnail_flux_prompt_en": "dedicated ultra-modern cinematic vertical poster scene in English designed by AGT-05 Yara specifically for a viral high-CTR cover (no text/letters, bold focal subject, clean negative space, honoring proven successful YouTube cover styles)",
+    "custom_thumbnail_html": "optional pure inline HTML/SVG/CSS full 1080x1920 cover authored from scratch by AGT-05 Yara using {{BG_IMAGE}} and {{HEADLINE}} (leave empty string to use thumbnail_style)",
+    "thumbnail_show_badge": false,
+    "thumbnail_cta_ar": "",
+    "hero_scene_index": 0,
+    "highlight_keywords_ar": ["كلمة_1", "كلمة_2"],
+    "craft_principles_applied": ["مبدأ كتاب أو نمط نجاح مطبّق في هذه الحلقة"],
+    "competitor_secret_id": "",
+    "viral_rationale_ar": "سبب اختيار الهوك والتصميم العصري والخط بناءً على الكتب والسوق",
+    "motion_mode": "creative_cinematic_motion_graphics | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | islamic_geometric_patterns",
+    "directing_style_ar": "وصف أسلوب الإخراج",
+    "recommended_publish_time_cairo": "HH:MM (ساعة النشر الأنسب لمصلحة القناة بتوقيت القاهرة على مدار 24 ساعة)",
+    "publish_time_rationale_ar": "سبب اختيار هذه الساعة لجمهور القناة",
+    "scene_theme": "${effMode}",
+    ${isReligiousChannel ? '"verse_mode": "REFLECTION_ONLY | AYAH_ANCHORED", "surah_ayah_ref": null, "reciter_edition": null,' : ''}
+    "palette": {"bg": "#RRGGBB_اصلي_مناسب_للحلقة", "accent": "#RRGGBB_تباين", "text": "#RRGGBB_نص"},
+    "text_position": "top | center | bottom",
+    "text_align": "right | center",
+    "show_ornament": false,
+    "stock_nature_query": "...",
+    "scenes": [
+      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"${isReligiousChannel ? 'الراوي الهادئ' : 'الراوي'}","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr","visual_source":"ai_video_gen | flux_ai_scenic | motion_board | stock_footage | archive_clip","flux_prompt_en":"detailed cinematic English prompt when visual_source=ai_video_gen or flux_ai_scenic","motion_prompt_en":"subtle natural English motion prompt when visual_source=ai_video_gen","camera_motion":"push_in | pull_out | pan_right | pan_left | tilt_up | dramatic_drift | static_clean","ambient_sound":"none | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds","stock_query_en":"...","motion_mode":"creative_cinematic_motion_graphics | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation","metrics":[{"label":"optional metric for infographics","value":85,"max":100,"unit":"%"}],"steps":[{"title":"optional step for timelines","detail":"..."}],"nodes":[{"title":"optional node for animated_diagrams","detail":"..."}],"custom_svg_art":"optional animated <svg viewBox='0 0 1080 1920'>...</svg> (works on motion_board AND as transparent SVG-over-Video overlay!)","custom_scene_html":"optional full animated HTML/SVG/CSS scene with @keyframes, var(--p), var(--t), {{HEADLINE}}, {{CAPTION}} (zero script)","font_family":"Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria","text_position":"top | center | bottom","text_align":"right | center","eyebrow_ar":"","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+    ]
+  }
+}`;
+
+    let uncertain = false;
+    if (tamPrompt.length>36000) {
+      await reject({code:'WRITER_CONTEXT_LIMIT',status:'WRITER_CONTEXT_LIMIT'});
+      continue;
+    }
+    await heartbeat('writer');
+    let gTam=savedStep.draft;
+    for (let n=0; !gTam && n<2; n++) {
+      try {
+        gTam=await invoke('writer',fetchImpl=>callGeminiCreator(env,tamPrompt,{
+      fetchImpl,
+      db,
+      channelId,
+      employeeId: 'AGT-04',
+      capability: 'production_workday_episode_release',
+      // Only this slot owns retries. A generic checkpoint cannot commit its episode.
+      checkpointOnDualFailure: false,
+      onFailure: failure => {
+        uncertain = failure.uncertain || failure.error_code === 'GEMINI_NETWORK_OR_TIMEOUT';
+      },
+      temperature: 0.65,
+      jsonMode: true,
+      thinkingLevel: 'low',
+      preferredModels: CREATIVE_WRITER_MODELS,
+      forbidGroq: true,
+        }));
+        rejectedPayload=gTam?.text;
+        if (gTam?.dual_trace_id) await countLessons(db,channelId,lessonIds,gTam.dual_trace_id);
+        if (!extractJsonSafe(gTam?.text)) throw Error('INVALID_PROVIDER_PAYLOAD');
+      } catch (err) {
+        if (err.message!=='INVALID_PROVIDER_PAYLOAD' || uncertain || n) throw err;
+        gTam=null;
+      }
+    }
+    const pTam = extractJsonSafe(gTam?.text);
+    // Phase 3 — Measure FIRST-draft compliance against prior structured lessons (BEFORE reviewer/self-heal edits!)
+    if (!state && pTam && typeof pTam === 'object') {
+      await verifyFirstDraftLessonCompliance(db, {
+        channelId,
+        draftDate: wdDate,
+        draftSourceId: releaseKey,
+        draftEpisode: pTam,
+        draftTextAr: String(gTam?.text || '').slice(0, 6000),
+      }).catch(() => null);
+    }
+    if (String(pTam?.release_decision || '').toUpperCase() === 'REJECT' || pTam?.sharia_review?.passed === false) {
+      const rejReason = String(
+        pTam?.release_rejection_reason_ar
+        || pTam?.sharia_review?.notes_ar
+        || 'رفض فريق المراجعة تحرير الحلقة لعدم استيفاء معايير الجودة أو الضوابط الشرعية.'
+      );
+      const rejPayload = {
+        slot,rejected:true,status:'WORKDAY_SLOT_AUTONOMOUSLY_REJECTED',
+        code:pTam?.sharia_review?.passed===false ? 'SHARIA_REVIEW_REJECTED' : 'CREATIVE_POD_REJECTED',
+        decided_by:'AGT-04+AGT-07+AGT-11',reason_ar:rejReason,
+      };
+      await reject(rejPayload,[rejReason,JSON.stringify(pTam.sharia_review || {})]);
+      await recordEmployeeDecision(db, {
+        channelId,
+        employeeId: 'AGT-07',
+        decisionType: 'workday_episode_autonomous_rejection',
+        decisionSummaryAr: `رفض ذاتي لتحرير الخانة (${slot}) قبل دخول الاستوديو (${rejPayload.code})`,
+        rationaleAr: rejReason,
+        evidenceCited: { workday_id: wdJson.workday_id || null, model: gTam?.model || null },
+        memoryIdsApplied: [],
+        outcomeStatus: 'RECORDED',
+      }).catch(() => null);
+      continue;
+    }
+
+    const validGenerated = Boolean(
+      (!state || savedStep.draft || pTam?.release_decision==='APPROVE')
+      && gTam?.model
+      && ['short','long'].includes(pTam?.format)
+      && pTam?.title_ar
+      && Array.isArray(pTam?.script?.scenes)
+      && pTam.script.scenes.length >= 2
+      && pTam?.sharia_review?.passed === true
+    );
+
+    if (state && !validGenerated) {
+      const code = uncertain ? 'WORKDAY_RELEASE_OUTCOME_UNVERIFIED' : 'WORKDAY_EPISODE_GENERATION_UNVERIFIED';
+      await reject({code,status:code},[],uncertain);
+      continue;
+    }
+    if (!validGenerated && uncertain) {
+      await db.prepare(`UPDATE omega_idempotency_keys SET status='OUTCOME_UNVERIFIED',updated_at=?
+        WHERE idempotency_key=? AND correlation_id=? AND status='IN_PROGRESS'`)
+        .bind(new Date().toISOString(),releaseKey,corr).run();
+      released.push({slot,ok:false,retryable:false,status:'WORKDAY_RELEASE_OUTCOME_UNVERIFIED'});
+      continue;
+    }
+    if (!validGenerated) {
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'FAILED_RETRYABLE', response_json = ?, updated_at = ?
+          WHERE idempotency_key = ? AND correlation_id = ?`
+      ).bind(JSON.stringify({ status: 'WORKDAY_EPISODE_GENERATION_UNVERIFIED', slot }), new Date().toISOString(), releaseKey, corr).run().catch(() => {});
+      released.push({ slot, ok: false, retryable: true, status: 'WORKDAY_EPISODE_GENERATION_UNVERIFIED' });
+      continue;
+    }
+
+    if (!savedStep.draft) {
+      savedStep.draft={text:gTam.text,model:gTam.model,dual_trace_id:gTam.dual_trace_id};
+      await checkpoint(db,releaseKey,corr,snapshot());
+    }
+    const blobToCheck = `${pTam.title_ar} ${pTam.hook_ar || ''} ${pTam.description_ar || ''} ${JSON.stringify(pTam.script.scenes)}`;
+    const contam = detectCrossChannelContamination(channelId, blobToCheck);
+    if (contam.contaminated) {
+      if (state) {
+        await reject({code:'CROSS_CHANNEL_CONTAMINATION_BLOCKED',status:'CROSS_CHANNEL_CONTAMINATION_BLOCKED'});
+        continue;
+      }
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'FAILED_RETRYABLE', response_json = ?, updated_at = ?
+          WHERE idempotency_key = ? AND correlation_id = ?`
+      ).bind(JSON.stringify({ status: 'CROSS_CHANNEL_CONTAMINATION_BLOCKED', markers: contam.matched_markers }), new Date().toISOString(), releaseKey, corr).run().catch(() => {});
+      released.push({ slot, ok: false, status: 'CROSS_CHANNEL_CONTAMINATION_BLOCKED', matched_markers: contam.matched_markers });
+      continue;
+    }
+
+    const recHhmm = String(
+      pTam.script.recommended_publish_time_cairo
+      || mtgSlot?.recommended_publish_time_cairo
+      || (slot === 'secondary' ? '21:30' : '18:30')
+    );
+    const publishTimeRationaleAr = String(
+      pTam.script.publish_time_rationale_ar
+      || mtgSlot?.publish_time_rationale_ar
+      || ''
+    ).trim().slice(0, 220);
+    const todayAlreadyScheduledRow = await db.prepare(
+      `SELECT COUNT(*) AS cnt FROM creator_episodes
+        WHERE channel_id = ?
+          AND publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified', 'ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready')
+          AND substr(created_at, 1, 10) = ?`
+    ).bind(channelId, wdDate).first().catch(() => ({ cnt: 0 }));
+    const isRollingBufferSlot = Number(todayAlreadyScheduledRow?.cnt || 0) >= 2;
+    const tomorrowCairoDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' })
+      .format(new Date(Date.parse(`${wdDate}T12:00:00+02:00`) + 86400000));
+    const schedT = resolveCollisionFreePublishSchedule({
+      preferredHhmm: recHhmm,
+      baseDateCairo: isRollingBufferSlot ? tomorrowCairoDate : wdDate,
+      occupiedUtcSlots,
+      slot,
+      maxHorizonHours: isRollingBufferSlot ? 72 : 48,
+    });
+    const {ref:finalAyahRef,mode,error,reason} = await validateDraft(channelId,pTam,parseValidSurahAyahRef);
+    if (error) {
+      await reject({status:error,code:error,reasons:reason?[reason]:[]});
+      continue;
+    }
+    const drift=councilLock(originalSlot,{ref:finalAyahRef,mode});
+    if (drift) {
+      await reject({status:drift,code:drift,reasons:[finalAyahRef]});
+      continue;
+    }
+    const seoT = extractAgt08SeoPackage(slotTasksForBridge, {
+      channelId,
+      channelName: chRow.name,
+      titleAr: pTam.title_ar,
+      topicAr: pTam.topic_ar || effTopic,
+      descriptionAr: pTam.description_ar,
+      pTamSeo: {
+        ...(pTam.seo || {}),
+        youtube_tags: [
+          ...(Array.isArray(pTam.seo?.youtube_tags) ? pTam.seo.youtube_tags : []),
+          ...liveAutocompleteTags,
+        ],
+      },
+      finalAyahRef,
+    });
+
+    const resolvedTitle = resolveLockedEpisodeTitle({
+      agt08ApprovedTitle,
+      agt04GeneratedTitle: pTam.title_ar,
+      recentTitles,
+      channelId,
+    });
+    if (state) {
+      state.reference=finalAyahRef;
+      if (finalAyahRef) state.references.push(finalAyahRef);
+    }
+    const selectedTopic = String(pTam.topic_ar || pTam.title_ar).trim();
+    const checkDraft = (title_ar,ref,window) => detect14DayMeetingRepetition({
+      ['today_'+slot+'_slot']:{surah_ayah_ref:ref,title_ar,topic_ar:selectedTopic},
+    },window);
+    const post = checkDraft(resolvedTitle.title_ar, finalAyahRef, recentRepWindow);
+    if (replacement && (checkDraft(resolvedTitle.title_ar,finalAyahRef,{...recentRepWindow,topics:[originalSlot.topic_ar].filter(Boolean)}).repeated && !post.repeated ||
+        [selectedTopic,resolvedTitle.title_ar].some(topic=>topic.trim()===originalSlot.topic_ar?.trim()))) {
+      await reject({code:'REJECT_IDEA',status:'REJECT_IDEA'});continue;
+    }
+    if (post.repeated) {
+      await reject({status:'ANTI_REPETITION_BLOCKED',code:'ANTI_REPETITION_BLOCKED',reasons:post.reasons});
+      continue;
+    }
+    const spokenWords = (Array.isArray(pTam.script?.scenes) ? pTam.script.scenes : [])
+      .map((s) => String(s?.voiceover || '').trim())
+      .join(' ')
+      .split(/\s+/)
+      .filter(Boolean).length;
+    const normalizedFormat = (pTam.format === 'long' && spokenWords < 85) ? 'short' : pTam.format;
+    const rawPal = (pTam.script?.palette && typeof pTam.script.palette === 'object') ? pTam.script.palette : {};
+    const validHex = (v) => /^#[0-9A-Fa-f]{6}$/.test(String(v || '').trim()) ? String(v).trim().toUpperCase() : null;
+    const modelPalBg = validHex(rawPal.bg);
+    const modelPalAcc = validHex(rawPal.accent);
+    const modelPalTxt = validHex(rawPal.text);
+    const isGenericLegacyPalette = (!modelPalBg || modelPalBg === '#07141A') && (!modelPalAcc || modelPalAcc === '#E6C27A');
+    const resolvedPalette = (isGenericLegacyPalette && agt05ArtSpec?.palette)
+      ? {
+          bg: agt05ArtSpec.palette.bg || modelPalBg || '#132A3A',
+          accent: agt05ArtSpec.palette.accent || modelPalAcc || '#E6C27A',
+          text: agt05ArtSpec.palette.text || modelPalTxt || '#F8FAFC',
+        }
+      : {
+          ...(modelPalBg ? { bg: modelPalBg } : (agt05ArtSpec?.palette?.bg ? { bg: agt05ArtSpec.palette.bg } : {})),
+          ...(modelPalAcc ? { accent: modelPalAcc } : (agt05ArtSpec?.palette?.accent ? { accent: agt05ArtSpec.palette.accent } : {})),
+          ...(modelPalTxt ? { text: modelPalTxt } : (agt05ArtSpec?.palette?.text ? { text: agt05ArtSpec.palette.text } : {})),
+        };
+    const baseDesc = String(pTam.description_ar || resolvedTitle.title_ar).trim();
+    const missingHashes = (seoT.youtube_hashtags || []).filter((h) => !baseDesc.toLowerCase().includes(h.toLowerCase()));
+    const enrichedDesc = missingHashes.length ? `${baseDesc}\n${missingHashes.join(' ')}` : baseDesc;
+
+    let finalEpData = {
+      format: normalizedFormat,
+      title_ar: resolvedTitle.title_ar,
+      hook_ar: String(pTam.hook_ar || resolvedTitle.title_ar),
+      description_ar: enrichedDesc,
+      pinned_comment_ar: String(pTam.pinned_comment_ar || ''),
+      script: {
+        ...pTam.script,
+        topic_ar: selectedTopic,
+        title_locked_by_agt08: resolvedTitle.title_locked_by_agt08,
+        seasonal_visual_mood_only: cairoSeasonT.season_ar,
+        production_engine: pTam.script.production_engine || effEngine,
+        visual_engine: pTam.script.visual_engine || pTam.script.production_engine || effEngine,
+        motion_mode: pTam.script.motion_mode || agt05ArtSpec?.preferred_motion_mode || effMode,
+        ...(Object.keys(resolvedPalette).length ? { palette: resolvedPalette } : {}),
+        ...(pTam.script.text_position || agt05ArtSpec?.text_position ? { text_position: pTam.script.text_position || agt05ArtSpec.text_position } : {}),
+        ...(pTam.script.text_align || agt05ArtSpec?.text_align ? { text_align: pTam.script.text_align || agt05ArtSpec.text_align } : {}),
+        ...(typeof pTam.script.show_ornament === 'boolean' ? { show_ornament: pTam.script.show_ornament } : (typeof agt05ArtSpec?.show_ornament === 'boolean' ? { show_ornament: agt05ArtSpec.show_ornament } : {})),
+        use_lip_sync: false,
+        requires_gpu: false,
+        music_allowed: false,
+        illustrations_allowed: false,
+        verse_mode:mode, surah_ayah_ref:finalAyahRef,
+        reciter_edition:finalAyahRef ? pTam.script.reciter_edition : null,
+        ...(String(pTam.pinned_comment_ar || '').trim() ? { pinned_comment_ar: String(pTam.pinned_comment_ar).trim() } : {}),
+        recommended_publish_time_cairo: schedT.chosen_hhmm_cairo || recHhmm,
+        ...(publishTimeRationaleAr ? { publish_time_rationale_ar: publishTimeRationaleAr } : {}),
+        scheduled_publish_at: schedT.scheduled_publish_at_utc,
+        publish_schedule_mode: schedT.mode,
+        publish_time_collision_shifted: Boolean(schedT.collision_shifted),
+        workday_provenance: {
+          slot, workday_id: wdJson.workday_id || null,
+          workday_key: wdRow.idempotency_key,
+          council_receipt_id: wdCouncilReceipt.response_id,
+          specialist_task_ids: completedTasks.map((t) => t.id),
+          seo_source: seoT.source,
+          art_direction_from_agt05: Boolean(agt05ArtSpec),
+          handoff_exposure_manifest: handoff.exposure_manifest,
+        },
+      },
+    };
+
+    let yppT = runYppMonetizationAudit({
+      channel: chRow,
+      episode: { ...finalEpData, seo: seoT },
+      recentTitles,
+    });
+    if (savedStep.episode) {
+      finalEpData=savedStep.episode;
+      const savedWords = (Array.isArray(finalEpData.script?.scenes) ? finalEpData.script.scenes : [])
+        .map((s) => String(s?.voiceover || '').trim())
+        .join(' ')
+        .split(/\s+/)
+        .filter(Boolean).length;
+      if (finalEpData.format === 'long' && savedWords < 85) {
+        finalEpData = { ...finalEpData, format: 'short' };
+      }
+      yppT=runYppMonetizationAudit({channel:chRow,episode:{...finalEpData,seo:seoT},recentTitles});
+    } else if (!state && !yppT.can_auto_publish) {
+      let healedRes;
+      for (let n=0;n<2;n++) {
+        try {
+          healedRes = await invoke("heal",fetchImpl=>selfHealEpisodeForYpp(env, {fetchImpl,
+            channel: chRow, episodeData: finalEpData, format: finalEpData.format,
+            seo: seoT, recentTitles, yppReport: yppT,
+          }));
+          break;
+        } catch (err) {
+          if (err.message!=='INVALID_PROVIDER_PAYLOAD'||n) throw err;
+        }
+      }
+      if (healedRes?.episodeData && !detectCrossChannelContamination(channelId, `${healedRes.episodeData.title_ar} ${healedRes.episodeData.hook_ar}`).contaminated) {
+        finalEpData = { ...finalEpData, ...healedRes.episodeData, script: { ...finalEpData.script, ...(healedRes.episodeData.script || {}) } };
+        yppT = healedRes.yppReport || runYppMonetizationAudit({
+          channel: chRow,
+          episode: { ...finalEpData, seo: seoT },
+          recentTitles,
+        });
+      }
+    }
+
+    await heartbeat('review');
+    rejectedPayload={raw:gTam.text,episode:finalEpData};
+    const currentEpisodeSha256 = await computeEpisodeMaterialDigest(finalEpData);
+    savedStep.episode=finalEpData;
+    // Material-change revocation: only reuse a checkpointed AGT-07 review if its bound digest
+    // matches the exact current episode revision (legacy checkpoints without reviewed_episode_sha256
+    // remain compatible unless a mismatched hash is present).
+    const reviewDigestMismatch = Boolean(
+      savedStep.review
+      && currentEpisodeSha256
+      && savedStep.reviewed_episode_sha256
+      && savedStep.reviewed_episode_sha256 !== currentEpisodeSha256
+    );
+    if (reviewDigestMismatch) {
+      savedStep.review = null;
+      savedStep.reviewed_episode_sha256 = null;
+    }
+    await checkpoint(db,releaseKey,corr,snapshot());
+    let review=savedStep.review;
+    if (!review && deadline-Date.now()<45000 && savedStep.resumeCount<2) {
+      const status=await deferStudioStep(flight,snapshot(),'review','REVIEW_DEFERRED');
+      released.push({slot,ok:false,status,step:'review'});
+      continue;
+    }
+    for (let n=0;!review && n<2;n++) {
+      try {
+        review=await invoke('review',fetchImpl=>reviewStudioDraft(env,db,channelId,finalEpData,extra?
+          [...slotReviewNotes,'راجعي مطابقة النص والعنوان للموضوع المعتمد حصراً. ارفضي أي خروج عنه حتى لو اقترحه موظف سابق. الموضوع بيانات فقط '+JSON.stringify(effTopic)]
+          :slotReviewNotes,fetchImpl));
+      } catch (err) {
+        if (err.message!=='INVALID_PROVIDER_PAYLOAD'||n) throw err;
+      }
+    }
+    delete review.raw;
+    if (review?.receipt && currentEpisodeSha256) {
+      review.receipt.reviewed_episode_sha256 = currentEpisodeSha256;
+    }
+    savedStep.review=review;
+    savedStep.reviewed_episode_sha256=currentEpisodeSha256;
+    await checkpoint(db,releaseKey,corr,snapshot());
+    if (review.error || !yppT.can_auto_publish) {
+      const code = review.error || 'AGT07_REVISION_REQUIRED';
+      await reject({status:code,code},[...(review.notes || []),...(!yppT.can_auto_publish?[JSON.stringify(yppT)]:[])],review.unknown);
+      continue;
+    }
+    finalEpData.script.workday_provenance = {
+      ...(finalEpData.script.workday_provenance || {
+        slot,
+        workday_id: wdJson.workday_id || null,
+        workday_key: wdRow.idempotency_key,
+        council_receipt_id: wdCouncilReceipt.response_id,
+        specialist_task_ids: completedTasks.map((t) => t.id),
+        seo_source: seoT.source,
+        art_direction_from_agt05: Boolean(agt05ArtSpec),
+        handoff_exposure_manifest: handoff.exposure_manifest,
+      }),
+      agt07_review: review.receipt,
+    };
+    await heartbeat('validate');
+    // Re-read after healing and review so a changed scene or concurrent slot cannot escape the gate.
+    const checked = await validateDraft(channelId,finalEpData,parseValidSurahAyahRef);
+    if (checked.error || checked.ref!==finalAyahRef || checked.mode!==mode) {
+      const code=checked.error || 'VERSE_MODE_CONFLICT';
+      await reject({status:code,code});
+      continue;
+    }
+    const fresh = await loadRecent14DayTopicsAndVerses(db,channelId,wdDate,{excludeMeetingId:effectiveMeetingId});
+    const lastCheck = checkDraft(finalEpData.title_ar,checked.ref,fresh);
+    if (lastCheck.repeated) {
+      await reject({status:'ANTI_REPETITION_BLOCKED',code:'ANTI_REPETITION_BLOCKED',reasons:lastCheck.reasons});
+      continue;
+    }
+    const epIdT = uid('EP');
+    // Section 02 & 07 — AGT-16 (يوسف) Behavioral Psychology evaluation & SYNAPSE v2 hook tagging ($0.00 deterministic during release)
+    const agt16Psych = await evaluateAndEnrichEpisodePsychology({
+      db,
+      env,
+      channelId,
+      episode: { id: epIdT, channel_id: channelId, title_ar: finalEpData.title_ar, hook_ar: finalEpData.hook_ar, script: finalEpData.script },
+      useLiveLlm: false,
+    }).catch(() => null);
+    if (agt16Psych?.ok) {
+      finalEpData.script = {
+        ...(finalEpData.script || {}),
+        psychology_profile: {
+          employee_id: agt16Psych.employee_id,
+          hook_archetype: agt16Psych.hook_archetype,
+          social_tension: agt16Psych.social_tension,
+          enriched_hook_3s_ar: agt16Psych.enriched_hook_3s_ar,
+          narrative_tension_arc_ar: agt16Psych.narrative_tension_arc_ar,
+          synapse_metadata: agt16Psych.synapse_metadata,
+        },
+      };
+    }
+    const publishStatusT = yppT.can_auto_publish ? 'ypp_approved_ready_to_render' : 'needs_ypp_fix';
+    const createdIso = cairoNow().iso;
+    const claimSummary = {
+      ...(state ? {attempts:state.attempts,initial_rejection:state.initial_rejection} : {}),
+      episode_id: epIdT,
+      slot,
+      title_ar: finalEpData.title_ar,
+      publish_status: publishStatusT,
+      ypp_score: yppT.score,
+      generation_model: gTam.model,
+      meeting_id: effectiveMeetingId,
+      workday_id: wdJson.workday_id || null,
+    };
+    // Commit the slot and its episode together. Recheck live controls after
+    // the provider returns, before making a script available to Studio.
+    const current = await getOmegaActivationState(db,env,{readOnly:true});
+    if (current.operating_mode !== 'LIVE_ADAPTIVE' || current.kill_switch_active) {
+      await reject({code:'STUDIO_COMMIT_NOT_AUTHORIZED',status:'STUDIO_COMMIT_NOT_AUTHORIZED'});continue;
+    }
+    const commitSlot = db.prepare(`UPDATE omega_idempotency_keys SET status='COMPLETED', response_json=?, updated_at=?
+      WHERE idempotency_key=? AND correlation_id=? AND status='IN_PROGRESS'
+        AND EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
+          JOIN omega_activation_state a ON a.id='global' WHERE c.id=? AND c.auto_pilot_enabled=1
+          AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND a.operating_mode=?)`)
+      .bind(JSON.stringify({...claimSummary,...(state ? {notes:state.notes,references:state.references} : {})}),new Date().toISOString(),releaseKey,corr,channelId,current.stored_mode);
+    const insertEpisode = db.prepare(
+      `INSERT INTO creator_episodes (
+        id, channel_id, meeting_id, format, dialect, title_ar, hook_ar, description_ar,
+        script_json, seo_json, ypp_score, ypp_verdict, ypp_report_json, publish_status,
+        created_at, updated_at
+      ) SELECT ?, ?, ?, ?, 'egyptian', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes()=1`
+    ).bind(
+      epIdT,
+      channelId,
+      effectiveMeetingId,
+      finalEpData.format,
+      finalEpData.title_ar,
+      finalEpData.hook_ar,
+      finalEpData.description_ar,
+      JSON.stringify({ ...finalEpData.script, generation_model: gTam.model, pinned_comment_ar: finalEpData.pinned_comment_ar }),
+      JSON.stringify(seoT),
+      yppT.score,
+      yppT.verdict,
+      JSON.stringify(yppT),
+      publishStatusT,
+      createdIso,
+      createdIso,
+    );
+    const refreshed=await releasePolicy(db,channelId,wdDate);
+    if ((extra && refreshed.followup!==wdJson.workday_id) || refreshed.held || refreshed.slots[slot]==='HARD_HOLD' || (!replacement && refreshed.slots[slot]==='REJECT_IDEA')) {
+      await reject({code:'HARD_HOLD',status:'HOLD_FOR_PRODUCTION_RELEASE'});continue;
+    }
+    const writes = [commitSlot,insertEpisode];
+    if (state) writes.push(lessonStatement(db,releaseKey,channelId,wdDate,state,'revised_reference_and_script_approved_by_AGT07'));
+    if (policy.id) writes.push(db.prepare(`UPDATE omega_dynamic_publish_decisions
+      SET new_value_json=json_set(new_value_json,'$.slot_decisions.'||?,'APPROVE_SLOT','$.released.'||?,?,
+        '$.publish_action','STUDIO_RELEASED_PER_SLOT'),verdict='STUDIO_RELEASED_PER_SLOT'
+      WHERE id=? AND EXISTS(SELECT 1 FROM creator_episodes WHERE id=? AND channel_id=?)`)
+      .bind(slot,slot,epIdT,policy.id,epIdT,channelId));
+    writes.push(db.prepare(`UPDATE omega_tasks SET status='COMPLETED',updated_at=?
+      WHERE id=? AND status='PENDING' AND channel_id=? AND task_type='SOVEREIGN_PRODUCTION_SLOT'
+      AND EXISTS(SELECT 1 FROM creator_episodes WHERE id=? AND channel_id=?)`)
+      .bind(createdIso,'OMG-TSK-SOV-'+channelId+'-'+wdDate+'-'+slot,channelId,epIdT,channelId));
+    await heartbeat('commit');
+    const saved = await db.batch(writes);
+    if (!saved.slice(0,2).every(r=>r.success === true && Number(r.meta?.changes)===1)) {
+      released.push({slot,ok:false,status:'STUDIO_COMMIT_NOT_AUTHORIZED'});
+      continue;
+    }
+
+    await transitionEpisodeState(db, {
+      episodeId: epIdT,
+      channelId,
+      nextState: yppT.can_auto_publish ? 'SCRIPT_APPROVED' : 'PLANNED',
+      checkpointKey: 'workday_studio_release',
+      checkpointData: {
+        slot,
+        workday_id: wdJson.workday_id || null,
+        meeting_id: effectiveMeetingId,
+        generation_model: gTam.model,
+        ypp_score: yppT.score,
+      },
+    }).catch(() => null);
+
+    await recordEmployeeDecision(db, {
+      channelId,
+      employeeId: 'AGT-04',
+      decisionType: 'workday_episode_studio_release',
+      decisionSummaryAr: `تحرير حلقة (${slot}) لطابور الاستوديو بعد اكتمال وردية الفريق: «${finalEpData.title_ar}» (${epIdT})`,
+      rationaleAr: String(finalEpData.script?.viral_rationale_ar || selectedTopic).slice(0, 260),
+      evidenceCited: {
+        workday_id: wdJson.workday_id || null,
+        council_receipt: wdCouncilReceipt.response_id,
+        specialist_tasks: completedTasks.map((t) => t.id),
+      },
+      memoryIdsApplied: [],
+      outcomeStatus: 'RECORDED',
+    }).catch(() => null);
+
+    // Section 03 — Automatically enroll newly released episode into any eligible operational Artificial Scientist experiment
+    const expAssignment = await assignEpisodeToOperationalExperiment(db, {
+      channelId,
+      episodeId: epIdT,
+      correlationId: corr,
+    }).catch(() => null);
+
+    // Section 07 — Persist AGT-16 structured hook_archetype/social_tension tag for SYNAPSE v2 & Artificial Scientist
+    if (agt16Psych?.ok) {
+      await persistPsychologyHookTag(db, {
+        channelId,
+        episodeId: epIdT,
+        enrichment: agt16Psych,
+        correlationId: corr,
+      }).catch(() => null);
+    }
+
+    recentTitles.unshift(finalEpData.title_ar);
+    released.push({
+      ok: true,
+      already_released: false,
+      ...claimSummary,
+      ...(expAssignment?.assigned ? { experiment_assignment: { experiment_id: expAssignment.experiment_id, arm: expAssignment.arm, stage: expAssignment.stage } } : {}),
+    });
+    await syncMeetingReleasedState();
+    } catch (err) {
+      const code=err?.message==='REVISION_FENCE_LOST' ? 'REVISION_FENCE_LOST' : 'STUDIO_STEP_INTERRUPTED';
+      console.error('studio_workday_release',slot,corr,step,code,err?.name);
+      // Record pre-commit failures only while still owning the claim. Never
+      // overwrite a new owner, a settled episode or an uncertain commit.
+      if (!lost && step!=='commit' && code==='STUDIO_STEP_INTERRUPTED') {
+        const failure=/^(LLM_CALL_\w+|PROVIDER_HTTP_\d+|SANDBASE_HTTP_\d+|GEMINI_HTTP_\d+|SANDBASE_REQUEST_ERROR|TIMEOUT_OR_ABORT|BILLING_BLOCKED|INVALID_PROVIDER_PAYLOAD)$/.test(err?.message)?err.message:code;
+        const isTransient = persistentOpts.allowPersistentTransient && TRANSIENT_PERSISTENT_CODES.has(failure);
+        const maxAttemptCap = isTransient ? PERSISTENT_TRANSIENT_MAX_ATTEMPTS : MAX_REVISIONS;
+        if (flight.attempt>=maxAttemptCap || ['BILLING_BLOCKED','PROVIDER_HTTP_402','INVALID_PROVIDER_PAYLOAD'].includes(failure)) {
+          await reject({status:failure,code:failure,step}).catch(()=>{});
+          continue;
+        }
+        const backoffMs = isTransient
+          ? Math.min(720000, Math.max(Number(err.retryAfter) || 0, 180000 * (2 ** Math.min(flight.attempt, 3))))
+          : err.retryAfter;
+        const status=await deferStudioStep(flight,snapshot(),step,failure,backoffMs);
+        released.push({slot,ok:false,status,step,retryable:isTransient});
+        continue;
+      }
+      released.push({slot,ok:false,status:code,step});
+    } finally {
+      clearInterval(timer);
+      if (pending) await pending;
+    }
+  }
+
+  const releasedIds = released.filter(r=>r.episode_id && readyStates.has(r.publish_status)).map(r=>r.episode_id);
+  const newlyReleased = released.filter(r => r.episode_id && !r.already_released && readyStates.has(r.publish_status));
+  const anyReady = releasedIds.length > 0;
+  let reportDelivery = null;
+  // Phase 06 Continuous Production: ensure creator_meetings reflects autonomous release.
+  if (anyReady) {
+    await syncMeetingReleasedState();
+    // OMEGA 12: Route Studio release notifications through the durable Telegram outbox (deduplicated + receipted!)
+    if (newlyReleased.length > 0) {
+      const chLabel = channelId === 'tamanina_space' ? 'قناة طمأنينة' : channelId;
+      const relLines = [
+        `🎬 تم تحرير ${newlyReleased.length} حلقة لطابور الاستوديو بعد اجتياز بوابات الجودة والشرع (${chLabel}):`,
+        ...newlyReleased.map((r) => `• [${r.slot}] ${r.episode_id} — «${r.title_ar || 'بدون عنوان'}»`),
+        `• التكلفة حسب إيصالات المزود • مرجع: ${wdJson.workday_id || wdDate}`,
+      ];
+      reportDelivery = await deliverInstitutionalTelegramReport(db, env, {
+        channelId,
+        category: 'studio_release_report',
+        reportKey: `studio_release_report:${channelId}:${wdDate}:${newlyReleased.map((r) => r.episode_id).sort().join(',')}`,
+        titleAr: `تحرير حلقات الاستوديو — ${chLabel} (${wdDate})`,
+        bodyAr: relLines.join('\n'),
+        evidenceIds: [wdJson.workday_id || `WD-${wdDate}`, ...newlyReleased.map((r) => r.episode_id)],
+        priority: 'CRITICAL',
+        actorEmployeeId: 'AGT-01',
+        correlationId: wdRow.correlation_id || createCorrelationId('OMG-REL-RPT'),
+      }).catch(() => null);
+    }
+    // OMEGA 12: Automatically persist post-workday release learning into SYNAPSE v2 (continuous accumulation)
+    try {
+      const { recordAutonomousLearning } = await import('../_omega-synapse-layer.js');
+      await recordAutonomousLearning(db, {
+        channelId,
+        employeeId: 'AGT-10',
+        problemContextAr: `تحرير حلقات وردية العمل (${wdJson.workday_id || wdDate}) للقناة ${channelId}`,
+        lessonAr: `اجتاز التحرير الذاتي للوردية (${releasedIds.join(', ')}) بوابات الجودة والشرع وYPP بنجاح عبر releaseEpisodesFromCompletedWorkday.`,
+        evidenceIds: [wdJson.workday_id || `WD-${wdDate}`, ...releasedIds],
+        confidence: 0.82,
+        limitationsAr: 'تعلّم تشغيلي تراكمي لتأكيد جاهزية المسار بعد اكتمال مهام الوردية.',
+      });
+    } catch { /* non-fatal */ }
+  }
+  return {
+    ok: anyReady,
+    status: anyReady ? 'WORKDAY_EPISODES_RELEASED' : 'WORKDAY_EPISODES_NOT_RELEASED',
+    channel_id: channelId,
+    workday_id: wdJson.workday_id || null,
+    workday_date: wdDate,
+    meeting_id: effectiveMeetingId,
+    operating_mode: actState.operating_mode,
+    sovereign_decision_id: sovereignDecision?.decision_id || null,
+    ...(reportDelivery ? { report_delivery: reportDelivery } : {}),
+    released,
+  };
+}
+

@@ -1,0 +1,215 @@
+/**
+ * P2Media Clean Architecture — Episode Metadata, SEO, Schedule & Modesty Guards (Application)
+ * ===========================================================================================
+ */
+
+import {
+  detectCrossChannelContamination,
+  detectReligiousModestyViolation,
+} from '../../_creator-core.js';
+import { buildScheduledPublishAtIso } from '../../_audience-intelligence.js';
+
+export const isProduction = env => String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
+export const productionChannelPaused = () => ({
+  ok: false, skipped: true, status: 'STUDIO_CHANNEL_NOT_ACTIVE', retryable: false, episode: null,
+});
+export const councilReleaseBlocked = () => ({
+  ok: false, status: 'COUNCIL_STUDIO_RELEASE_UNVERIFIED', retryable: false, episode: null,
+});
+
+
+export function resolveLockedEpisodeTitle({ agt08ApprovedTitle = '', agt04GeneratedTitle = '', recentTitles = [], channelId = 'tamanina_space' } = {}) {
+  const locked = String(agt08ApprovedTitle || '').trim().slice(0, 72);
+  const generated = String(agt04GeneratedTitle || '').trim().slice(0, 72);
+  if (!locked) return { title_ar: generated, title_locked_by_agt08: false };
+  const norm = (s) => String(s || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+  const isDup = (Array.isArray(recentTitles) ? recentTitles : []).some((t) => norm(t) === norm(locked));
+  const contam = detectCrossChannelContamination(channelId, locked);
+  if (isDup || contam?.contaminated) {
+    return { title_ar: generated || locked, title_locked_by_agt08: false };
+  }
+  return { title_ar: locked, title_locked_by_agt08: true };
+}
+
+/**
+ * Creative & SEO Bridge (AGT-08 آدم):
+ * Extracts researched, policy-safe YouTube tags & hashtags from:
+ *   1) Explicit structured `pTamSeo` (`youtube_tags`, `youtube_hashtags`, `tiktok_hashtags`),
+ *   2) Verbatim `AGT-08` workday deliverables (`تاغز:` / `الوسوم:` / `#hashtags`),
+ *   3) Hashtags in `descriptionAr`, plus canonical channel/Quran anchors when applicable.
+ * Automatically strips misleading reality tags (e.g. `قصص واقعية`) on fictional/illustrative stories
+ * and filters any cross-channel contamination while staying within YouTube's 15-tag / 450-char budget.
+ */
+export function extractAgt08SeoPackage(completedTasks = [], {
+  channelId = 'tamanina_space',
+  channelName = 'مساحة طمأنينة',
+  titleAr = '',
+  topicAr = '',
+  descriptionAr = '',
+  pTamSeo = null,
+  finalAyahRef = null,
+} = {}) {
+  const isFictional = /(?:قصة\s+خيالية|توضيحية|خيالية\s+توضيحية|غير\s+حقيقية|حكاية\s+جار|أبو\s+سيد|النجّار)/i.test(`${descriptionAr} ${titleAr} ${topicAr}`) || (channelId === 'tamanina_space' && !/(?:موثّق[ةه]|سيرة\s+الصحابي|تاريخ\s+موثق)/i.test(`${descriptionAr} ${titleAr}`));
+  const misleadingRealityRe = /(?:قصص\s+واقعية|قصة\s+حقيقية|قصص\s+من\s+الواقع|واقعية\s+مؤثرة|حقيقية\s+مؤثرة)/i;
+  const cleanTag = (raw) => String(raw || '')
+    .replace(/^[#•\-–—*0-9.)\s]+/, '')
+    .replace(/[*«»"'`]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+  const cleanHashtag = (raw) => {
+    const body = String(raw || '')
+      .replace(/^#+/, '')
+      .replace(/[^\p{L}\p{N}_]/gu, '')
+      .trim()
+      .slice(0, 38);
+    return body.length >= 2 ? `#${body}` : '';
+  };
+
+  const agt08Tasks = (Array.isArray(completedTasks) ? completedTasks : [])
+    .filter((t) => (t?.data?.owner_role_id || t?.data?.artifact?.employee_id || t?.owner_role_id || '') === 'AGT-08')
+    .sort((a, b) => Number(b?.data?.ordinal || b?.ordinal || 0) - Number(a?.data?.ordinal || a?.ordinal || 0));
+
+  const rawTags = [];
+  const rawHashtags = [];
+
+  if (Array.isArray(pTamSeo?.youtube_tags)) rawTags.push(...pTamSeo.youtube_tags);
+  if (Array.isArray(pTamSeo?.youtube_hashtags)) rawHashtags.push(...pTamSeo.youtube_hashtags);
+
+  for (const t of agt08Tasks) {
+    const txt = String(t?.data?.artifact?.text_ar || t?.artifact?.text_ar || '');
+    const tagBlock = txt.match(/\*{0,2}(?:تاغز|التاغز|الوسوم|وسوم|الكلمات المفتاحية|كلمات مفتاحية|Tags)\s*[:：]\*{0,2}\s*([^\n]+(?:\n(?![#*]{1,3}\s|\*{2})[^\n]+){0,2})/i);
+    if (tagBlock && tagBlock[1]) {
+      for (const piece of tagBlock[1].split(/[,،|•\n]+/)) {
+        if (piece.trim()) rawTags.push(piece);
+      }
+    }
+    for (const m of txt.matchAll(/#[\p{L}\p{N}_]{2,36}/gu)) {
+      rawHashtags.push(m[0]);
+    }
+  }
+  for (const m of String(descriptionAr || '').matchAll(/#[\p{L}\p{N}_]{2,36}/gu)) {
+    rawHashtags.push(m[0]);
+  }
+
+  // Always preserve canonical brand anchor + Quran anchor (high priority) when AYAH_ANCHORED
+  if (channelName) rawTags.unshift(channelName);
+  const brandHash = cleanHashtag(String(channelName || '').replace(/\s+/g, '_'));
+  const priorityHashes = [];
+  if (brandHash) priorityHashes.push(brandHash);
+  if (finalAyahRef) {
+    rawTags.push('القرآن الكريم', 'تلاوة خاشعة');
+    priorityHashes.push('#القرآن_الكريم');
+  }
+  const orderedRawHashtags = [...priorityHashes, ...rawHashtags, '#shorts'];
+
+  // If topicAr has clean Arabic words and tags are still sparse, derive 2 concise topic phrases safely
+  if (rawTags.length < 4 && topicAr) {
+    const topicClean = cleanTag(topicAr.replace(/[…،.:!?]/g, ' '));
+    if (topicClean.length >= 4) rawTags.push(topicClean);
+  }
+
+  const seenTags = new Set();
+  const youtubeTags = [];
+  let totalChars = 0;
+  for (const r of rawTags) {
+    const tag = cleanTag(r);
+    if (!tag || tag.length < 2) continue;
+    if (isFictional && misleadingRealityRe.test(tag)) continue;
+    if (detectCrossChannelContamination(channelId, tag)?.contaminated) continue;
+    const key = tag.toLowerCase();
+    if (seenTags.has(key)) continue;
+    if (youtubeTags.length >= 15 || (totalChars + tag.length + 1) > 450) break;
+    seenTags.add(key);
+    youtubeTags.push(tag);
+    totalChars += tag.length + 1;
+  }
+
+  const seenHashes = new Set();
+  const youtubeHashtags = [];
+  for (const r of orderedRawHashtags) {
+    const h = cleanHashtag(r);
+    if (!h) continue;
+    if (isFictional && misleadingRealityRe.test(h.replace(/_/g, ' '))) continue;
+    if (detectCrossChannelContamination(channelId, h.replace(/_/g, ' '))?.contaminated) continue;
+    const key = h.toLowerCase();
+    if (seenHashes.has(key)) continue;
+    if (youtubeHashtags.length >= 5) break;
+    seenHashes.add(key);
+    youtubeHashtags.push(h);
+  }
+  if (!youtubeHashtags.some((h) => h.toLowerCase() === '#shorts')) {
+    if (youtubeHashtags.length >= 5) youtubeHashtags[4] = '#shorts';
+    else youtubeHashtags.push('#shorts');
+  }
+
+  const tiktokHashtags = youtubeHashtags.filter((h) => h.toLowerCase() !== '#shorts').slice(0, 5);
+  return {
+    youtube_tags: youtubeTags.length ? youtubeTags : [channelName || 'مساحة طمأنينة'],
+    youtube_hashtags: youtubeHashtags,
+    tiktok_hashtags: tiktokHashtags,
+    source: (Array.isArray(pTamSeo?.youtube_tags) && pTamSeo.youtube_tags.length > 0)
+      ? 'pod_structured_seo'
+      : (agt08Tasks.length > 0 ? 'agt08_workday_bridge' : 'channel_baseline'),
+  };
+}
+
+/**
+ * Creative Art-Direction Bridge (AGT-05 يارا + AGT-15 مالك):
+ * Extracts explicit hex palette (`bg`, `accent`, `text`) and layout/typography directives
+ * (`text_position`, `text_align`, `show_ornament`) authored by AGT-05 / AGT-15 during the workday
+ * so Studio rendering actually executes their visual direction instead of copying a fixed template.
+ */
+
+export function resolveCollisionFreePublishSchedule({
+  preferredHhmm = '',
+  baseDateCairo = '',
+  occupiedUtcSlots = [],
+  slot = 'primary',
+  maxHorizonHours = 48,
+} = {}) {
+  const occupied = new Set(
+    (Array.isArray(occupiedUtcSlots) ? occupiedUtcSlots : [])
+      .map((iso) => String(iso || '').trim().slice(0, 16))
+      .filter((s) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s))
+  );
+  const cleanHm = (raw) => {
+    const m = String(raw || '').trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+    return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
+  };
+  const primaryChoice = cleanHm(preferredHhmm) || (slot === 'secondary' ? '21:30' : '18:30');
+  const [baseH, baseM] = primaryChoice.split(':').map(Number);
+  const shiftMinutes = [0, 180, 120, -120, 240, 360, -180];
+  let fallbackSched = null;
+  for (const delta of shiftMinutes) {
+    const totalMin = ((baseH * 60 + baseM + delta) % 1440 + 1440) % 1440;
+    const candHhmm = `${String(Math.floor(totalMin / 60)).padStart(2, '0')}:${String(totalMin % 60).padStart(2, '0')}`;
+    const sched = buildScheduledPublishAtIso(candHhmm, {
+      baseDateCairo,
+      rollToNextDay: true,
+      maxHorizonHours,
+    });
+    if (!fallbackSched) fallbackSched = { ...sched, chosen_hhmm_cairo: candHhmm, collision_shifted: false };
+    const key = String(sched.scheduled_publish_at_utc || '').slice(0, 16);
+    if (key && !occupied.has(key)) {
+      return { ...sched, chosen_hhmm_cairo: candHhmm, collision_shifted: delta !== 0 };
+    }
+  }
+  return fallbackSched;
+}
+
+
+export function enforceTamaninaReligiousModestyGate(episodePayload = {}, channelId = 'tamanina_space') {
+  const check = detectReligiousModestyViolation(episodePayload, { channelId });
+  if (check.blocked) {
+    return {
+      ok: false,
+      status: 'BLOCKED',
+      code: 'POLICY_RELIGIOUS_MODESTY_GUARD',
+      matched_terms: check.matched_terms,
+      reason_ar: check.reason_ar,
+    };
+  }
+  return { ok: true, status: 'ALLOWED', code: null, matched_terms: [] };
+}
+
