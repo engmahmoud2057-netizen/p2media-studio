@@ -2386,8 +2386,8 @@ async function executePublicNumericTask(db, env = {}, {
             jsonMode: emergencyJsonMode,
             thinkingLevel: 'low',
             fetchImpl,
-            // Keep 'low' thinking so Council 16-word-per-field constraints are respected, while capping probe to 18s without double-retry!
-            maxTimeoutMs: hasBackupGeminiKeys ? 18000 : null,
+            // Keep 'low' thinking so Council 16-word-per-field constraints are respected, while capping probe to 12s without double-retry!
+            maxTimeoutMs: hasBackupGeminiKeys ? 12000 : null,
           });
           if (paid?.ok && paid.text && (!hasBackupGeminiKeys || isUsableBackupCandidate(paid))) return paid;
         }
@@ -2417,7 +2417,7 @@ async function executePublicNumericTask(db, env = {}, {
     }
     if (!other) {
       other = await protectedBackup(env,reason,{
-        prompt:sanitized.text,channelId,employeeId,correlationId:claim.correlation_id,
+        prompt:sanitized.text + councilSchemaReminder,channelId,employeeId,correlationId:claim.correlation_id,
         independentText:Boolean(continuation),afterGptTimeout:continuation?.after_gpt===true,
         jsonMode:!isWorkdayWorker||draftJson||assignment?.review===true,maxTokens:3072,
       });
@@ -2741,7 +2741,6 @@ export const BACKUP_GEMINI_EMERGENCY_MODELS = Object.freeze([
   'gemini-3.8-flash',
   'gemini-3.6-flash',
   'gemini-3.7-flash',
-  'gemini-2.5-flash',
 ]);
 
 export function normalizeBackupCouncilJson(rawText, { councilParser = null, channelId = 'tamanina_space' } = {}) {
@@ -2893,12 +2892,18 @@ export async function callBackupGeminiEmergency(db, env, {
   const fullPrompt = [String(systemPrompt || '').trim(), String(prompt || '').trim()].filter(Boolean).join('\n\n');
   const attemptNotes = [];
 
-  for (let kIdx = 0; kIdx < backupKeys.length; kIdx += 1) {
+  let timedOut = false;
+  for (let kIdx = 0; kIdx < backupKeys.length && !timedOut; kIdx += 1) {
     const gKey = backupKeys[kIdx];
     for (const model of BACKUP_GEMINI_EMERGENCY_MODELS) {
-      const remMs = liveCtx ? (104000 - (Date.now() - liveCtx.start)) : 45000;
-      if (remMs < 4500) break;
-      const attemptTimeoutMs = Math.min(20000, Math.max(4000, remMs - 2000));
+      const elapsedMs = liveCtx ? (Date.now() - liveCtx.start) : 0;
+      // Always preserve >=22s before protectedBackup's 84s Workers AI cutoff so Tier-3 (@cf/openai/gpt-oss-120b, ~10s) is never starved!
+      const budgetLeftBeforeWorkersAiMs = liveCtx ? (78000 - elapsedMs) : 48000;
+      if (budgetLeftBeforeWorkersAiMs < 6000) {
+        timedOut = true;
+        break;
+      }
+      const attemptTimeoutMs = Math.min(44000, Math.max(6000, budgetLeftBeforeWorkersAiMs));
       const t0 = Date.now();
       const buildBody = (withThinking) => JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
@@ -3014,7 +3019,13 @@ export async function callBackupGeminiEmergency(db, env, {
           },
         };
       } catch (err) {
-        attemptNotes.push(`k${kIdx + 1}:${model}:${String(err?.name || 'ERR').slice(0, 24)}`);
+        const errTag = String(err?.name || 'ERR').slice(0, 24);
+        attemptNotes.push(`k${kIdx + 1}:${model}:${errTag}`);
+        if (/Timeout|Abort/i.test(`${err?.name || ''} ${err?.message || ''}`)) {
+          // Do NOT chain multiple 44s Gemini timeouts — break immediately so Tier-3 Cloudflare Workers AI (@cf/openai/gpt-oss-120b) runs with >25s headroom!
+          timedOut = true;
+          break;
+        }
         continue;
       }
     }

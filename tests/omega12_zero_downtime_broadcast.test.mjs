@@ -1939,5 +1939,20 @@ test('Dec 27 P0 SPOF Fix: 10-attempt Council timeout recovery + independent $0.0
   });
   assert.equal(gem400RetryRes?.ok, true);
   assert.equal(gem400Attempts, 2, 'HTTP 400 on thinkingConfig MUST retry same model once without thinkingConfig');
+
+  // Verify Gemini TimeoutError stops after 1 attempt (never chains 4 timeouts that would starve Tier-3 Workers AI!)
+  let gemTimeoutCalls = 0;
+  const gemTimeoutRes = await callBackupGeminiEmergency(DB, { GEMINI_API_KEY_BACKUP: 'K1_TO', GEMINI_API_KEY_BACKUP_2: 'K2_TO' }, {
+    prompt: 'council timeout fast break test',
+    jsonMode: true,
+    fetchImpl: async () => {
+      gemTimeoutCalls += 1;
+      const err = new Error('The operation was aborted due to timeout');
+      err.name = 'TimeoutError';
+      throw err;
+    },
+  });
+  assert.equal(gemTimeoutRes, null);
+  assert.equal(gemTimeoutCalls, 1, 'Gemini TimeoutError MUST break after 1 call to preserve Tier-3 Workers AI 84s window');
   sql.close();
 });

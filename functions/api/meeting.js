@@ -632,7 +632,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       : [null, null];
     const hasBackupGemini = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
     const priorFailedCouncilRow = scheduled
-      ? await db.prepare("SELECT status FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'public_youtube_council_decision' AND status = 'FAILED' LIMIT 1")
+      ? await db.prepare("SELECT status FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'public_youtube_council_decision' AND status IN ('FAILED', 'COMPLETED') LIMIT 1")
           .bind(`council-public:${channelId}:${cairo.date}`).first().catch(() => null)
       : null;
     // Bound optional pre-Council scouts to <=18s on initial attempt, and skip them on Council recovery retries
@@ -714,7 +714,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     let proposed = parsePublicCouncilDecision(result,channelId);
     if (!proposed) return blocked('COUNCIL_PUBLIC_DECISION_INCOMPLETE');
     let khalidCriticReview = null;
-    if (scheduled && !recoveryReceiptId && env?.P2MEDIA_RUNTIME_ENV === 'production' && hasBackupGemini && (antiRepetitionContext.recentTitles?.length > 0)) {
+    if (scheduled && !recoveryReceiptId && !result.failover_triggered && env?.P2MEDIA_RUNTIME_ENV === 'production' && hasBackupGemini && (antiRepetitionContext.recentTitles?.length > 0)) {
       khalidCriticReview = await runCouncilCriticPass(env, {
         db,
         channelId,
