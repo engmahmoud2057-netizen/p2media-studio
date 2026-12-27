@@ -127,7 +127,7 @@ export async function watchAndDissectBreakoutVideo(env, video, comments = [], { 
     '{"hook_secret_ar":"","visual_and_design_secret_ar":"","pacing_and_twist_ar":"","psychological_trigger_ar":"","why_it_succeeded_summary_ar":"","original_tamanina_angle_ar":"","recommended_modern_design_cue_ar":""}',
   ].join('\n');
 
-  const models = ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.7-flash'];
+  const models = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash'];
   const ytUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(video.video_id)}`;
 
   // Tier 1: Direct Multimodal Video+Audio Viewing via Gemini public YouTube fileUri
@@ -139,7 +139,7 @@ export async function watchAndDissectBreakoutVideo(env, video, comments = [], { 
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-            signal: AbortSignal.timeout(35000),
+            signal: AbortSignal.timeout(22000),
             body: JSON.stringify({
               contents: [{
                 role: 'user',
@@ -253,7 +253,8 @@ export async function runDailyCompetitorVideoScout(db, env, {
      VALUES (?, 'competitor_video_scout', ?, ?, 'IN_PROGRESS', '{}', ?, ?)
      ON CONFLICT(idempotency_key) DO UPDATE SET
        correlation_id = excluded.correlation_id, status = 'IN_PROGRESS', updated_at = excluded.updated_at
-     WHERE omega_idempotency_keys.status IN ('FAILED_RETRYABLE', 'ABANDONED_STALE_LOCK')`
+     WHERE omega_idempotency_keys.status IN ('FAILED_RETRYABLE', 'ABANDONED_STALE_LOCK')
+        OR (omega_idempotency_keys.status = 'IN_PROGRESS' AND datetime(omega_idempotency_keys.updated_at) <= datetime('now', '-8 minutes'))`
   ).bind(idemKey, channelId, corr, nowIso, nowIso).run().catch(() => null);
   if (!claim?.success || Number(claim?.meta?.changes || 0) !== 1) {
     return { ok: false, skipped: true, reason: 'SCOUT_CLAIM_BUSY' };
@@ -445,7 +446,10 @@ export async function loadLatestMarwanCompetitorBrief(db, { channelId = 'tamanin
     ];
     let text = lines.join('\n');
     if (text.length > maxChars) text = `${text.slice(0, maxChars - 1)}…`;
-    return { items, signal_ids: items.map((i) => i.id), brief_ar: text };
+    const latestScoutDate = String(
+      (extractJsonSafe(rows[0]?.payload_json) || {}).scouted_on_cairo_date || rows[0]?.created_at || ''
+    ).slice(0, 10);
+    return { items, signal_ids: items.map((i) => i.id), latest_scout_date: latestScoutDate, brief_ar: text };
   } catch {
     return null;
   }
@@ -740,17 +744,17 @@ export async function runSalmaChannelSelfVideoAudit(db, env, {
   const loser = loserCandidates[0] || null;
   const pairKey = `${winner.video_id}:${loser?.video_id || 'none'}`;
 
-  // Smart 7-day pair deduplication: skip Gemini if this exact Winner/Loser pair was already watched!
+  // Smart 3-day pair deduplication: skip Gemini only if this exact Winner/Loser pair was already watched within 3 days!
   const existing = await db.prepare(
     `SELECT id, payload_json FROM omega_forge_radar_signals
       WHERE channel_id = ? AND source = 'salma_channel_self_audit'
         AND json_valid(payload_json)
         AND json_extract(payload_json, '$.pair_key') = ?
-        AND datetime(created_at) >= datetime('now', '-7 days')
+        AND datetime(created_at) >= datetime('now', '-3 days')
       ORDER BY created_at DESC LIMIT 1`
   ).bind(channelId, pairKey).first().catch(() => null);
   if (existing?.id) {
-    return { ok: true, skipped: true, reason: 'ALREADY_AUDITED_SAME_PAIR_7D', signal_id: existing.id, pair_key: pairKey };
+    return { ok: true, skipped: true, reason: 'ALREADY_AUDITED_SAME_PAIR_3D', signal_id: existing.id, pair_key: pairKey };
   }
 
   const salmaCraft = getEmployeeCraftBrief('AGT-03', { maxChars: 420 });
@@ -785,7 +789,7 @@ export async function runSalmaChannelSelfVideoAudit(db, env, {
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-            signal: AbortSignal.timeout(35000),
+            signal: AbortSignal.timeout(22000),
             body: JSON.stringify({
               contents: [{ role: 'user', parts: videoParts }],
               generationConfig: { temperature: 0.25, responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'low' } },
@@ -916,6 +920,7 @@ export async function loadLatestSalmaSelfAuditBrief(db, {
   return {
     signal_ids: [row.id],
     pair_key: p.pair_key || '',
+    latest_audit_date: String(p.audited_on_cairo_date || row.created_at || '').slice(0, 10),
     brief_ar: lines.join('\n').slice(0, maxChars),
   };
 }

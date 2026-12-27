@@ -1875,6 +1875,7 @@ async function executePublicNumericTask(db, env = {}, {
   // its debited quota, never repeat the original provider request or a tool call.
   let timeoutPrior=null;
   const hasBackupGeminiKeys = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
+  const strictStrongOnly = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
   const prodEmergencyResilience = env.P2MEDIA_RUNTIME_ENV === 'production' && (
     env.P2MEDIA_GEMINI_VISION_ONLY === 'true'
     || hasBackupGeminiKeys
@@ -1882,7 +1883,7 @@ async function executePublicNumericTask(db, env = {}, {
     || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
   );
   const canExecuteCouncilBackup = Boolean(
-    (env.AI && env.ARENA_DB && env.ARENA_DB !== db)
+    (!strictStrongOnly && env.AI && env.ARENA_DB && env.ARENA_DB !== db)
     || hasBackupGeminiKeys
     || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
   );
@@ -1890,7 +1891,7 @@ async function executePublicNumericTask(db, env = {}, {
   let councilRetryCount=0;
   if (isCouncil && resumeScheduledCouncil && !arena && !recovery && claim?.duplicate &&
       prodEmergencyResilience && canExecuteCouncilBackup) {
-    const resumed=await claimTimedOutCouncil(db,{auditKey,channelId,councilDate,claim});
+    const resumed=await claimTimedOutCouncil(db,{auditKey,channelId,councilDate,claim,maxAttempts:strictStrongOnly?48:10});
     if (resumed) {
       timeoutPrior={
         error:{classification:'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED'},
@@ -2006,7 +2007,7 @@ async function executePublicNumericTask(db, env = {}, {
       && ((claim.status === 'FAILED' && resumableCouncilTransientFailures.has(claim.response?.status)) || isOrphanedCompletedCouncil)
       && claim.response?.error?.http_status !== 400
       && !(claim.response?.state === 'WAITING_RETRY' && Number(claim.response?.retry_after_ms || 0) > Date.now())
-      && Number(claim.response?.council_retry_count || 0) < 12) {
+      && Number(claim.response?.council_retry_count || 0) < (strictStrongOnly ? 48 : 12)) {
     const priorTimeoutCheck = extractPriorCouncilTimeoutInfo(claim.response);
     // Respect the 2-minute uncertain-debit grace window right after an initial SandBase timeout!
     const recentInitialTimeout = !isOrphanedCompletedCouncil && priorTimeoutCheck && priorTimeoutCheck.timeout_backup_attempts === 0
@@ -2386,8 +2387,8 @@ async function executePublicNumericTask(db, env = {}, {
             jsonMode: emergencyJsonMode,
             thinkingLevel: 'low',
             fetchImpl,
-            // Keep 'low' thinking so Council 16-word-per-field constraints are respected, while capping probe to 12s without double-retry!
-            maxTimeoutMs: hasBackupGeminiKeys ? 12000 : null,
+            // Keep 'low' thinking so Council 16-word-per-field constraints are respected, while bounding probe cleanly before Gemini Backup!
+            maxTimeoutMs: hasBackupGeminiKeys ? (strictStrongOnly ? 22000 : 12000) : null,
           });
           if (paid?.ok && paid.text && (!hasBackupGeminiKeys || isUsableBackupCandidate(paid))) return paid;
         }
@@ -2415,7 +2416,7 @@ async function executePublicNumericTask(db, env = {}, {
       }).catch(() => null);
       if (isUsableBackupCandidate(gemCand)) other = gemCand;
     }
-    if (!other) {
+    if (!other && !strictStrongOnly) {
       other = await protectedBackup(env,reason,{
         prompt:sanitized.text + councilSchemaReminder,channelId,employeeId,correlationId:claim.correlation_id,
         independentText:Boolean(continuation),afterGptTimeout:continuation?.after_gpt===true,
@@ -2480,7 +2481,8 @@ async function executePublicNumericTask(db, env = {}, {
   const ambiguousTimeout=result?.deepseek_failure?.reconcile_before_retry &&
     /^SANDBASE_(COUNCIL|WORKDAY)_TIMEOUT_OUTCOME_UNVERIFIED$/.test(result.deepseek_failure.error_code);
   // Only independent text generation can continue. Never replay the timed-out operation or tools.
-  if(!splitTurn && !continuation && single && (isTransientText(result) || ambiguousTimeout)) {
+  // Under P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY=true, never downgrade to Runcrate or third-party alternates.
+  if(!strictStrongOnly && !splitTurn && !continuation && single && (isTransientText(result) || ambiguousTimeout)) {
     const first=result;
     // Keep the internal employee brief within its approved provider boundary.
     const publicPrompt=liveWorkday?[publicSnapshot,editorialContext,liveInstruction].filter(Boolean).join('\n'):prompt;
@@ -2738,6 +2740,7 @@ export function isTransientText(result){
     (/^SANDBASE_HTTP_(429|408|5\d\d)$/.test(f.error_code) || ['SANDBASE_OVERLOADED','SANDBASE_TIMEOUT'].includes(f.error_code));
 }
 export const BACKUP_GEMINI_EMERGENCY_MODELS = Object.freeze([
+  'gemini-4-hydrogen',
   'gemini-3.8-flash',
   'gemini-3.6-flash',
   'gemini-3.7-flash',
@@ -2892,24 +2895,26 @@ export async function callBackupGeminiEmergency(db, env, {
   const fullPrompt = [String(systemPrompt || '').trim(), String(prompt || '').trim()].filter(Boolean).join('\n\n');
   const attemptNotes = [];
 
+  const strictStrongOnly = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
   let timedOut = false;
+  let timeoutCount = 0;
   for (let kIdx = 0; kIdx < backupKeys.length && !timedOut; kIdx += 1) {
     const gKey = backupKeys[kIdx];
     for (const model of BACKUP_GEMINI_EMERGENCY_MODELS) {
       const elapsedMs = liveCtx ? (Date.now() - liveCtx.start) : 0;
-      // Always preserve >=22s before protectedBackup's 84s Workers AI cutoff so Tier-3 (@cf/openai/gpt-oss-120b, ~10s) is never starved!
-      const budgetLeftBeforeWorkersAiMs = liveCtx ? (78000 - elapsedMs) : 48000;
-      if (budgetLeftBeforeWorkersAiMs < 6000) {
+      // In strict strong-provider mode (no Workers AI fallback), use the full Cloudflare budget up to 98s;
+      // otherwise preserve >=22s before protectedBackup's 84s Workers AI cutoff.
+      const budgetLeftMs = liveCtx ? ((strictStrongOnly ? 98000 : 78000) - elapsedMs) : 50000;
+      if (budgetLeftMs < 6000) {
         timedOut = true;
         break;
       }
-      const attemptTimeoutMs = Math.min(44000, Math.max(6000, budgetLeftBeforeWorkersAiMs));
+      const attemptTimeoutMs = Math.min(45000, Math.max(6000, budgetLeftMs));
       const t0 = Date.now();
       const buildBody = (withThinking) => JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
         generationConfig: {
           temperature,
-          maxOutputTokens: Math.max(4096, Math.min(8192, Number(maxTokens) || 8192)),
           ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
           ...(withThinking && !model.startsWith('gemini-2.5') ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
         },
@@ -3022,9 +3027,14 @@ export async function callBackupGeminiEmergency(db, env, {
         const errTag = String(err?.name || 'ERR').slice(0, 24);
         attemptNotes.push(`k${kIdx + 1}:${model}:${errTag}`);
         if (/Timeout|Abort/i.test(`${err?.name || ''} ${err?.message || ''}`)) {
-          // Do NOT chain multiple 44s Gemini timeouts — break immediately so Tier-3 Cloudflare Workers AI (@cf/openai/gpt-oss-120b) runs with >25s headroom!
-          timedOut = true;
-          break;
+          timeoutCount += 1;
+          const remAfterTimeoutMs = liveCtx ? (98000 - (Date.now() - liveCtx.start)) : 0;
+          // Non-strict mode breaks after 1 timeout to preserve Tier-3 Workers AI;
+          // strict strong-provider mode allows at most 1 extra model attempt (e.g. hydrogen -> 3.8-flash) if >=24s remain.
+          if (!strictStrongOnly || timeoutCount >= 2 || remAfterTimeoutMs < 24000) {
+            timedOut = true;
+            break;
+          }
         }
         continue;
       }
@@ -3076,12 +3086,12 @@ export function extractPriorCouncilTimeoutInfo(respObj, depth = 0) {
   return null;
 }
 
-export async function claimTimedOutCouncil(db,{auditKey,channelId,councilDate,claim}) {
+export async function claimTimedOutCouncil(db,{auditKey,channelId,councilDate,claim,maxAttempts=10}) {
   if (channelId!=='tamanina_space'||councilDate!==cairoNow().date||claim.status!=='FAILED') return null;
   const timeoutInfo = extractPriorCouncilTimeoutInfo(claim.response);
   if (!timeoutInfo?.trace_id) return null;
   const attemptsDone = Number(timeoutInfo.timeout_backup_attempts || 0);
-  if (attemptsDone >= 10) return null;
+  if (attemptsDone >= maxAttempts) return null;
   const nextAttempt = attemptsDone + 1;
   const now=cairoNow();
   const minPrevUpdatedCairo = cairoNow(new Date(Date.now() - 60000)).iso;
@@ -4036,6 +4046,7 @@ export async function executeDualReasoning(db, env = {}, {
       // ALWAYS runs BEFORE Cloudflare Workers AI (gpt-oss-120b / gemma-4-26b) on BOTH episode release
       // and episode review when free SandBase/Gemini are down. Workers AI is strictly LAST resort.
       const hasStudioBackupGemini = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
+      const strictStudioStrongOnly = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
       const tryPaidStudio = async () => {
         try {
           const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
@@ -4054,7 +4065,7 @@ export async function executeDualReasoning(db, env = {}, {
               // Never pass studioCall's free-only outbound() wrapper into the Founder-approved capped paid path;
               // keep _studio-transport.js freeRoute() 100% locked to $0.00 while allowing mock fetchImpl in tests.
               fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
-              maxTimeoutMs: hasStudioBackupGemini ? 14000 : null,
+              maxTimeoutMs: hasStudioBackupGemini ? (strictStudioStrongOnly ? 22000 : 14000) : null,
             });
             if (paid?.ok && paid.text) {
               const reason = typeof statusOrReason === 'number' ? 'SANDBASE_HTTP_' + statusOrReason : statusOrReason;
@@ -4098,6 +4109,7 @@ export async function executeDualReasoning(db, env = {}, {
           return { ...gemBackup, failover_triggered: true, failover_reason: `EMERGENCY_BACKUP_GEMINI_AFTER:${reason}`, trace_id: traceId, correlation_id: corr, llm_calls: attempts() + 1 };
         }
       }
+      if (strictStudioStrongOnly) return null;
       const {protectedBackup}=await import('./_studio-backup.js');
       const backup=await protectedBackup(env,statusOrReason,{
         prompt:[cleanSystem?.text,cleanPrompt.text].filter(Boolean).join('\n'),channelId:cleanChannel,

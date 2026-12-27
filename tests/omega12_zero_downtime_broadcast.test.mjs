@@ -1144,7 +1144,7 @@ test('Scalable Khalid Archive Anti-Repetition (unlimited history, zero 20-cap), 
     // Deduplication check: same pair within 7 days -> 0 extra Gemini calls!
     const s2 = await runSalmaChannelSelfVideoAudit(DB, envSalma, { channelId: 'tamanina_space', date: '2026-12-26', fetchImpl: salmaFetch });
     assert.equal(s2.skipped, true);
-    assert.equal(s2.reason, 'ALREADY_AUDITED_SAME_PAIR_7D');
+    assert.equal(s2.reason, 'ALREADY_AUDITED_SAME_PAIR_3D');
     assert.equal(geminiCalls, 1);
 
     // Brief loader check
@@ -1954,5 +1954,51 @@ test('Dec 27 P0 SPOF Fix: 10-attempt Council timeout recovery + independent $0.0
   });
   assert.equal(gemTimeoutRes, null);
   assert.equal(gemTimeoutCalls, 1, 'Gemini TimeoutError MUST break after 1 call to preserve Tier-3 Workers AI 84s window');
+
+  // 6) Dec 27 P0 Workday Delivery Negation Fix + Strict Strong-Provider Policy (DeepSeek Free -> DeepSeek Paid -> Google Gemini Hydrogen/3.8 ONLY; ZERO Workers AI!)
+  const { routeAssignment } = await import('../functions/_workday-delivery.js');
+  const { BACKUP_GEMINI_EMERGENCY_MODELS } = await import('../functions/_omega-dual-intelligence.js');
+  assert.equal(BACKUP_GEMINI_EMERGENCY_MODELS[0], 'gemini-4-hydrogen', 'gemini-4-hydrogen MUST be first in Google Gemini Backup emergency cascade');
+
+  // Exact failed Dec 27 Karim Task #1 ("نص فقط، بدون أي إنتاج فيديو") MUST stay TEXT / AGT-16!
+  const karimTask1 = routeAssignment({
+    owner_role_id: 'AGT-16',
+    deliverable: 'TEXT',
+    task_ar: 'ابحث في علم النفس والاجتماع موضوع «الصبر على الفشل وباب الرزق» وقدّم 3 قصص واقعية موثّقة نصيًا مع الأبعاد النفسية لكل قصة، جاهزة كخامة سكربت (نص فقط، بدون أي إنتاج فيديو).',
+  });
+  assert.equal(karimTask1.deliverable, 'TEXT', 'Negated "بدون أي إنتاج فيديو" MUST NEVER become VIDEO_RENDER');
+  assert.equal(karimTask1.owner_role_id, 'AGT-16', 'Negated text research task MUST remain assigned to AGT-16');
+
+  // Affirmative video render task MUST STILL route to VIDEO_RENDER / AGT-05!
+  const realRenderTask = routeAssignment({
+    owner_role_id: 'AGT-04',
+    deliverable: 'TEXT',
+    task_ar: 'تصدير وإنتاج فيديو الحلقة النهائي وتسليم ملف mp4 جاهز للرفع',
+  });
+  assert.equal(realRenderTask.deliverable, 'VIDEO_RENDER');
+  assert.equal(realRenderTask.owner_role_id, 'AGT-05');
+
+  // Strict Strong-Provider Policy: when P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY=true, Workers AI (env.AI.run) MUST NEVER be invoked even if SandBase + Gemini fail!
+  let workersAiCalled = false;
+  sql.prepare(`UPDATE omega_idempotency_keys SET status = 'FAILED', response_json = ?, updated_at = ? WHERE idempotency_key = ?`)
+    .run(JSON.stringify(dec27NestedShape), twoMinAgoCairo, auditKey);
+  const strictEnv = {
+    ...councilEnv,
+    P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY: 'true',
+    ARENA_DB: { prepare: () => ({ all: async () => ({ results: [] }), first: async () => null }) },
+    AI: { run: async () => { workersAiCalled = true; return { response: validCouncilJson }; } },
+  };
+  const strictFailRes = await measuredRequest(strictEnv, () =>
+    executePublicCouncilDecision(DB, strictEnv, {
+      councilDate: today,
+      publicSubscribers: 53,
+      publicVideoCount: 34,
+      resumeScheduledCouncil: true,
+      fetchImpl: async () => new Response('upstream overloaded', { status: 503 }),
+    }),
+  );
+  assert.equal(strictFailRes.ok, false);
+  assert.equal(workersAiCalled, false, 'Workers AI (@cf/openai/gpt-oss-120b) MUST NEVER be called under P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY=true');
+  assert.equal(recoveryRoute({ status: 'FAILED', response_json: JSON.stringify({ status: 'COUNCIL_PROTECTED_BACKUP_UNVERIFIED', timeout_backup_attempts: 25, prior_timeout: dec27NestedShape }) }, Date.now(), { maxAttempts: 48, maxTransientRetries: 48 }), 'TRANSIENT_RETRY');
   sql.close();
 });

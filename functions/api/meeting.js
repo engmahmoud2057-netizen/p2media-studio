@@ -631,32 +631,32 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         ])
       : [null, null];
     const hasBackupGemini = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
-    const priorFailedCouncilRow = scheduled
-      ? await db.prepare("SELECT status FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'public_youtube_council_decision' AND status IN ('FAILED', 'COMPLETED') LIMIT 1")
-          .bind(`council-public:${channelId}:${cairo.date}`).first().catch(() => null)
-      : null;
-    // Bound optional pre-Council scouts to <=18s on initial attempt, and skip them on Council recovery retries
-    // so 100% of the 104s Cloudflare request budget goes to convening the Council without starving backup failover!
-    if (scheduled && env?.P2MEDIA_RUNTIME_ENV === 'production' && hasBackupGemini && !priorFailedCouncilRow) {
+    const marwanFreshToday = Boolean(marwanBrief?.latest_scout_date === cairo.date);
+    const salmaFreshRecent = Boolean(salmaSelfBrief?.signal_ids?.length > 0);
+    // Essential Pre-Council Intelligence: Marwan same-day competitor viral video study + Salma own-channel visual self-audit.
+    // Run in parallel (bounded <=24s) whenever EITHER is missing/stale for today so no Council convenes on stale/missing intelligence!
+    if (scheduled && env?.P2MEDIA_RUNTIME_ENV === 'production' && hasBackupGemini && (!marwanFreshToday || !salmaFreshRecent)) {
       await Promise.race([
-        (async () => {
-          if (!marwanBrief) {
-            await runDailyCompetitorVideoScout(db, env, {
-              channelId,
-              date: cairo.date,
-              trendQueries: inputs?.audience?.queries || [],
-            }).catch(() => null);
-            marwanBrief = await loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1100 }).catch(() => null);
-          }
-          if (!salmaSelfBrief) {
-            await runSalmaChannelSelfVideoAudit(db, env, {
-              channelId,
-              date: cairo.date,
-            }).catch(() => null);
-            salmaSelfBrief = await loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 750 }).catch(() => null);
-          }
-        })(),
-        new Promise((resolve) => setTimeout(resolve, 18000)),
+        Promise.all([
+          !marwanFreshToday
+            ? runDailyCompetitorVideoScout(db, env, {
+                channelId,
+                date: cairo.date,
+                trendQueries: inputs?.audience?.queries || [],
+              }).catch(() => null)
+            : Promise.resolve(null),
+          !salmaFreshRecent
+            ? runSalmaChannelSelfVideoAudit(db, env, {
+                channelId,
+                date: cairo.date,
+              }).catch(() => null)
+            : Promise.resolve(null),
+        ]),
+        new Promise((resolve) => setTimeout(resolve, 24000)),
+      ]);
+      [marwanBrief, salmaSelfBrief] = await Promise.all([
+        loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1100 }).catch(() => marwanBrief),
+        loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 750 }).catch(() => salmaSelfBrief),
       ]);
     }
     const antiRepetitionContext = {

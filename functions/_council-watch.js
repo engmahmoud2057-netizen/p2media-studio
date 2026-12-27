@@ -16,19 +16,19 @@ const RECOVERABLE_COUNCIL_STATUSES = new Set([
   'SANDBASE_SHARED_OPERATIONS_RESERVATION_NOT_ACQUIRED',
 ]);
 
-export function recoveryRoute(row,now=Date.now()) {
+export function recoveryRoute(row,now=Date.now(),{maxAttempts=10,maxTransientRetries=12}={}) {
   if (!row) return 'MISSING';
   // Self-heal orphaned COMPLETED council claim when watchCouncil already verified NO creator_meetings & NO workday row exist!
   if(row.status==='COMPLETED') {
     const data=JSON.parse(row.response_json||'{}');
-    if(Number(data.council_retry_count || 0) < 10) return 'ORPHANED_COMPLETED_RETRY';
+    if(Number(data.council_retry_count || 0) < maxAttempts) return 'ORPHANED_COMPLETED_RETRY';
     return null;
   }
   if(row.status!=='FAILED') return null;
   const data=JSON.parse(row.response_json||'{}');
   const timeoutAttempts = Number(data.timeout_backup_attempts || 0);
   if((data.error?.classification===timeout || data.status==='COUNCIL_PROTECTED_BACKUP_UNVERIFIED')
-      && timeoutAttempts < 10 && (data.trace_id || data.prior_timeout)) {
+      && timeoutAttempts < maxAttempts && (data.trace_id || data.prior_timeout)) {
     return timeoutAttempts === 0 && !data.prior_timeout ? 'BACKUP_ONLY' : 'TRANSIENT_RETRY';
   }
   if(data.state==='WAITING_RETRY') {
@@ -37,7 +37,7 @@ export function recoveryRoute(row,now=Date.now()) {
     return null;
   }
   const retryCount = Number(data.council_retry_count || 0);
-  if(RECOVERABLE_COUNCIL_STATUSES.has(data.status) && data.error?.http_status !== 400 && retryCount < 12) {
+  if(RECOVERABLE_COUNCIL_STATUSES.has(data.status) && data.error?.http_status !== 400 && retryCount < maxTransientRetries) {
     return 'TRANSIENT_RETRY';
   }
   return null;
@@ -79,14 +79,16 @@ export async function watchCouncil(env,clock,active,transport,now=Date.now()) {
   if (row || hhmm >= '10:30') {
     await alertCouncil(env,date,record.error?.classification||row?.status||'MISSING',record.trace_id).catch(()=>null);
   }
-  const route=recoveryRoute(row,now);
+  const strictStrongOnly = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
+  const retryCap = strictStrongOnly ? 48 : 12;
+  const route=recoveryRoute(row,now,{maxAttempts:strictStrongOnly?48:10,maxTransientRetries:retryCap});
   if(!route || !token || running!==false) return 'GUARDED';
   const recKey = route === 'ORPHANED_COMPLETED_RETRY'
     ? ('morning:orphan:' + channel + ':' + date)
     : (record.status === 'COUNCIL_PROTECTED_BACKUP_UNVERIFIED'
         ? ('morning:bkp:' + channel + ':' + date)
         : ('morning:' + channel + ':' + date));
-  if(!await claimRecovery(db,recKey,now,{maxAttempts:12,baseBackoffMs:600000,maxBackoffMs:840000})) return 'COOLDOWN_OR_CAP';
+  if(!await claimRecovery(db,recKey,now,{maxAttempts:retryCap,baseBackoffMs:600000,maxBackoffMs:840000})) return 'COOLDOWN_OR_CAP';
   const res=await transport('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/dispatches',{
     method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),
     headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json','user-agent':'P2Media-Council-Recovery','content-type':'application/json'},

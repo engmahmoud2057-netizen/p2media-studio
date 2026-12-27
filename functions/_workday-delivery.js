@@ -4,18 +4,25 @@ export const deliveryInstructions='Classify every assignment and follow-up with 
 
 export function routeAssignment(item) {
   const task=String(item.task_ar||'').normalize('NFKC').replace(/[\u064b-\u065f\u0640]/g,'').replace(/\s+/g,' ').trim();
+  // Strip explicit negation clauses (e.g., "بدون أي إنتاج فيديو", "لا يشمل مونتاج", "without video render")
+  // BEFORE classifying studio deliverables so text-only research/script tasks are NEVER hijacked to WAITING_FOR_STUDIO!
+  const positiveTask=task
+    .replace(/(?:بدون|دون|بلا|غير\s+مطلوب|لا\s+يوجد|عدم|ممنوع|لا\s+تنتج|لا\s+ينتج|لا\s+يشمل|مع\s+تأجيل)\s+(?:أي\s+|اي\s+)?(?:إنتاج|انتاج|تصدير|تسليم|رفع|رندر|تصيير|تسجيل|مونتاج|تنفيذ|ملف(?:ات)?)\s+(?:ال)?(?:فيديو|صوت|دبلجة|دوبلاج|مونتاج|ماستر|نهائي)/giu,' ')
+    .replace(/\b(?:without|no|not|never|excluding)\s+(?:any\s+)?(?:video|audio|media)\s+(?:render(?:ing)?|production|export|upload|file|recording|master)\b/gi,' ')
+    .replace(/\s+/g,' ').trim();
+  const explicitTextOnly=/(?:\(\s*نص\s+فقط\b|نص\s+فقط\s*[،,.)]|توثيق\s+نصي|خامة\s+سكربت|\btext\s+only\b)/iu.test(task);
   const file=/(?:ينتج|تنتج|يسجل|تسجل|يرفع|ترفع|تسجيل|تسليم|انتاج|إنتاج|تنفيذ|رفع|تصدير|إنشاء|انشاء|تحضير|إخراج|اعمل|أنشئ|جهز|سجل|ارفع|render|upload|deliver|record|produce|export|generate)/i;
   const audio=/تسجيل الدبلجة|الماستر الصوتي|ملف (?:ال)?صوت|ملف (?:ال)?(?:دبلجة|دوبلاج)|التعليق الصوتي|المسار الصوتي|الدوبلاج|audio (?:file|master|track)|voice.?over|\b(?:wav|flac|mp3)\b/i;
   const video=/ملف (?:ال)?مونتاج|(?:الفيديو|فيديو|المونتاج) النهائي|(?:إنتاج|تصدير|تسليم|رفع) (?:ال)?فيديو|رندر|تصيير|ملف (?:ال)?فيديو|video (?:file|render)|\b(?:mp4|mov)\b/i;
   let kind=Object.hasOwn(owners,item.deliverable)?item.deliverable:'TEXT';
   // Compatibility with old assignments and mislabeled TEXT. Never infer that
-  // a brief, upload package or metadata request is itself a publication.
-  if (!item.review && !/^(?:كتابة|اقتراح|خطة|صياغة|تصور|إعداد خطة|تحضير حزمة النشر|draft |plan )/i.test(task)) {
-    if (/مراجعة (?:ال)?تنفيذية.*(?:فيديو|منتج النهائي|QA)|إقرار النشر بعد/i.test(task)) kind='FINAL_REVIEW';
-    else if (/(?:يعمل|ينفذ|تعمل|تنفذ) (?:ال)?QA|فحص (?:ال)?(?:جودة|صوت|فيديو|QA)|مراجعة جودة (?:الصوت|الفيديو)|(?:run|perform) .{0,15}(?:qa|quality check)|lip.sync.*pass/i.test(task)) kind='AV_QA';
-    else if (/(?:ينشر|تنشر|نشر) (?:ال)?فيديو على (?:ال)?منصات|(?:نشر|رفع) (?:ال)?(?:فيديو|حلقة).{0,25}(?:يوتيوب|youtube)|(?:publish|upload).{0,28}youtube/i.test(task)) kind='PUBLICATION';
-    else if(file.test(task) && audio.test(task)) kind='AUDIO_MASTER';
-    else if(file.test(task) && video.test(task)) kind='VIDEO_RENDER';
+  // a brief, upload package, research task, or negated text-only brief is itself a studio render.
+  if (!item.review && !explicitTextOnly && !/^(?:كتابة|اقتراح|خطة|صياغة|تصور|إعداد خطة|تحضير حزمة النشر|بحث |ابحث |draft |plan )/i.test(task)) {
+    if (/مراجعة (?:ال)?تنفيذية.*(?:فيديو|منتج النهائي|QA)|إقرار النشر بعد/i.test(positiveTask)) kind='FINAL_REVIEW';
+    else if (/(?:يعمل|ينفذ|تعمل|تنفذ) (?:ال)?QA|فحص (?:ال)?(?:جودة|صوت|فيديو|QA)|مراجعة جودة (?:الصوت|الفيديو)|(?:run|perform) .{0,15}(?:qa|quality check)|lip.sync.*pass/i.test(positiveTask)) kind='AV_QA';
+    else if (/(?:ينشر|تنشر|نشر) (?:ال)?فيديو على (?:ال)?منصات|(?:نشر|رفع) (?:ال)?(?:فيديو|حلقة).{0,25}(?:يوتيوب|youtube)|(?:publish|upload).{0,28}youtube/i.test(positiveTask)) kind='PUBLICATION';
+    else if(file.test(positiveTask) && audio.test(positiveTask)) kind='AUDIO_MASTER';
+    else if(file.test(positiveTask) && video.test(positiveTask)) kind='VIDEO_RENDER';
   }
   const owner=owners[kind] || item.owner_role_id;
   return {...item,owner_role_id:owner,deliverable:kind,

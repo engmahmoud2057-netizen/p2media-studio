@@ -88,7 +88,7 @@ export const TRANSIENT_PERSISTENT_CODES = new Set([
   'SANDBASE_REQUEST_ERROR', 'GEMINI_HTTP_503', 'GEMINI_HTTP_429',
   'WORKDAY_EPISODE_GENERATION_UNVERIFIED',
 ]);
-export const PERSISTENT_TRANSIENT_MAX_ATTEMPTS = 12;
+export const PERSISTENT_TRANSIENT_MAX_ATTEMPTS = 24;
 
 export function eligibleStudioRevision(status, prior, slot, { allowPersistentTransient = false, maxTransientAttempts = PERSISTENT_TRANSIENT_MAX_ATTEMPTS } = {}) {
   if (prior?.episode_id) return false;

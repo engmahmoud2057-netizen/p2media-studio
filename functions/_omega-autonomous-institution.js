@@ -310,6 +310,22 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
     }
   }
 
+  // Pre-Flight Hygiene: reap stale >25m IN_PROGRESS locks, orphaned delegations & stale SandBase reservations ($0.00, 0 LLM calls)
+  const staleLocksReaped = await reapStaleIdempotencyLocks(db, { thresholdMinutes: 25 }).catch(() => ({ ok: false, reaped_count: 0 }));
+  const cooldownsHealed = await healExpiredProviderCooldowns(db).catch(() => ({ ok: false, healed_count: 0 }));
+
+  // Section 01 — Essential Pre-Council Daily Intelligence (Marwan Competitor Video Study + Salma Own-Channel Visual Self-Audit + Trend Radar, $0.00)
+  // MUST run BEFORE LLM-bound curiosity/creative pipeline so a slow SandBase call can NEVER starve daily competitor & own-channel audits!
+  const institutionalRadars = runInstitutionalRadars
+    ? await syncInstitutionalRadarsAndCompetitiveSensors(db, env, {
+        channelId,
+        competitorChannelIds,
+        competitorSamples,
+        fetchImpl,
+        force,
+      }).catch((e) => ({ ok: false, status: 'RADAR_SYNC_ERROR', error: String(e?.message || e).slice(0, 120) }))
+    : null;
+
   // Once-daily autonomous curiosity scan, Future Radar, and optional shadow experiment preregistration (0 LLM calls)
   let curiosityOutcome = null;
   const cairo = cairoNow();
@@ -409,21 +425,6 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
       ).bind(JSON.stringify(curiosityOutcome), new Date().toISOString(), curKey).run().catch(() => {});
     }
   }
-
-  // Pre-Flight Hygiene: reap stale >25m IN_PROGRESS locks, orphaned delegations & stale SandBase reservations ($0.00, 0 LLM calls)
-  const staleLocksReaped = await reapStaleIdempotencyLocks(db, { thresholdMinutes: 25 }).catch(() => ({ ok: false, reaped_count: 0 }));
-  const cooldownsHealed = await healExpiredProviderCooldowns(db).catch(() => ({ ok: false, healed_count: 0 }));
-
-  // Section 01 — Wire Trend Radar & Competitive Lab into natural daily workdays (channel-isolated, $0.00, 0 LLM calls)
-  const institutionalRadars = runInstitutionalRadars
-    ? await syncInstitutionalRadarsAndCompetitiveSensors(db, env, {
-        channelId,
-        competitorChannelIds,
-        competitorSamples,
-        fetchImpl,
-        force,
-      }).catch((e) => ({ ok: false, status: 'RADAR_SYNC_ERROR', error: String(e?.message || e).slice(0, 120) }))
-    : null;
 
   // Section 03 — Advance operational Artificial Scientist experiments after analytics sync (enforcing >= 72h maturity & >= 3 samples/arm)
   const experimentsLifecycle = advanceExperiments
@@ -699,19 +700,21 @@ export async function syncInstitutionalRadarsAndCompetitiveSensors(db, env = {},
     }
   }
 
-  // 3) Sync L02 Employee Book Playbooks & Run Marwan (AGT-02) Competitor Scout + Salma (AGT-03) Own-Channel Visual Self-Audit ($0.00, Fail-Open)
-  const craftSync = await syncCraftLibraryToOmegaKnowledge(db, { channelId }).catch(() => null);
-  const marwanScout = await runDailyCompetitorVideoScout(db, env, {
-    channelId,
-    date: cairo.date,
-    trendQueries: (filteredTrends?.kept || []).map((t) => t?.topic || t?.title || '').filter(Boolean).slice(0, 4),
-    fetchImpl,
-  }).catch(() => null);
-  const salmaSelfAudit = await runSalmaChannelSelfVideoAudit(db, env, {
-    channelId,
-    date: cairo.date,
-    fetchImpl,
-  }).catch(() => null);
+  // 3) Sync L02 Employee Book Playbooks & Run Marwan (AGT-02) Competitor Scout + Salma (AGT-03) Own-Channel Visual Self-Audit in parallel ($0.00)
+  const [craftSync, marwanScout, salmaSelfAudit] = await Promise.all([
+    syncCraftLibraryToOmegaKnowledge(db, { channelId }).catch(() => null),
+    runDailyCompetitorVideoScout(db, env, {
+      channelId,
+      date: cairo.date,
+      trendQueries: (filteredTrends?.kept || []).map((t) => t?.topic || t?.title || '').filter(Boolean).slice(0, 4),
+      fetchImpl,
+    }).catch(() => null),
+    runSalmaChannelSelfVideoAudit(db, env, {
+      channelId,
+      date: cairo.date,
+      fetchImpl,
+    }).catch(() => null),
+  ]);
 
   const totalCompSamples = gatheredSamples.length + Number(marwanScout?.samples_analyzed || 0);
   const totalCompPersisted = persistedCompCount + Number(marwanScout?.secrets_persisted || 0);
@@ -4185,6 +4188,61 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     }
   }
 
+  // (a.1b) Essential Daily Intelligence Sweep ($0.00 via dedicated Backup Gemini keys):
+  // Guarantees BOTH Marwan's same-day competitor video study AND Salma's own-channel visual self-audit
+  // exist in D1 independently of /api/meeting's 100s timeout!
+  let dailyMarwanSalmaIntel = null;
+  const hasBackupGemForIntel = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' && channelId === 'tamanina_space' && hasBackupGemForIntel && cairo.hhmm >= '00:10') {
+    try {
+      const [todayMarwanRow, recentSalmaRow] = await Promise.all([
+        db.prepare(
+          `SELECT id FROM omega_forge_radar_signals
+            WHERE channel_id = ? AND source = 'marwan_daily_youtube_scout'
+              AND json_valid(payload_json)
+              AND json_extract(payload_json, '$.scouted_on_cairo_date') = ?
+            LIMIT 1`
+        ).bind(channelId, cairo.date).first().catch(() => null),
+        db.prepare(
+          `SELECT id FROM omega_forge_radar_signals
+            WHERE channel_id = ? AND source = 'salma_channel_self_audit'
+              AND datetime(created_at) >= datetime('now', '-3 days')
+            LIMIT 1`
+        ).bind(channelId).first().catch(() => null),
+      ]);
+      if (!todayMarwanRow?.id || !recentSalmaRow?.id) {
+        const intelClaimed = await claimRecovery(db, `daily-intel-marwan-salma:${channelId}:${cairo.date}`, nowMs, {
+          maxAttempts: 8,
+          baseBackoffMs: 600000,
+          maxBackoffMs: 840000,
+        }).catch(() => false);
+        if (intelClaimed) {
+          const [mRes, sRes] = await Promise.race([
+            Promise.all([
+              !todayMarwanRow?.id
+                ? runDailyCompetitorVideoScout(db, env, { channelId, date: cairo.date, fetchImpl }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 80) }))
+                : Promise.resolve({ ok: true, skipped: true, reason: 'ALREADY_FRESH_TODAY' }),
+              !recentSalmaRow?.id
+                ? runSalmaChannelSelfVideoAudit(db, env, { channelId, date: cairo.date, fetchImpl }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 80) }))
+                : Promise.resolve({ ok: true, skipped: true, reason: 'ALREADY_FRESH_3D' }),
+            ]),
+            new Promise((resolve) => setTimeout(() => resolve([{ ok: false, reason: 'HEARTBEAT_INTEL_TIMEOUT' }, { ok: false, reason: 'HEARTBEAT_INTEL_TIMEOUT' }]), 30000)),
+          ]);
+          dailyMarwanSalmaIntel = {
+            marwan: mRes?.status || mRes?.reason || (mRes?.ok ? 'OK' : 'FAILED'),
+            salma: sRes?.status || sRes?.reason || (sRes?.ok ? 'OK' : 'FAILED'),
+          };
+        } else {
+          dailyMarwanSalmaIntel = { status: 'COOLDOWN_OR_CAP' };
+        }
+      } else {
+        dailyMarwanSalmaIntel = { marwan: 'FRESH_TODAY', salma: 'FRESH_3D' };
+      }
+    } catch (err) {
+      dailyMarwanSalmaIntel = { error: String(err?.message || err).slice(0, 100) };
+    }
+  }
+
   let studioCatchupDispatch = await maybeDispatchLateStudioRender(env, {
     channelId,
     cairo,
@@ -4317,6 +4375,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       signals_detected: signals.length,
       signal_types: [...new Set(signals.map((s) => s.signal_type))],
       morning_watch:morningWatch,
+      daily_marwan_salma_intel: dailyMarwanSalmaIntel,
       studio_catchup_dispatch: studioCatchupDispatch?.reason || null,
       fast_track_zero_output_status: fastTrackRescue?.status || fastTrackRescue?.reason || null,
       evergreen_replenish_status: evergreenReplenish?.status || evergreenReplenish?.reason || null,
