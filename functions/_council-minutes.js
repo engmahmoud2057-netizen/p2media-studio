@@ -54,7 +54,7 @@ export async function councilInputs(db, channel, radar) {
 
 export async function readMinutes(db, channel, date) {
   const id = 'CMTG-PUB:'+channel+':'+date;
-  const row = await db.prepare('SELECT id,model_used,decision_json FROM creator_meetings WHERE id=? AND channel_id=? AND meeting_date=?')
+  const row = await db.prepare('SELECT id,model_used,meeting_slot,created_at,decision_json FROM creator_meetings WHERE id=? AND channel_id=? AND meeting_date=?')
     .bind(id,channel,date).first();
   if (!row) return null;
   const wd = await db.prepare(`SELECT status,response_json FROM omega_idempotency_keys
@@ -84,8 +84,12 @@ export function formatMinutes(row={}, wd={}) {
     if(f) failures.add(agent+' '+(/^[A-Z0-9_]{2,80}$/.test(code)?code:missing));
   }
   const ideas=arr=>Array.isArray(arr)&&arr.length?arr.map(i=>typeof i==='string'?clean(i):clean(i?.topic_ar)+' — '+clean(i?.reason_ar)).join(' | '):missing;
+  const slotTimeMatch = String(row.meeting_slot || '').match(/^(\d{2}:\d{2})/);
+  const createdTimeMatch = String(row.created_at || '').match(/T(\d{2}:\d{2})/);
+  const meetingHeading = slotTimeMatch ? `📋 مجلس ${slotTimeMatch[1]}`
+    : (createdTimeMatch ? `📋 مجلس ${createdTimeMatch[1]}` : '📋 مجلس الفجر (02:15)');
   return [
-    '📋 مجلس 10:15 · '+clean(row.id),
+    meetingHeading+' · '+clean(row.id),
     'قرار المجلس · '+(approved===true?'APPROVED · ':'')+clean(d.studio_state)+' | production_plan_approved='+ (typeof approved==='boolean'?approved:missing),
     clean(p.provider)+' · '+clean(p.model || row.model_used),
     clean(d.meeting_summary_ar),slot('الأساسية',d.today_primary_slot),slot('الثانوية',d.today_secondary_slot),

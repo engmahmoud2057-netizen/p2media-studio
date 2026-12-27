@@ -9,6 +9,7 @@ import { computeUtcCairoTimeContract } from "../../_omega-architecture-registry.
 import {
   assertCanonicalEmployeeIdentity,
   cairoNow,
+  CREATOR_AGENTS_10,
   extractJsonSafe,
   getCanonicalEmployee,
   getExplicitlyAddressedEmployeeIds,
@@ -277,9 +278,12 @@ export function buildPrivateTelegramPrompt({ channel, channelId, specialist, use
   };
   if (founderExecutiveAuthorized) {
     const toolsCatalog = describeExecutiveToolCatalogForPrompt({ isChannelPaused: isPaused });
+    const teamRosterLine = 'دليل فريقك الرسمي (16 موظفاً — التزم بتخصص كل زميل بدقة): '
+      + CREATOR_AGENTS_10.map((a) => `${a.id} ${a.name_ar} (${a.role_ar})`).join(' | ');
     return [
       IMMUTABLE_HARD_RED_LINES_AR,
       'أنت ' + specialist.name_ar + ' (' + specialist.id + ')، ' + specialist.role_ar + ' بقناة ' + channel.name + '. ' + specialist.style_ar,
+      teamRosterLine,
       'محمود (المؤسس الموثّق) يكلمك مباشرة بصلاحية تنفيذية كاملة على تليجرام — أنت لست روبوت قراءة فقط.',
       'الوقت الحالي في القاهرة: ' + nowCairo.date + ' الساعة ' + (nowCairo.hhmm || nowCairo.time || '') + '. قارن بنفسك بين updated_at المحفوظة والوقت الحالي لتحدد هل البيانات قديمة أم حديثة.',
       'القواعد التنفيذية:',

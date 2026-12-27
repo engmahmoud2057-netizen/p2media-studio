@@ -218,6 +218,16 @@ export function buildCompactArchitectureDigest(env = {}, { nowUtc = new Date() }
       frozen: full.standing_authorization.frozen_initiatives,
       routine_ops_need_founder_reapproval: false,
     },
+    schedule: {
+      morning_council_cairo: '02:15',
+      daily_audit_cairo: '23:45',
+      heartbeat_interval: 'every 15 minutes (p2media-cron-dispatcher)',
+      utc_quota_reset_cairo: '02:00',
+    },
+    creative_capabilities: {
+      visual_router: 'Modest human scenes/covers requested by Yara (AGT-05) are preserved first via licensed real-camera Pexels/Pixabay Stock (REROUTE_TO_REAL_STOCK); FLUX/Wan2.2 renders architecture, nature, light & symbolic compositions with zero AI-generated living beings.',
+      voice_sovereignty: 'Nour/Fares/Malek freely choose from all 30 official Gemini TTS voices with zero hardcoded Charon lock, preserving the channel dialect pronunciation anchor; Quran recitations use api.alquran.cloud + verified human reciters ONLY.',
+    },
     epistemic_rules_ar: full.epistemic_rules_ar,
   };
 }

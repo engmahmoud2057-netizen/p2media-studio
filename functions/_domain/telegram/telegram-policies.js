@@ -194,8 +194,8 @@ export async function checkpointDigest(text) {
 export function isDirectOperationalShiftQuestion(userText = '') {
   const txt = String(userText || '').trim();
   if (!txt || txt.length > 360) return false;
-  // Exclude write/creative/strategy/deep-analysis/multi-agent-debate asks — those MUST go to LLM executive reasoning.
-  if (/(?:^|\s|[،.؟!])(?:اكتب|اعمل|انشئ|أنشئ|نفّذ|نفذ|عدّل|عدل|اقترح\s+فكر|صمّم|صمم|جدول\s+حلق|ارفع|انشر|اجمعهم|ناقش|انتقد|قارن)|(?:سكريبت|خاطرة\s+جديدة|تحليل\s+متعمق|فكر\s+بعمق|استراتيجي|خطة\s+محتوى|مداولات\s+الفعلية|الأفكار\s+المختلفة|الاختلافات|جولتين)/iu.test(txt)) {
+  // Exclude write/creative/strategy/deep-analysis/memory/delegation/multi-agent-debate asks — those MUST go to LLM executive reasoning.
+  if (/(?:^|\s|[،.؟!])(?:اكتب|اعمل|انشئ|أنشئ|نفّذ|نفذ|عدّل|عدل|اقترح\s+فكر|صمّم|صمم|جدول\s+حلق|ارفع|انشر|اجمعهم|ناقش|انتقد|قارن|استعين|فوّض|فوض|شاور|اسأل|اسال)|(?:سكريبت|خاطرة\s+جديدة|تحليل\s+متعمق|فكر\s+بعمق|استراتيجي|خطة\s+محتوى|مداولات\s+الفعلية|الأفكار\s+المختلفة|الاختلافات|جولتين|ذاكر[ةه]\s+المؤسس|درس\s+متعل|دروس\s+متعل|أهم\s+درس|اهم\s+درس|نلتزم\s+بيه|برأي|براي|رأي\s+(?:سلمى|يارا|نور|هاجر|فارس|خالد|آدم|مروان|ليلى|طارق|كريم))/iu.test(txt)) {
     return false;
   }
   const norm = normalizeTelegramWords(txt).replace(/ة/gu, 'ه').replace(/[٠-٩]/gu, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
@@ -241,7 +241,7 @@ export const VERIFIED_TELEGRAM_EXECUTION_KINDS = new Set([
   'LLM_EXECUTION',
   'QUALIFIED_FALLBACK',
 ]);
-export const TELEGRAM_FAILURE_PHRASES_RE = /\(BLOCKED\)|no_verified_model|\bno_llm\b|\|\s*none\s*\||حاولت أوصل لمزوّد النموذج، لكن ماقدرتش أتحقق من الرد|مسار النموذج المجاني للمحادثة مش متاح دلوقتي|مزوّد النموذج رجّع إجابة تعذّر التحقق منها|وصلت إجابة من النموذج، ووقفت إرسالها|تعذّر تسجيل مصدره|الطلب اتحفظ، لكن Gemini لسه في فترة توقف/i;
+export const TELEGRAM_FAILURE_PHRASES_RE = /\(BLOCKED\)|no_verified_model|\bno_llm\b|\|\s*none\s*\||حاولت أوصل لمزوّد النموذج، لكن ماقدرتش أتحقق من الرد|مسار النموذج المجاني للمحادثة مش متاح دلوقتي|موقوفة حالياً \(PAUSED\) ومعزولة بالكامل|مزوّد النموذج رجّع إجابة تعذّر التحقق منها|وصلت إجابة من النموذج، ووقفت إرسالها|تعذّر تسجيل مصدره|الطلب اتحفظ، لكن Gemini لسه في فترة توقف/i;
 
 /**
  * Strict fail-closed cognitive verifier for Telegram executive conversations.

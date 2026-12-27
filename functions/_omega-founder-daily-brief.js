@@ -1,4 +1,5 @@
 import { readMinutes } from './_council-minutes.js';
+import { buildSimpleFounderDailySummaryAr } from './_domain/assurance/founder-daily-summary-policy.js';
 /**
  * P2Media OMEGA 11 — Continuous Dual Acceptance, 15-Employee Knowledge Transparency,
  * Deterministic 14-Check Daily Assurance & 18-Point Daily Founder Intelligence Brief ($0.00, 0 LLM Calls)
@@ -22,6 +23,19 @@ const AGENT_IDS = Object.freeze(Object.keys(CANONICAL_AGENT_BY_ID));
 export async function collectDeterministicOperationalChecks(db, env, channelId = 'tamanina_space') {
   if (!db) return {};
   const cairo = cairoNow();
+  const emergencyPaidAuthorized = String(env?.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true';
+  const paidTraceQuery = emergencyPaidAuthorized
+    ? `SELECT COUNT(*) AS cnt FROM omega_execution_traces
+        WHERE json_valid(resource_consumption_json)
+          AND CAST(COALESCE(json_extract(resource_consumption_json, '$.cost_usd'), 0) AS REAL) > 0
+          AND NOT (
+            json_valid(actual_model_and_provider_json)
+            AND json_extract(actual_model_and_provider_json, '$.provider') = 'sandbase_deepseek_paid_emergency'
+            AND CAST(COALESCE(json_extract(resource_consumption_json, '$.cost_usd'), 0) AS REAL) <= 0.05
+          )`
+    : `SELECT COUNT(*) AS cnt FROM omega_execution_traces
+        WHERE json_valid(resource_consumption_json)
+          AND CAST(COALESCE(json_extract(resource_consumption_json, '$.cost_usd'), 0) AS REAL) > 0`;
   const [
     channelsRes,
     ctrlRow,
@@ -46,11 +60,7 @@ export async function collectDeterministicOperationalChecks(db, env, channelId =
     db.prepare("SELECT omega_enabled, kill_switch_active FROM omega_control_state WHERE id = 'global'").first().catch(() => null),
     getOmegaActivationState(db, env, { readOnly: true }).catch(() => null),
     getDailyBudgetSummary(db, { provider: 'cloudflare_workers_ai' }).catch(() => null),
-    db.prepare(
-      `SELECT COUNT(*) AS cnt FROM omega_execution_traces
-        WHERE json_valid(resource_consumption_json)
-          AND CAST(COALESCE(json_extract(resource_consumption_json, '$.cost_usd'), 0) AS REAL) > 0`
-    ).first().catch(() => ({ cnt: 0 })),
+    db.prepare(paidTraceQuery).first().catch(() => ({ cnt: 0 })),
     db.prepare(
       `SELECT youtube_video_id, COUNT(*) AS cnt FROM creator_episodes
         WHERE NULLIF(TRIM(youtube_video_id), '') IS NOT NULL
@@ -307,12 +317,17 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
     epsSummaryRes,
     todayEpsRes,
     latestMtg,
+    latestMtgRow,
     discRes,
+    recentLessonsRes,
+    recentDiscRes,
+    todayWorkdayTasksRes,
     knwCountRow,
     indivMemRow,
     activeTasksRes,
     prodExpRes,
     prodSynRow,
+    prodSynExpCountRow,
     prodFraRow,
     prodProofRow,
     prodLiveExecRow,
@@ -335,10 +350,32 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
     ).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(
       `SELECT id, title_ar, publish_status, youtube_video_id FROM creator_episodes
-        WHERE channel_id = ? AND created_at >= date('now', '-1 day') ORDER BY created_at DESC LIMIT 4`
+        WHERE channel_id = ? AND created_at >= date('now', '-1 day') ORDER BY created_at DESC LIMIT 6`
     ).bind(channelId).all().catch(() => ({ results: [] })),
     readMinutes(db,channelId,cairo.date).catch(()=>null),
+    db.prepare(
+      `SELECT decision_json FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? ORDER BY created_at DESC LIMIT 1`
+    ).bind(channelId, cairo.date).first().catch(() => null),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_curiosity_discoveries WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
+    db.prepare(
+      `SELECT employee_id, lesson_ar FROM employee_individual_memory
+        WHERE channel_id = ? ORDER BY created_at DESC LIMIT 3`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT discovered_by_agent_id, observation_ar FROM omega_curiosity_discoveries
+        WHERE channel_id = ? ORDER BY created_at DESC LIMIT 2`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, status, error_msg,
+              COALESCE(NULLIF(json_extract(checkpoint_json, '$.owner_role_id'), ''),
+                       NULLIF(json_extract(checkpoint_json, '$.owner_employee_id'), ''),
+                       NULLIF(json_extract(checkpoint_json, '$.employee_id'), '')) AS owner,
+              json_extract(checkpoint_json, '$.task_ar') AS task_ar
+         FROM omega_tasks
+        WHERE channel_id = ? AND task_type = 'COUNCIL_ASSIGNMENT'
+          AND datetime(updated_at) >= datetime('now', '-1 day')
+        ORDER BY CAST(COALESCE(json_extract(checkpoint_json, '$.ordinal'), 999) AS INTEGER) ASC, created_at ASC LIMIT 24`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM employee_individual_memory WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(
@@ -354,6 +391,7 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
       `SELECT verdict, COUNT(*) AS cnt FROM omega_scientific_experiments WHERE channel_id = ? GROUP BY verdict`
     ).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_synapse_transfers WHERE source_channel_id = ? OR target_channel_id = ?`).bind(channelId, channelId).first().catch(() => ({ cnt: 0 })),
+    db.prepare(`SELECT COUNT(*) AS cnt FROM omega_synapse_experiences WHERE channel_scope = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_fractal_compositions WHERE channel_scope = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_learning_proof_chains p
       JOIN omega_execution_traces t ON t.execution_id=p.later_retrieval_trace_id AND t.channel_id=p.channel_id
@@ -454,9 +492,46 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
   const incIds = gateSummary.gates.filter((g) => g.status === 'INCONCLUSIVE').map((g) => g.id).join(',');
   const pendIds = gateSummary.gates.filter((g) => g.status === 'PENDING').map((g) => g.id).join(',');
 
+  const employeeNames = Object.fromEntries(
+    Object.entries(CANONICAL_AGENT_BY_ID).map(([id, emp]) => [id, emp?.name_ar || id])
+  );
+  let parsedCouncilDecision = null;
+  try {
+    parsedCouncilDecision = latestMtgRow?.decision_json ? JSON.parse(latestMtgRow.decision_json) : null;
+  } catch { parsedCouncilDecision = null; }
+  const simpleLessons = [
+    ...(recentLessonsRes?.results || []).map((r) => ({
+      source: r?.employee_id && employeeNames[r.employee_id] ? `درس ${employeeNames[r.employee_id]}` : 'ذاكرة الفريق',
+      text_ar: r?.lesson_ar || '',
+    })),
+    ...(recentDiscRes?.results || []).map((r) => ({
+      source: r?.discovered_by_agent_id && employeeNames[r.discovered_by_agent_id] ? `اكتشاف ${employeeNames[r.discovered_by_agent_id]}` : 'اكتشاف جديد',
+      text_ar: r?.observation_ar || '',
+    })),
+  ];
+  const simpleSummaryAr = buildSimpleFounderDailySummaryAr({
+    channelNameAr: chRow?.name || (channelId === 'tamanina_space' ? 'مساحة طمأنينة' : channelId),
+    cairoDate: cairo.date,
+    councilDecision: parsedCouncilDecision,
+    lessons: simpleLessons,
+    stats: {
+      subscribers: chRow?.subscribers,
+      avg_pct_viewed: chRow?.avg_pct_viewed,
+      synapse_count: prodSynExpCountRow?.cnt || 0,
+      discoveries_count: discRes?.cnt || 0,
+      memories_count: indivMemRow?.cnt || 0,
+    },
+    episodes: todayEpsRes?.results || [],
+    tasks: todayWorkdayTasksRes?.results || [],
+    employeeNames,
+  });
+
   const operational = gateSummary.gates.filter(g => ['G16', 'G17', 'G22'].includes(g.id))
     .map(g => g.id + '=' + g.status).join('، ');
   const lines = [
+    simpleSummaryAr,
+    '',
+    '────────────',
     `📊 التقرير الاستخباري اليومي للمؤسس — OMEGA 12.0 (${cairo.date} ${cairo.hhmm || ''} القاهرة)`,
     `1) الإصدار والوضع الفعلي: SHA=${sha} | الإنتاج=${modeNow}${actState?.governance_block ? ` (${actState.governance_block})` : ''} | طمأنينة=ACTIVE | زوزو=PAUSED | GENESIS=FROZEN`,
     `2) مشاركة الموظفين (${prodEmployees.length}/${AGENT_IDS.length}): الإنتاج=[${prodEmployees.join('، ') || 'قيد التفعيل'}] | Arena=${arenaSnap.emp_count}/${AGENT_IDS.length} موظف بمساهمات موثقة`,
@@ -486,6 +561,7 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
     gate_summary: gateSummary,
     arena_v4: arenaSnap,
     arena_v5: v5,
+    simple_summary_ar: simpleSummaryAr,
     report_ar: lines.join('\n'),
   };
 }

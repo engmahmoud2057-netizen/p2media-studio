@@ -676,7 +676,15 @@ export async function writeDualTrace(db, {
       output_tokens: Number(usage?.output_tokens || 0),
       reasoning_tokens: Number(usage?.reasoning_tokens || 0),
       total_tokens: Number(usage?.total_tokens || 0),
-      cost_usd: costUnverified || usage?.cost_usd !== 0 ? null : 0,
+      cost_usd: costUnverified
+        ? null
+        : (usage?.cost_usd === 0
+            ? 0
+            : (provider === 'sandbase_deepseek_paid_emergency'
+                && typeof usage?.cost_usd === 'number' && Number.isFinite(usage.cost_usd)
+                && usage.cost_usd >= 0 && usage.cost_usd <= 0.05
+                ? usage.cost_usd
+                : null)),
     }),
     executed ? 'PENDING_OUTCOME' : 'NOT_EXECUTED',
     operatingMode,

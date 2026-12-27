@@ -1080,7 +1080,9 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         synthesisRecoveryTelemetry = { mode: 'VERIFIED_PARTIAL_DELIVERY', reason: inference.reason, attempts: 0 };
       } else {
         fallbackReason = inference.reason;
-        reply = inference.reason === 'GEMINI_COOLDOWN_EXCEEDS_REQUEST_WINDOW'
+        reply = (inference.reason === 'CHANNEL_OR_LEDGER_UNAVAILABLE' && isChannelPaused)
+          ? `قناة «${ch.name}» موقوفة حالياً (PAUSED) ومعزولة بالكامل — مفيش أي استدعاء لنموذج أو نشر عليها.`
+          : inference.reason === 'GEMINI_COOLDOWN_EXCEEDS_REQUEST_WINDOW'
           ? 'الطلب اتحفظ، لكن Gemini لسه في فترة توقف أطول من مدة صلاحيته.'
           : inference.checkpointed && inference.checkpoint_id
           ? `مسار النموذج المجاني مش متاح دلوقتي. طلبك اتحفظ برقم (${inference.checkpoint_id})، لكن الاستئناف التلقائي للمحادثة لسه مش متاح.`
