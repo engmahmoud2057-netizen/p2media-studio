@@ -245,7 +245,10 @@ test('Case 7 (Transport Drop Partial Delivery + Tool Compaction): surfaces verif
   assert.match(tgSrc, /if \(resume && !willRetryInference && \(okToolsOnErr\.length > 0 \|\| completedSubtasks\.length > 0\)\)/);
 
   // Verify compactToolResultForSynthesis strictly caps oversized tool JSON payloads
-  const exSrc = fs.readFileSync(new URL('../functions/_omega-executive-tools.js', import.meta.url), 'utf8');
+  const exSrc = [
+    fs.readFileSync(new URL('../functions/_omega-executive-tools.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_domain/tools/executive-tool-policies.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(exSrc, /const TOTAL_CAP = 3200;/);
   assert.match(exSrc, /const KEY_CAP = 800;/);
 });
@@ -253,7 +256,10 @@ test('Case 7 (Transport Drop Partial Delivery + Tool Compaction): surfaces verif
 test('Case 8 (OMG-TRC-76922A20 regression): never slices OMG-TSK-* arrays mid-JSON and accepts verified existing/nested task IDs while still blocking fabricated IDs', async () => {
   const { validateGroundedExecutiveReply } = await import('../functions/_omega-synthesis-recovery.js');
   const fs = await import('node:fs');
-  const exSrc = fs.readFileSync(new URL('../functions/_omega-executive-tools.js', import.meta.url), 'utf8');
+  const exSrc = [
+    fs.readFileSync(new URL('../functions/_omega-executive-tools.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_domain/tools/executive-tool-policies.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(exSrc, /Array\.isArray\(v\) && s && s\.length > ARRAY_KEY_CAP/);
   assert.match(exSrc, /_trimmed_from/);
 
