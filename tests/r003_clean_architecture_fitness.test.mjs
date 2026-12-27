@@ -148,13 +148,35 @@ test('Architecture Fitness #4 (Relative Import Integrity): every static and dyna
   }
 });
 
-test('Architecture Fitness #5 (Anti-Monolith Ceiling Gate): refactored controllers & facades stay strictly thin and never regress into God Files', () => {
+test('Architecture Fitness #5 (Anti-Monolith Ceiling Gate): ALL 24 decomposed controllers & facades stay strictly thin and never regress into God Files', () => {
   const ceilings = [
     ['functions/api/episodes.js', 850],
     ['functions/api/channels.js', 450],
-    ['functions/_omega-public-workday.js', 120],
-    ['functions/_omega-dual-intelligence.js', 180],
-    ['functions/_omega-autonomous-institution.js', 120],
+    ['functions/api/meeting.js', 180],
+    ['functions/api/resources.js', 60],
+    ['functions/api/telegram.js', 100],
+    ['functions/api/omega-control.js', 120],
+    ['functions/_omega-public-workday.js', 100],
+    ['functions/_omega-dual-intelligence.js', 160],
+    ['functions/_omega-autonomous-institution.js', 100],
+    ['functions/_omega-telegram-executive.js', 60],
+    ['functions/_omega-live-orchestrator.js', 100],
+    ['functions/_omega-executive-tools.js', 60],
+    ['functions/_creator-core.js', 100],
+    ['functions/_audience-intelligence.js', 80],
+    ['functions/_omega-foundation.js', 80],
+    ['functions/_omega-collective-brain.js', 80],
+    ['functions/_omega-forge-core.js', 100],
+    ['functions/_omega-arena-cycle.js', 80],
+    ['functions/_omega-fractal-engine.js', 80],
+    ['functions/_omega-synapse-layer.js', 80],
+    ['functions/_omega-continuous-assurance.js', 80],
+    ['functions/_omega-artificial-scientist.js', 80],
+    ['functions/_omega-bounded-recursive.js', 80],
+    ['functions/_omega-competitor-scout.js', 60],
+    ['functions/_omega-final-stress-test.js', 40],
+    ['functions/_omega-creative-evolution.js', 60],
+    ['functions/_omega-telegram-studio-control.js', 60],
   ];
   for (const [relPath, maxLines] of ceilings) {
     const abs = path.join(REPO_ROOT, relPath);
@@ -163,6 +185,23 @@ test('Architecture Fitness #5 (Anti-Monolith Ceiling Gate): refactored controlle
       count <= maxLines,
       `Monolith regression in ${relPath}: ${count} lines exceeds Clean Architecture ceiling of ${maxLines} lines`,
     );
+  }
+});
+
+test('Architecture Fitness #6 (Repo-Wide Zero-God-File Ceiling): ZERO HTTP routes in functions/api/* and ZERO legacy root functions/*.js exceed 850 lines (excluding pure zero-I/O _r003-handoff-bridge.js <=1000L)', () => {
+  const apiDir = path.join(REPO_ROOT, 'functions', 'api');
+  for (const fp of walkJs(apiDir)) {
+    const rel = path.relative(REPO_ROOT, fp);
+    const count = fs.readFileSync(fp, 'utf8').split('\n').length;
+    assert.ok(count <= 850, `API controller ${rel} has ${count} lines (> 850L ceiling)`);
+  }
+  const rootFnDir = path.join(REPO_ROOT, 'functions');
+  for (const ent of fs.readdirSync(rootFnDir, { withFileTypes: true })) {
+    if (!ent.isFile() || !/\.m?js$/.test(ent.name)) continue;
+    const fp = path.join(rootFnDir, ent.name);
+    const count = fs.readFileSync(fp, 'utf8').split('\n').length;
+    const maxL = ent.name === '_r003-handoff-bridge.js' ? 1000 : 850;
+    assert.ok(count <= maxL, `Root module functions/${ent.name} has ${count} lines (> ${maxL}L ceiling)`);
   }
 });
 

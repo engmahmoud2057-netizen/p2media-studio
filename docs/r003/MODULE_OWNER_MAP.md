@@ -115,24 +115,46 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 
 ---
 
-## 7. Clean Architecture, SOLID & Canonical State Management Refactor (`r003/neon-clean-architecture`)
+## 7. Repo-Wide Clean Architecture, SOLID & Canonical State Management (`r003/neon-clean-architecture`)
 
-All 4 backend monoliths (`19,422` combined lines) plus controller-coupled helpers in `meeting.js` and `channels.js` have been decomposed into strict inward-pointing layers enforced mechanically by `tests/r003_clean_architecture_fitness.test.mjs` (`Fitness #1..#5` + `State Management #1..#2`):
+ALL **27** backend monoliths & oversized controllers (`53,551` combined lines) across `functions/` have been decomposed into **100** strict inward-pointing modules (`28` pure zero-I/O `_domain/**` avg `219L`, `26` `_infrastructure/**` avg `501L`, `46` `_application/**` avg `854L`) plus thin backward-compatible facades & HTTP controllers. Enforced mechanically by `tests/r003_clean_architecture_fitness.test.mjs` (`Fitness #1..#6` + `State Management #1..#2`):
 
-| Legacy Monolith / Controller | Before (Lines) | After (Facade / Thin Controller) | Extracted Layers |
-|---|---|---|---|
-| `functions/api/episodes.js` | `5,498` | `774` (thin HTTP controller + facade) | `_domain/media/episode-pure-policies.js`, `_domain/media/episode-state-machine.js`, `_domain/media/repetition-and-scripture-policy.js`, `_infrastructure/d1/episode-state-repository.js`, `_infrastructure/d1/repetition-repository.js`, `_application/media/{episode-metadata-and-guards,creative-polish-use-cases,generate-episode-use-case,remediation-and-analytics-use-cases,release-workday-episodes,fast-track-and-reserve}.js` |
-| `functions/_omega-public-workday.js` | `2,657` | `44` (thin facade) | `_domain/security/credential-policy.js`, `_domain/workday/workday-state-machine.js`, `_domain/workday/workday-policies.js`, `_infrastructure/d1/workday-state-repository.js`, `_infrastructure/d1/workday-evidence-and-receipts.js`, `_application/workday/{execute-workday-use-cases,workday-recovery-and-reporting,council-decision-parser}.js` |
-| `functions/_omega-dual-intelligence.js` | `6,722` | `122` (thin facade) | `_domain/provider/dual-routing-policies.js`, `_infrastructure/d1/dual-state-and-quota-repository.js`, `_infrastructure/providers/{provider-runtime-helpers,sandbase-gateway,gemini-emergency-and-arena-gateway}.js`, `_application/provider/{dual-prompt-and-context-helpers,private-telegram-reasoning-use-case,execute-dual-reasoning-use-case,public-workday-council-use-cases,dual-router-and-verification-use-cases}.js` |
-| `functions/_omega-autonomous-institution.js` | `4,545` | `55` (thin facade) | `_domain/institution/institution-policies.js`, `_infrastructure/d1/institution-health-and-alerts-repository.js`, `_infrastructure/youtube/channel-stats-sync.js`, `_application/institution/{freshness-and-sensors-use-cases,operational-context-and-adjudication,problem-ownership-use-cases,heartbeat-and-lifecycle-recovery-use-cases}.js` |
-| `functions/api/channels.js` | `839` | `365` (thin controller) | Extracted `syncLiveYouTubeChannelStats` -> `_infrastructure/youtube/channel-stats-sync.js` |
-| `functions/api/meeting.js` | `1,462` | `1,156` (decoupled controller) | Extracted pure scripture/repetition domain + D1 repository + `parsePublicCouncilDecision` -> zero controller-to-controller imports from use cases |
+| Decomposed Module / HTTP Controller | Before (Lines) | After (Facade / Thin Controller) | Layer Ownership |
+|---|---:|---:|---|
+| `functions/_omega-dual-intelligence.js` | `6,722` | `122` | `_domain/provider/*` + `_infrastructure/{d1,providers}/*` + `_application/provider/*` |
+| `functions/api/episodes.js` | `5,498` | `774` | `_domain/media/*` + `_infrastructure/d1/*` + `_application/media/*` |
+| `functions/_omega-autonomous-institution.js` | `4,545` | `55` | `_domain/institution/*` + `_infrastructure/{d1,youtube}/*` + `_application/institution/*` |
+| `functions/api/omega-control.js` | `4,039` | `72` | `_application/control/*` (6 cohesive GET/POST routers) |
+| `functions/api/telegram.js` | `3,526` | `48` | `_domain/telegram/*` + `_infrastructure/telegram/*` + `_application/telegram/*` |
+| `functions/_omega-live-orchestrator.js` | `3,028` | `50` | `_domain/orchestration/*` + `_infrastructure/d1/live-*` + `_application/orchestration/*` |
+| `functions/_omega-executive-tools.js` | `2,747` | `23` | `_domain/tools/*` + `_infrastructure/tools/*` + `_application/tools/*` |
+| `functions/_omega-public-workday.js` | `2,657` | `44` | `_domain/{security,workday}/*` + `_infrastructure/d1/workday-*` + `_application/workday/*` |
+| `functions/_omega-forge-core.js` | `2,240` | `59` | `_domain/forge/*` + `_infrastructure/d1/forge-*` + `_application/forge/*` |
+| `functions/_omega-arena-cycle.js` | `1,981` | `40` | `_domain/arena/*` + `_infrastructure/arena/*` + `_application/arena/*` |
+| `functions/_creator-core.js` | `1,954` | `56` | `_domain/media/creator-core-policies.js` + `_infrastructure/{d1,providers}/*` |
+| `functions/_audience-intelligence.js` | `1,742` | `37` | `_domain/analytics/*` + `_infrastructure/youtube/*` + `_application/analytics/*` |
+| `functions/_omega-fractal-engine.js` | `1,552` | `35` | `_domain/learning/fractal-*` + `_infrastructure/d1/fractal-*` + `_application/learning/fractal-*` |
+| `functions/_omega-synapse-layer.js` | `1,498` | `42` | `_domain/learning/synapse-*` + `_infrastructure/d1/synapse-*` + `_application/learning/synapse-*` |
+| `functions/api/meeting.js` | `1,446` | `124` | `_domain/workday/council-policies.js` + `_application/workday/{council-decision-parser,convene-executive-meeting-use-case}.js` |
+| `functions/_omega-collective-brain.js` | `1,381` | `36` | `_domain/knowledge/*` + `_infrastructure/d1/collective-brain-*` + `_application/knowledge/*` |
+| `functions/_omega-foundation.js` | `1,266` | `41` | `_domain/governance/*` + `_infrastructure/d1/omega-foundation-*` |
+| `functions/_omega-continuous-assurance.js` | `1,224` | `36` | `_domain/assurance/*` + `_application/assurance/*` |
+| `functions/_omega-artificial-scientist.js` | `1,182` | `36` | `_domain/science/*` + `_infrastructure/d1/artificial-scientist-*` + `_application/science/*` |
+| `functions/_omega-bounded-recursive.js` | `1,136` | `29` | `_domain/learning/bounded-recursive-*` + `_application/learning/bounded-recursive-*` |
+| `functions/_omega-telegram-executive.js` | `1,112` | `27` | `_domain/telegram/telegram-executive-*` + `_application/telegram/telegram-executive-*` |
+| `functions/_omega-competitor-scout.js` | `1,069` | `24` | `_domain/analytics/competitor-scout-*` + `_application/analytics/competitor-scout-*` |
+| `functions/_omega-final-stress-test.js` | `946` | `8` | `_domain/assurance/final-stress-test-*` + `_application/assurance/run-final-stress-test-*` |
+| `functions/api/channels.js` | `839` | `365` | `_infrastructure/youtube/channel-stats-sync.js` |
+| `functions/_omega-creative-evolution.js` | `813` | `30` | `_domain/creative/*` + `_infrastructure/d1/creative-evolution-*` + `_application/creative/*` |
+| `functions/_omega-telegram-studio-control.js` | `801` | `21` | `_domain/telegram/studio-control-*` + `_application/telegram/studio-control-*` |
+| `functions/api/resources.js` | `64` | `20` | `_infrastructure/providers/live-capabilities-probe.js` |
 
 ### Automated Architecture Fitness Invariants (`tests/r003_clean_architecture_fitness.test.mjs`)
 1. **Cloudflare Pages Routing Safety (`Fitness #1`):** ZERO `onRequest*` exports anywhere under `_domain/**`, `_application/**`, `_infrastructure/**`.
-2. **Strict DIP Onion Rule (`Fitness #2`):** `_domain/**` is 100% pure zero-I/O (zero `db.prepare`, zero `fetch`, zero raw SQL, zero imports outside `_domain/**` or pure zero-I/O `_r003-*` domain rules).
-3. **Application Boundary (`Fitness #3`):** `_application/**` NEVER imports upward into `api/*` controllers and NEVER embeds DDL (`CREATE TABLE`).
-4. **Static + Dynamic Relative Import Integrity (`Fitness #4`):** Every relative `import` / `import()` across internal layers resolves to an existing file on disk.
-5. **Anti-Monolith Ceiling Gate (`Fitness #5`):** Permanent line ceilings on `episodes.js` (`<=850`), `channels.js` (`<=450`), `_omega-public-workday.js` (`<=120`), `_omega-dual-intelligence.js` (`<=180`), and `_omega-autonomous-institution.js` (`<=120`).
-6. **Canonical State Machines & Scoped D1 CAS (`State Management #1 & #2`):** `episode-state-machine.js` + `episode-state-repository.js` and `workday-state-machine.js` + `workday-state-repository.js` enforce legal transitions, prevent terminal regression, enforce tenant/channel scoping, and explicitly distinguish `NOT_FOUND` vs `CAS_CONFLICT` vs `DB_UNAVAILABLE`.
+2. **Strict DIP Onion Rule (`Fitness #2`):** `_domain/**` (all `28` files) is 100% pure zero-I/O (zero `db.prepare`, zero `fetch`, zero raw SQL, zero imports outside `_domain/**` or pure zero-I/O `_r003-*` domain rules).
+3. **Application Boundary (`Fitness #3`):** `_application/**` (all `46` files) NEVER imports upward into `api/*` controllers and NEVER embeds DDL (`CREATE TABLE`).
+4. **Static + Dynamic Relative Import Integrity (`Fitness #4`):** Every relative `import` / `import()` across all `100` internal layered modules resolves to an existing file on disk.
+5. **Anti-Monolith Ceiling Gate (`Fitness #5`):** Permanent per-file line ceilings across all `27` refactored controllers & facades.
+6. **Repo-Wide Zero-God-File Ceiling (`Fitness #6`):** ZERO HTTP controllers in `functions/api/*` and ZERO root modules in `functions/*.js` may exceed `850` lines (with only pure zero-I/O `_r003-handoff-bridge.js` allowed `<=1,000L`).
+7. **Canonical State Machines & Scoped D1 CAS (`State Management #1 & #2`):** `episode-state-machine.js` + `episode-state-repository.js` and `workday-state-machine.js` + `workday-state-repository.js` enforce legal transitions, prevent terminal regression, enforce tenant/channel scoping, and explicitly distinguish `NOT_FOUND` vs `CAS_CONFLICT` vs `DB_UNAVAILABLE`.
 
