@@ -2971,9 +2971,10 @@ export async function callBackupGeminiEmergency(db, env, {
 
   const strictStrongOnly = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
   const initialBudgetLeftMs = liveCtx ? ((strictStrongOnly ? 101500 : 78000) - (Date.now() - liveCtx.start)) : 50000;
-  // When remaining Worker headroom is tight (<40s), lead with fast Flash models (~6-9s) instead of
-  // letting heavy gemini-4-hydrogen burn 21s+ and starve the whole cascade (Dec 27 15:17 live regression).
-  const orderedModels = initialBudgetLeftMs < 40000
+  const isStudioReleaseCap = capability === 'production_workday_episode_release' || capability === 'production_workday_episode_review';
+  // For large Studio episode JSON or tight Worker budgets (<55s), lead with fast gemini-3.8-flash and give
+  // each model a real 45s window (never chop at 18s while generating 4096-token episode JSON!).
+  const orderedModels = (isStudioReleaseCap || initialBudgetLeftMs < 55000)
     ? ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-4-hydrogen']
     : BACKUP_GEMINI_EMERGENCY_MODELS;
   let timedOut = false;
@@ -2990,12 +2991,9 @@ export async function callBackupGeminiEmergency(db, env, {
         timedOut = true;
         break;
       }
-      const hasMoreModels = mIdx < orderedModels.length - 1;
-      const perModelCapMs = (model === 'gemini-4-hydrogen' && hasMoreModels)
-        ? 18000
-        : (strictStrongOnly && hasMoreModels && budgetLeftMs >= 26000) ? 18000 : 45000;
-      const attemptTimeoutMs = Math.min(perModelCapMs, Math.max(4500, budgetLeftMs));
-      const useThinkingFirst = !model.startsWith('gemini-2.5') && !(budgetLeftMs < 30000 && model !== 'gemini-4-hydrogen');
+      const attemptTimeoutMs = Math.min(45000, Math.max(6000, budgetLeftMs));
+      const useThinkingFirst = !model.startsWith('gemini-2.5')
+        && !((isStudioReleaseCap || budgetLeftMs < 30000) && model !== 'gemini-4-hydrogen');
       const t0 = Date.now();
       const buildBody = (withThinking) => JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
@@ -4178,14 +4176,12 @@ export async function executeDualReasoning(db, env = {}, {
             const paidCapMs = computePaidProbeTimeoutMs(studioLiveCtx, {
               hasBackupGemini: hasStudioBackupGemini,
               strictStrongOnly: strictStudioStrongOnly,
-              baseCapMs: 20000,
-              nonStrictCapMs: 14000,
-              reserveForBackupMs: 26000,
+              baseCapMs: 45000,
+              nonStrictCapMs: 24000,
+              reserveForBackupMs: 42000,
             });
             if (paidCapMs === 0) return null;
-            const studioThinking = (capability === 'production_workday_episode_release' && studioLiveCtx && studioRemMs < 65000)
-              ? 'none'
-              : 'low';
+            const studioThinking = capability === 'production_workday_episode_release' ? 'none' : 'low';
             const paid = await callEmergencyPaidSandBase(db, env, {
               prompt: cleanPrompt.text,
               systemPrompt: cleanSystem?.text || '',
@@ -4201,6 +4197,7 @@ export async function executeDualReasoning(db, env = {}, {
               // keep _studio-transport.js freeRoute() 100% locked to $0.00 while allowing mock fetchImpl in tests.
               fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
               maxTimeoutMs: paidCapMs,
+              singleAttempt: hasStudioBackupGemini,
               leaseFence: activeLeaseFence,
             });
             if (paid && !paid.ok && ['REVISION_FENCE_LOST', 'EMERGENCY_PAID_SETTLEMENT_PERSISTENCE_FAILED', 'EMERGENCY_CONTROL_STATE_UNVERIFIED'].includes(paid.error_code)) {
