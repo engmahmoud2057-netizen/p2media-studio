@@ -2169,13 +2169,14 @@ test('Dec 27 P0 SPOF Fix: 10-attempt Council timeout recovery + independent $0.0
   sql.close();
 });
 
-test('Dec 27 Studio Failover Budget, Fast 8m Studio Stale-Lock Reaper, Stale Emergency Reservation Reap, and Sibling Paid->Gemini Guarantees', async () => {
+test('Dec 27 Studio Failover Budget, Fast 8m Studio Stale-Lock Reaper, Stale Emergency Reservation Reap, and Sibling Paid->Gemini Guarantees', async (t) => {
   const { computePaidProbeTimeoutMs } = await import('../functions/_omega-dual-intelligence.js');
   const { reapStaleIdempotencyLocks } = await import('../functions/_omega-autonomous-institution.js');
   const { ensureEmergencySpendTable, getEmergencyPaidDailyStatus } = await import('../functions/_omega-paid-emergency.js');
 
   // 1) computePaidProbeTimeoutMs mathematically guarantees Google Gemini Backup never starves at 0ms
-  const now = Date.now();
+  const now = 1798380000000;
+  t.mock.method(Date, 'now', () => now);
   assert.equal(
     computePaidProbeTimeoutMs({ start: now - 92000 }, { hasBackupGemini: true, strictStrongOnly: true, baseCapMs: 20000, reserveForBackupMs: 26000 }),
     0,
