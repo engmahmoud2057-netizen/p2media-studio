@@ -2259,10 +2259,19 @@ export async function dispatchBoundedWorkdayTaskRecovery(rawEnv, {
         return { ok: false, recovered: false, code: 'GEMINI_UNCERTAIN_TRACE_NOT_RECOVERABLE', trace_id: failureTraceId };
       }
     }
-    const existingExt = await db.prepare(
-      `SELECT id FROM omega_external_reconciliation
-        WHERE channel_id = ? AND (id LIKE ? OR COALESCE(reconciliation_note, '') LIKE ?) LIMIT 1`
-    ).bind(channelId, `%${taskRow.id}%`, `%${taskRow.id}%`).first().catch(() => null);
+    // C24: Distinguish D1 outage from record absence; NEVER treat a failed reconciliation read as "no external record".
+    let existingExt = null;
+    try {
+      existingExt = await db.prepare(
+        `SELECT id FROM omega_external_reconciliation
+          WHERE channel_id = ? AND (id LIKE ? OR COALESCE(reconciliation_note, '') LIKE ?) LIMIT 1`
+      ).bind(channelId, `%${taskRow.id}%`, `%${taskRow.id}%`).first();
+    } catch (extErr) {
+      if (!/no such table/i.test(String(extErr?.message || ''))) {
+        return { ok: false, recovered: false, code: 'RECONCILIATION_DB_UNAVAILABLE', detail: String(extErr?.message || extErr).slice(0, 120) };
+      }
+      existingExt = null;
+    }
     if (existingExt?.id) {
       return { ok: false, recovered: false, code: 'PROVIDER_RETRY_EXTERNAL_RECORD_EXISTS_DO_NOT_REPLAY', existing_reconciliation_id: existingExt.id };
     }

@@ -55,10 +55,11 @@ export const OMEGA_ALLOWED_CALL_CATEGORIES = Object.freeze([
 const ALLOWED_CALL_CATEGORY_SET = new Set(OMEGA_ALLOWED_CALL_CATEGORIES);
 
 export const OMEGA_TASK_TRANSITIONS = Object.freeze({
-  PENDING: Object.freeze(['LEASED', 'CANCELLED_KILL_SWITCH']),
-  LEASED: Object.freeze(['RUNNING', 'CHECKPOINTED', 'FAILED', 'CANCELLED_KILL_SWITCH']),
-  RUNNING: Object.freeze(['CHECKPOINTED', 'COMPLETED', 'FAILED', 'CANCELLED_KILL_SWITCH']),
-  CHECKPOINTED: Object.freeze(['LEASED', 'CANCELLED_KILL_SWITCH']),
+  PENDING: Object.freeze(['LEASED', 'RUNNING', 'CANCELLED_KILL_SWITCH']),
+  LEASED: Object.freeze(['RUNNING', 'CHECKPOINTED', 'OUTCOME_UNVERIFIED', 'FAILED', 'CANCELLED_KILL_SWITCH']),
+  RUNNING: Object.freeze(['CHECKPOINTED', 'OUTCOME_UNVERIFIED', 'COMPLETED', 'FAILED', 'CANCELLED_KILL_SWITCH']),
+  CHECKPOINTED: Object.freeze(['LEASED', 'PENDING', 'CANCELLED_KILL_SWITCH']),
+  OUTCOME_UNVERIFIED: Object.freeze(['COMPLETED', 'FAILED', 'PENDING', 'CANCELLED_KILL_SWITCH']),
   FAILED: Object.freeze(['PENDING', 'CANCELLED_KILL_SWITCH']),
   COMPLETED: Object.freeze([]),
   CANCELLED_KILL_SWITCH: Object.freeze([]),
@@ -659,16 +660,19 @@ export async function createOmegaTask(db, {
   return { id, channel_id: channelId, status: 'PENDING', depth: d, max_retries: boundedRetries, correlation_id: corr };
 }
 
-export async function transitionOmegaTask(db, { taskId, nextStatus, checkpoint = null, errorMsg = '', leaseId = undefined } = {}) {
+export async function transitionOmegaTask(db, { taskId, nextStatus, checkpoint = null, errorMsg = '', leaseId = undefined, channelId = '' } = {}) {
   await ensureOmegaTables(db);
-  const row = await db.prepare('SELECT * FROM omega_tasks WHERE id = ?').bind(String(taskId)).first();
+  const cleanChannel = String(channelId || '').trim();
+  const row = cleanChannel
+    ? await db.prepare('SELECT * FROM omega_tasks WHERE id = ? AND channel_id = ?').bind(String(taskId), cleanChannel).first()
+    : await db.prepare('SELECT * FROM omega_tasks WHERE id = ?').bind(String(taskId)).first();
   if (!row) throw new Error(`OMEGA_TASK_NOT_FOUND: ${taskId}`);
   const allowed = OMEGA_TASK_TRANSITIONS[row.status] || [];
   if (!allowed.includes(nextStatus)) {
     throw new Error(`OMEGA_INVALID_TASK_TRANSITION: ${row.status} -> ${nextStatus}`);
   }
   let nextRetries = Number(row.retry_count || 0);
-  if (row.status === 'FAILED' && nextStatus === 'PENDING') {
+  if ((row.status === 'FAILED' || row.status === 'OUTCOME_UNVERIFIED') && nextStatus === 'PENDING') {
     if (nextRetries >= Number(row.max_retries ?? OMEGA_CONTRACT_POLICY.max_task_retries)) {
       throw new Error(`OMEGA_RETRY_BOUND_EXCEEDED (OMEGA-INV-06): retry_count=${nextRetries} >= max=${row.max_retries}`);
     }
@@ -683,9 +687,13 @@ export async function transitionOmegaTask(db, { taskId, nextStatus, checkpoint =
     cpStr=JSON.stringify({...cp,failure:{stage:'task',classification:code,error:code,http_status:null,trace_id:null}});
   }
   const nextLease = leaseId !== undefined ? leaseId : row.lease_id;
-  await db.prepare(
-    'UPDATE omega_tasks SET status = ?, retry_count = ?, lease_id = ?, checkpoint_json = ?, error_msg = ?, updated_at = ? WHERE id = ?'
-  ).bind(nextStatus, nextRetries, nextLease, cpStr, String(errorMsg || row.error_msg || ''), now, String(taskId)).run();
+  // CAS prior-state fence prevents concurrent blind overwrites (R003 C26).
+  const upd = await db.prepare(
+    'UPDATE omega_tasks SET status = ?, retry_count = ?, lease_id = ?, checkpoint_json = ?, error_msg = ?, updated_at = ? WHERE id = ? AND status = ?'
+  ).bind(nextStatus, nextRetries, nextLease, cpStr, String(errorMsg || row.error_msg || ''), now, String(taskId), row.status).run();
+  if (upd && upd.meta && Number(upd.meta.changes) !== 1) {
+    throw new Error(`OMEGA_TASK_CAS_CONFLICT: ${taskId} expected status=${row.status}`);
+  }
   return { id: taskId, prev_status: row.status, status: nextStatus, retry_count: nextRetries };
 }
 
