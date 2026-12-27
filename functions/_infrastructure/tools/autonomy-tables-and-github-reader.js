@@ -7,6 +7,7 @@ import {
   cairoNow,
   CANONICAL_AGENT_BY_ID,
   extractJsonSafe,
+  uid,
 } from '../../_creator-core.js';
 import {
   createCorrelationId,

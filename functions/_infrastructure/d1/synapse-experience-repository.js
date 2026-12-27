@@ -17,6 +17,7 @@ import {
 import {
   hashEvidenceText,
   resolveVerifiedLearningEnvironment,
+  verifyIndependentExecution,
 } from '../../_omega-independent-evidence.js';
 import {
   OMEGA_SYNAPSE_CONSTANTS,

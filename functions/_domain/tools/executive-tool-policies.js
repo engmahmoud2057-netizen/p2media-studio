@@ -6,6 +6,7 @@
  */
 
 import { containsCredentialPattern } from "../security/credential-policy.js";
+import { detectCrossChannelContamination } from "../media/creator-core-policies.js";
 
 export function compactJson(obj, maxChars = 1800) {
   const raw = JSON.stringify(obj ?? null);
