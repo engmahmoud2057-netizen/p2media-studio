@@ -786,8 +786,10 @@ export async function recordAgentMemory(db, {
   if (!db || !String(lessonAr || '').trim()) return null;
   await ensureCreatorTables(db);
   const now = cairoNow().iso;
-  const cleanTitle = String(titleAr || lessonAr).trim().slice(0, 90);
-  const cleanLesson = String(lessonAr).trim().slice(0, 420);
+  // C09: Preserve full distinct titles (up to 240 chars) & full authorized lessons (up to 4096 chars)
+  // so distinct same-prefix titles never collide and D1 write failures never falsely report success.
+  const cleanTitle = String(titleAr || lessonAr).trim().slice(0, 240);
+  const cleanLesson = String(lessonAr).trim().slice(0, 4096);
   const imp = Math.max(1, Math.min(10, Number(importance) || 7));
 
   const existing = await db.prepare(
@@ -795,18 +797,20 @@ export async function recordAgentMemory(db, {
   ).bind(channelId, cleanTitle).first().catch(() => null);
 
   if (existing?.id) {
-    await db.prepare(
+    const upd = await db.prepare(
       'UPDATE creator_agent_memory SET lesson_ar = ?, importance = ?, agent_id = ?, memory_type = ?, source_episode_id = ?, updated_at = ? WHERE id = ?'
-    ).bind(cleanLesson, Math.max(Number(existing.importance || 1), imp), agentId, memoryType, sourceEpisodeId || '', now, existing.id).run().catch(() => {});
-    return { id: existing.id, updated: true, title_ar: cleanTitle };
+    ).bind(cleanLesson, Math.max(Number(existing.importance || 1), imp), agentId, memoryType, sourceEpisodeId || '', now, existing.id).run().catch(() => null);
+    if (!upd?.success) return { ok: false, id: existing.id, updated: false, title_ar: cleanTitle, error_code: 'MEMORY_WRITE_FAILED' };
+    return { ok: true, id: existing.id, updated: true, title_ar: cleanTitle };
   }
   const id = uid('MEM');
-  await db.prepare(
+  const ins = await db.prepare(
     `INSERT INTO creator_agent_memory (
       id, channel_id, agent_id, memory_type, title_ar, lesson_ar, importance, times_applied, source_episode_id, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
-  ).bind(id, channelId, agentId, memoryType, cleanTitle, cleanLesson, imp, sourceEpisodeId || '', now, now).run().catch(() => {});
-  return { id, updated: false, title_ar: cleanTitle };
+  ).bind(id, channelId, agentId, memoryType, cleanTitle, cleanLesson, imp, sourceEpisodeId || '', now, now).run().catch(() => null);
+  if (!ins?.success) return { ok: false, id: null, updated: false, title_ar: cleanTitle, error_code: 'MEMORY_WRITE_FAILED' };
+  return { ok: true, id, updated: false, title_ar: cleanTitle };
 }
 
 function tokenizeArabicBm25(text) {
