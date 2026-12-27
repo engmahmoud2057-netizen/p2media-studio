@@ -1,0 +1,341 @@
+{
+  "fixture_pack_id": "p2media.r003.astra_sanitized_fixtures.v2",
+  "contract_id": "p2media.r003.read_api",
+  "contract_version": "2.0.0-draft.1",
+  "contract_raw_sha256": "3a950bc29c2f7f9df9d40aad138c1be957f7c8af4db260eac6e3533e7fdaaa66",
+  "contract_canonical_sha256": "74efe91ae49eba2a036258a313b6e5d5448afa78d8ecddc3c49d2b793e476051",
+  "sanitized": true,
+  "contains_secrets_or_user_data": false,
+  "states": {
+    "complete": {
+      "http_status": 200,
+      "envelope": {
+        "contract_version": "2.0.0-draft.1",
+        "contract_digest": "74efe91ae49eba2a036258a313b6e5d5448afa78d8ecddc3c49d2b793e476051",
+        "request_generation": 101,
+        "requested_scope": ["tenant_demo", "biz_media_alpha"],
+        "availability": "ready",
+        "as_of": "2026-12-27T14:30:00Z",
+        "time_zone": "Africa/Cairo",
+        "freshness": { "status": "fresh", "age_seconds": 45, "stale_after_seconds": 3600 },
+        "snapshot": {
+          "scope": ["tenant_demo", "biz_media_alpha"],
+          "as_of": "2026-12-27T14:30:00Z",
+          "time_zone": "Africa/Cairo",
+          "profile": "media",
+          "paused": false,
+          "revision": { "entity_revision": "rev-20261227-01", "supersedes_revision": null, "workday_id": "WD-DEMO-01", "slot": "primary" },
+          "run": "completed",
+          "task": "completed",
+          "reason": "ALL_WORKDAY_AND_RENDER_GATES_PASSED",
+          "effect": "render_confirmed",
+          "receipt": {
+            "scope": ["tenant_demo", "biz_media_alpha"],
+            "operation": "render",
+            "id": "rcpt-render-001",
+            "revision": "rev-20261227-01",
+            "verified": true
+          },
+          "metric": { "unit": "views", "value": 846, "reason": null, "window": "28d", "sample_size": 12 },
+          "capabilities": { "can_initiate_work": true },
+          "command_preconditions": {
+            "can_initiate_work": true,
+            "requires_matching_revision": true,
+            "expected_revision": "rev-20261227-01",
+            "idempotency_key_required": true,
+            "blocked_reason": null
+          }
+        },
+        "error": null
+      }
+    },
+    "partial": {
+      "http_status": 200,
+      "envelope": {
+        "contract_version": "2.0.0-draft.1",
+        "contract_digest": "74efe91ae49eba2a036258a313b6e5d5448afa78d8ecddc3c49d2b793e476051",
+        "request_generation": 102,
+        "requested_scope": ["tenant_demo", "biz_media_alpha"],
+        "availability": "partial",
+        "as_of": "2026-12-27T14:32:00Z",
+        "time_zone": "Africa/Cairo",
+        "freshness": { "status": "fresh", "age_seconds": 120, "stale_after_seconds": 3600 },
+        "snapshot": {
+          "scope": ["tenant_demo", "biz_media_alpha"],
+          "as_of": "2026-12-27T14:32:00Z",
+          "time_zone": "Africa/Cairo",
+          "profile": "media",
+          "paused": false,
+          "revision": { "entity_revision": "rev-20261227-02", "supersedes_revision": null, "workday_id": "WD-DEMO-02", "slot": "primary" },
+          "run": "active",
+          "task": "running",
+          "reason": "ANALYTICS_SOURCE_UNAVAILABLE_PARTIAL_SNAPSHOT",
+          "effect": "not_attempted",
+          "receipt": null,
+          "metric": { "unit": "ctr_pct", "value": null, "reason": "source_unavailable", "window": "28d", "sample_size": 0 },
+          "capabilities": { "can_initiate_work": true },
+          "command_preconditions": {
+            "can_initiate_work": true,
+            "requires_matching_revision": true,
+            "expected_revision": "rev-20261227-02",
+            "idempotency_key_required": true,
+            "blocked_reason": null
+          }
+        },
+        "error": null
+      }
+    },
+    "stale": {
+      "http_status": 200,
+      "envelope": {
+        "contract_version": "2.0.0-draft.1",
+        "contract_digest": "74efe91ae49eba2a036258a313b6e5d5448afa78d8ecddc3c49d2b793e476051",
+        "request_generation": 103,
+        "requested_scope": ["tenant_demo", "biz_media_alpha"],
+        "availability": "stale",
+        "as_of": "2026-12-27T06:00:00Z",
+        "time_zone": "Africa/Cairo",
+        "freshness": { "status": "stale", "age_seconds": 30600, "stale_after_seconds": 3600 },
+        "snapshot": {
+          "scope": ["tenant_demo", "biz_media_alpha"],
+          "as_of": "2026-12-27T06:00:00Z",
+          "time_zone": "Africa/Cairo",
+          "profile": "media",
+          "paused": false,
+          "revision": { "entity_revision": "rev-20261227-00", "supersedes_revision": null, "workday_id": "WD-DEMO-00", "slot": "primary" },
+          "run": "completed",
+          "task": "completed",
+          "reason": "TELEMETRY_EXCEEDED_STALE_WINDOW",
+          "effect": "not_attempted",
+          "receipt": null,
+          "metric": { "unit": "views", "value": 0, "reason": null, "window": "24h", "sample_size": 1 },
+          "capabilities": { "can_initiate_work": true },
+          "command_preconditions": {
+            "can_initiate_work": true,
+            "requires_matching_revision": true,
+            "expected_revision": "rev-20261227-00",
+            "idempotency_key_required": true,
+            "blocked_reason": null
+          }
+        },
+        "error": null
+      }
+    },
+    "denied": {
+      "http_status": 403,
+      "envelope": {
+        "contract_version": "2.0.0-draft.1",
+        "contract_digest": "74efe91ae49eba2a036258a313b6e5d5448afa78d8ecddc3c49d2b793e476051",
+        "request_generation": 104,
+        "requested_scope": ["tenant_demo", "biz_foreign_beta"],
+        "availability": "denied",
+        "as_of": "2026-12-27T14:35:00Z",
+        "time_zone": "Africa/Cairo",
+        "freshness": { "status": "unknown", "age_seconds": null, "stale_after_seconds": 3600 },
+        "snapshot": null,
+        "error": { "code": "SCOPE_DENIED", "message": "Authenticated session lacks grant for requested business scope." }
+      }
+    },
+    "missing_scope": {
+      "http_status": 400,
+      "envelope": {
+        "contract_version": "2.0.0-draft.1",
+        "contract_digest": "74efe91ae49eba2a036258a313b6e5d5448afa78d8ecddc3c49d2b793e476051",
+        "request_generation": 105,
+        "requested_scope": null,
+        "availability": "error",
+        "as_of": "2026-12-27T14:36:00Z",
+        "time_zone": "Africa/Cairo",
+        "freshness": { "status": "unknown", "age_seconds": null, "stale_after_seconds": 3600 },
+        "snapshot": null,
+        "error": { "code": "SCOPE_MISMATCH", "message": "Explicit tenant_id and business_id are required; silent default is forbidden." }
+      }
+    },
+    "mismatch": {
+      "http_status": 200,
+      "expected_client_action": "REJECT_WITHOUT_RENDER",
+      "envelope": {
+        "contract_version": "2.0.0-draft.1",
+        "contract_digest": "74efe91ae49eba2a036258a313b6e5d5448afa78d8ecddc3c49d2b793e476051",
+        "request_generation": 106,
+        "requested_scope": ["tenant_demo", "biz_media_alpha"],
+        "availability": "ready",
+        "as_of": "2026-12-27T14:37:00Z",
+        "time_zone": "Africa/Cairo",
+        "freshness": { "status": "fresh", "age_seconds": 5, "stale_after_seconds": 3600 },
+        "snapshot": {
+          "scope": ["tenant_demo", "biz_foreign_gamma"],
+          "as_of": "2026-12-27T14:37:00Z",
+          "time_zone": "Africa/Cairo",
+          "profile": "media",
+          "paused": false,
+          "revision": { "entity_revision": "rev-foreign-01", "supersedes_revision": null, "workday_id": "WD-FOREIGN-01", "slot": "primary" },
+          "run": "completed",
+          "task": "completed",
+          "reason": "SYNTHETIC_MISMATCH_FIXTURE",
+          "effect": "not_attempted",
+          "receipt": null,
+          "metric": { "unit": "views", "value": 100, "reason": null },
+          "capabilities": { "can_initiate_work": false }
+        },
+        "error": null
+      }
+    },
+    "hold": {
+      "http_status": 200,
+      "envelope": {
+        "contract_version": "2.0.0-draft.1",
+        "contract_digest": "74efe91ae49eba2a036258a313b6e5d5448afa78d8ecddc3c49d2b793e476051",
+        "request_generation": 107,
+        "requested_scope": ["tenant_demo", "biz_media_alpha"],
+        "availability": "ready",
+        "as_of": "2026-12-27T14:38:00Z",
+        "time_zone": "Africa/Cairo",
+        "freshness": { "status": "fresh", "age_seconds": 12, "stale_after_seconds": 3600 },
+        "snapshot": {
+          "scope": ["tenant_demo", "biz_media_alpha"],
+          "as_of": "2026-12-27T14:38:00Z",
+          "time_zone": "Africa/Cairo",
+          "profile": "media",
+          "paused": false,
+          "revision": { "entity_revision": "rev-20261227-held-1", "supersedes_revision": null, "workday_id": "WD-DEMO-HELD", "slot": "primary" },
+          "run": "paused",
+          "task": "blocked",
+          "reason": "HOLD_FOR_PRODUCTION_RELEASE:QA_GATE_TASK_14_PENDING_EDITS",
+          "effect": "not_attempted",
+          "receipt": null,
+          "metric": { "unit": "views", "value": null, "reason": "not_applicable" },
+          "capabilities": { "can_initiate_work": false },
+          "command_preconditions": {
+            "can_initiate_work": false,
+            "requires_matching_revision": true,
+            "expected_revision": "rev-20261227-held-1",
+            "idempotency_key_required": true,
+            "blocked_reason": "HOLD_FOR_PRODUCTION_RELEASE:QA_GATE_TASK_14_PENDING_EDITS"
+          }
+        },
+        "error": null
+      }
+    },
+    "newer_approved_revision": {
+      "http_status": 200,
+      "envelope": {
+        "contract_version": "2.0.0-draft.1",
+        "contract_digest": "74efe91ae49eba2a036258a313b6e5d5448afa78d8ecddc3c49d2b793e476051",
+        "request_generation": 108,
+        "requested_scope": ["tenant_demo", "biz_media_alpha"],
+        "availability": "ready",
+        "as_of": "2026-12-27T14:42:00Z",
+        "time_zone": "Africa/Cairo",
+        "freshness": { "status": "fresh", "age_seconds": 8, "stale_after_seconds": 3600 },
+        "snapshot": {
+          "scope": ["tenant_demo", "biz_media_alpha"],
+          "as_of": "2026-12-27T14:42:00Z",
+          "time_zone": "Africa/Cairo",
+          "profile": "media",
+          "paused": false,
+          "revision": {
+            "entity_revision": "rev-20261227-approved-2",
+            "supersedes_revision": "rev-20261227-held-1",
+            "workday_id": "WD-DEMO-APPROVED-2",
+            "slot": "primary"
+          },
+          "run": "active",
+          "task": "completed",
+          "reason": "APPROVED_REVISION_SUPERSEDES_PRIOR_HOLD",
+          "effect": "render_pending",
+          "receipt": null,
+          "metric": { "unit": "views", "value": null, "reason": "measuring" },
+          "capabilities": { "can_initiate_work": true },
+          "command_preconditions": {
+            "can_initiate_work": true,
+            "requires_matching_revision": true,
+            "expected_revision": "rev-20261227-approved-2",
+            "idempotency_key_required": true,
+            "blocked_reason": null
+          }
+        },
+        "error": null
+      }
+    },
+    "unknown_effect": {
+      "http_status": 200,
+      "envelope": {
+        "contract_version": "2.0.0-draft.1",
+        "contract_digest": "74efe91ae49eba2a036258a313b6e5d5448afa78d8ecddc3c49d2b793e476051",
+        "request_generation": 109,
+        "requested_scope": ["tenant_demo", "biz_media_alpha"],
+        "availability": "partial",
+        "as_of": "2026-12-27T14:45:00Z",
+        "time_zone": "Africa/Cairo",
+        "freshness": { "status": "fresh", "age_seconds": 20, "stale_after_seconds": 3600 },
+        "snapshot": {
+          "scope": ["tenant_demo", "biz_media_alpha"],
+          "as_of": "2026-12-27T14:45:00Z",
+          "time_zone": "Africa/Cairo",
+          "profile": "media",
+          "paused": false,
+          "revision": { "entity_revision": "rev-20261227-approved-2", "supersedes_revision": "rev-20261227-held-1", "workday_id": "WD-DEMO-APPROVED-2", "slot": "primary" },
+          "run": "active",
+          "task": "blocked",
+          "reason": "OUTCOME_UNVERIFIED_RECONCILIATION_REQUIRED",
+          "effect": "publish_unknown",
+          "receipt": null,
+          "metric": { "unit": "views", "value": null, "reason": "measuring" },
+          "capabilities": { "can_initiate_work": false },
+          "command_preconditions": {
+            "can_initiate_work": false,
+            "requires_matching_revision": true,
+            "expected_revision": "rev-20261227-approved-2",
+            "idempotency_key_required": true,
+            "blocked_reason": "OUTCOME_UNVERIFIED_RECONCILIATION_REQUIRED"
+          }
+        },
+        "error": null
+      }
+    },
+    "confirmed_result": {
+      "http_status": 200,
+      "envelope": {
+        "contract_version": "2.0.0-draft.1",
+        "contract_digest": "74efe91ae49eba2a036258a313b6e5d5448afa78d8ecddc3c49d2b793e476051",
+        "request_generation": 110,
+        "requested_scope": ["tenant_demo", "biz_media_alpha"],
+        "availability": "ready",
+        "as_of": "2026-12-27T14:50:00Z",
+        "time_zone": "Africa/Cairo",
+        "freshness": { "status": "fresh", "age_seconds": 3, "stale_after_seconds": 3600 },
+        "snapshot": {
+          "scope": ["tenant_demo", "biz_media_alpha"],
+          "as_of": "2026-12-27T14:50:00Z",
+          "time_zone": "Africa/Cairo",
+          "profile": "media",
+          "paused": false,
+          "revision": { "entity_revision": "rev-20261227-approved-2", "supersedes_revision": "rev-20261227-held-1", "workday_id": "WD-DEMO-APPROVED-2", "slot": "primary" },
+          "run": "completed",
+          "task": "completed",
+          "reason": "VERIFIED_PUBLIC_RECEIPT_CONFIRMED",
+          "effect": "publish_confirmed",
+          "receipt": {
+            "scope": ["tenant_demo", "biz_media_alpha"],
+            "operation": "publish",
+            "id": "yt-demo-vid01",
+            "revision": "rev-20261227-approved-2",
+            "verified": true,
+            "verified_at": "2026-12-27T14:49:55Z"
+          },
+          "metric": { "unit": "views", "value": 0, "reason": null, "window": "24h", "sample_size": 1 },
+          "capabilities": { "can_initiate_work": true },
+          "command_preconditions": {
+            "can_initiate_work": true,
+            "requires_matching_revision": true,
+            "expected_revision": "rev-20261227-approved-2",
+            "idempotency_key_required": true,
+            "blocked_reason": null
+          }
+        },
+        "error": null
+      }
+    }
+  }
+}
