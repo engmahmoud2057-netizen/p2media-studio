@@ -81,8 +81,12 @@ export async function watchCouncil(env,clock,active,transport,now=Date.now()) {
   }
   const route=recoveryRoute(row,now);
   if(!route || !token || running!==false) return 'GUARDED';
-  const recKey = route === 'ORPHANED_COMPLETED_RETRY' ? ('morning:orphan:' + channel + ':' + date) : ('morning:' + channel + ':' + date);
-  if(!await claimRecovery(db,recKey,now,{maxAttempts:12,baseBackoffMs:600000,maxBackoffMs:1200000})) return 'COOLDOWN_OR_CAP';
+  const recKey = route === 'ORPHANED_COMPLETED_RETRY'
+    ? ('morning:orphan:' + channel + ':' + date)
+    : (record.status === 'COUNCIL_PROTECTED_BACKUP_UNVERIFIED'
+        ? ('morning:bkp:' + channel + ':' + date)
+        : ('morning:' + channel + ':' + date));
+  if(!await claimRecovery(db,recKey,now,{maxAttempts:12,baseBackoffMs:600000,maxBackoffMs:840000})) return 'COOLDOWN_OR_CAP';
   const res=await transport('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/dispatches',{
     method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),
     headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json','user-agent':'P2Media-Council-Recovery','content-type':'application/json'},

@@ -2012,9 +2012,9 @@ async function executePublicNumericTask(db, env = {}, {
     const recentInitialTimeout = !isOrphanedCompletedCouncil && priorTimeoutCheck && priorTimeoutCheck.timeout_backup_attempts === 0
       && !(await db.prepare(
         `SELECT 1 ok FROM omega_execution_traces
-          WHERE channel_id=? AND correlation_id=? AND execution_id=?
+          WHERE channel_id=? AND execution_id=?
             AND datetime(created_at)<=datetime('now','-2 minutes')`
-      ).bind(channelId, claim.correlation_id, priorTimeoutCheck.trace_id).first().catch(() => null))?.ok;
+      ).bind(channelId, priorTimeoutCheck.trace_id).first().catch(() => null))?.ok;
     if (!recentInitialTimeout) {
       const nextRetryCount = Number(claim.response?.council_retry_count || 0) + 1;
       const previous = claim.response;
@@ -2345,10 +2345,18 @@ async function executePublicNumericTask(db, env = {}, {
     const councilParser = isCouncil
       ? (await import('./api/meeting.js').then((m) => m.parsePublicCouncilDecision).catch(() => null))
       : null;
+    const normalizeIfCouncil = (rawTxt) => (
+      isCouncil && typeof rawTxt === 'string' && rawTxt.trim()
+        ? normalizeBackupCouncilJson(rawTxt, { councilParser, channelId })
+        : rawTxt
+    );
     const isUsableBackupCandidate = (cand) => {
       if (!cand?.ok || !cand?.text) return false;
-      if (isCouncil && typeof councilParser === 'function') {
-        return Boolean(councilParser(cand, channelId));
+      if (isCouncil) {
+        cand.text = normalizeIfCouncil(cand.text);
+        if (typeof councilParser === 'function') {
+          return Boolean(councilParser(cand, channelId));
+        }
       }
       return true;
     };
@@ -2397,8 +2405,9 @@ async function executePublicNumericTask(db, env = {}, {
         channelId,
         employeeId,
         capability,
-        maxTokens: isCouncil ? 4096 : 3072,
+        maxTokens: isCouncil ? 8192 : 4096,
         jsonMode: !isWorkdayWorker || draftJson || assignment?.review === true,
+        transformTextFn: isCouncil ? normalizeIfCouncil : null,
         validateTextFn: (isCouncil && typeof councilParser === 'function')
           ? (txt) => Boolean(councilParser({ text: txt }, channelId))
           : null,
@@ -2730,10 +2739,131 @@ export function isTransientText(result){
 }
 export const BACKUP_GEMINI_EMERGENCY_MODELS = Object.freeze([
   'gemini-3.8-flash',
-  'gemini-4-hydrogen',
-  'gemini-3.7-flash',
   'gemini-3.6-flash',
+  'gemini-3.7-flash',
+  'gemini-2.5-flash',
 ]);
+
+export function normalizeBackupCouncilJson(rawText, { councilParser = null, channelId = 'tamanina_space' } = {}) {
+  const parsed = extractJsonSafe(rawText);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return rawText;
+  if (!parsed.today_primary_slot || typeof parsed.today_primary_slot !== 'object'
+      || !parsed.today_secondary_slot || typeof parsed.today_secondary_slot !== 'object') {
+    return rawText;
+  }
+  const toAsciiDigits = (s) => String(s || '').replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+  const cleanField = (val) => {
+    if (typeof val !== 'string') return '';
+    let s = val
+      .replace(/[\u0000-\u001f]+/g, ' ')
+      .replace(/https?:\/\/\S+/gi, '')
+      .replace(/\bhttps?:/gi, '')
+      .replace(/\s+/gu, ' ')
+      .trim();
+    if (!s) return '';
+    let words = s.split(/\s+/u);
+    if (words.length > 16) {
+      words = words.slice(0, 15);
+      s = words.join(' ').replace(/[،,:؛.\-–—]+$/u, '').trim();
+    }
+    while (s.length > 210 && words.length > 2) {
+      words.pop();
+      s = words.join(' ').replace(/[،,:؛.\-–—]+$/u, '').trim();
+    }
+    if (s.length > 210) s = s.slice(0, 210).trim();
+    return s;
+  };
+  const isValidField = (v) => (
+    typeof v === 'string'
+    && v.trim().length >= 8
+    && v.length <= 220
+    && v.trim().split(/\s+/u).length <= 16
+    && !containsCredentialPattern(v)
+    && !/https?:|[\u0000-\u001f]/i.test(v)
+  );
+  const out = {
+    meeting_summary_ar: cleanField(parsed.meeting_summary_ar),
+    limitation_ar: cleanField(parsed.limitation_ar),
+    pre_release_check_ar: cleanField(parsed.pre_release_check_ar),
+  };
+  if (parsed.day_decision === 'HOLD_DAY') out.day_decision = 'HOLD_DAY';
+  const dn = cleanField(parsed.dissent_notes_ar);
+  if (isValidField(dn)) out.dissent_notes_ar = dn;
+  if (Array.isArray(parsed.rejected_candidates)) {
+    const cleanedRej = [];
+    for (const item of parsed.rejected_candidates) {
+      if (cleanedRej.length >= 4) break;
+      if (typeof item === 'string') {
+        const c = cleanField(item);
+        if (isValidField(c)) cleanedRej.push(c);
+      } else if (item && typeof item === 'object') {
+        const t = cleanField(item.topic_ar);
+        const r = cleanField(item.reason_ar);
+        if (isValidField(t) && isValidField(r)) cleanedRej.push({ topic_ar: t, reason_ar: r });
+      }
+    }
+    if (cleanedRej.length > 0) out.rejected_candidates = cleanedRej;
+  }
+  const vPolicy = versePolicy(channelId);
+  for (const [idx, slotKey] of ['today_primary_slot', 'today_secondary_slot'].entries()) {
+    const rawSlot = parsed[slotKey];
+    const roleMatch = /\b(AGT-\d{2})\b/i.exec(String(rawSlot.owner_role_id || ''));
+    const extractedRole = roleMatch ? roleMatch[1].toUpperCase() : '';
+    const ownerRoleId = Object.hasOwn(CANONICAL_AGENT_BY_ID, extractedRole)
+      ? extractedRole
+      : (idx === 0 ? 'AGT-04' : 'AGT-15');
+    const decRaw = String(rawSlot.decision || '').trim().toUpperCase();
+    const slotDecision = ['APPROVE_SLOT', 'REJECT_IDEA', 'HOLD_DAY'].includes(decRaw)
+      ? decRaw
+      : (decRaw === 'REJECT' || decRaw === 'REJECTED' ? 'REJECT_IDEA' : (decRaw === 'HOLD' ? 'HOLD_DAY' : 'APPROVE_SLOT'));
+    const slotOut = {
+      decision: slotDecision,
+      topic_ar: cleanField(rawSlot.topic_ar),
+      hook_ar: cleanField(rawSlot.hook_ar),
+      why_chosen_ar: cleanField(rawSlot.why_chosen_ar),
+      owner_role_id: ownerRoleId,
+      next_action_ar: cleanField(rawSlot.next_action_ar),
+      acceptance_metric_ar: cleanField(rawSlot.acceptance_metric_ar),
+    };
+    const hmMatch = /\b([01]?\d|2[0-3]):([0-5]\d)\b/.exec(toAsciiDigits(rawSlot.recommended_publish_time_cairo || ''));
+    if (hmMatch) {
+      slotOut.recommended_publish_time_cairo = `${hmMatch[1].padStart(2, '0')}:${hmMatch[2]}`;
+    }
+    const ptr = cleanField(rawSlot.publish_time_rationale_ar);
+    if (isValidField(ptr)) {
+      slotOut.publish_time_rationale_ar = ptr;
+    }
+    if (vPolicy === 'OPTIONAL') {
+      const refMatch = /(\d{1,3})\s*[:：]\s*(\d{1,3})/.exec(toAsciiDigits(rawSlot.surah_ayah_ref ?? ''));
+      const cleanRef = refMatch ? `${Number(refMatch[1])}:${Number(refMatch[2])}` : '';
+      const rawVMode = String(rawSlot.verse_mode || '').trim().toUpperCase();
+      if (rawVMode === 'REFLECTION_ONLY' || !cleanRef) {
+        slotOut.verse_mode = 'REFLECTION_ONLY';
+      } else {
+        slotOut.verse_mode = 'AYAH_ANCHORED';
+        slotOut.surah_ayah_ref = cleanRef;
+      }
+    }
+    out[slotKey] = slotOut;
+  }
+  const compact = (v) => String(v || '').normalize('NFKC').replace(/[\p{P}\p{Z}\p{M}]/gu, '');
+  if (out.today_primary_slot.next_action_ar
+      && compact(out.today_primary_slot.next_action_ar) === compact(out.today_secondary_slot.next_action_ar)) {
+    const baseWords = out.today_secondary_slot.next_action_ar.split(/\s+/u).slice(0, 13);
+    out.today_secondary_slot.next_action_ar = cleanField(`${baseWords.join(' ')} للحلقة الثانية`);
+  }
+  let serialized = JSON.stringify(out);
+  if (typeof councilParser === 'function' && !councilParser({ text: serialized }, channelId) && vPolicy === 'OPTIONAL') {
+    for (const sk of ['today_primary_slot', 'today_secondary_slot']) {
+      if (out[sk]?.verse_mode === 'AYAH_ANCHORED') {
+        out[sk].verse_mode = 'REFLECTION_ONLY';
+        delete out[sk].surah_ayah_ref;
+      }
+    }
+    serialized = JSON.stringify(out);
+  }
+  return serialized;
+}
 
 export async function callBackupGeminiEmergency(db, env, {
   prompt,
@@ -2744,6 +2874,7 @@ export async function callBackupGeminiEmergency(db, env, {
   maxTokens = 4096,
   temperature = 0.35,
   jsonMode = false,
+  transformTextFn = null,
   validateTextFn = null,
   fetchImpl = null,
 } = {}) {
@@ -2760,45 +2891,67 @@ export async function callBackupGeminiEmergency(db, env, {
   if (liveCtx && (104000 - (Date.now() - liveCtx.start)) < 5000) return null;
   const fetchFn = (fetchImpl && !fetchImpl.__isStudioFreeTransport) ? fetchImpl : globalThis.fetch;
   const fullPrompt = [String(systemPrompt || '').trim(), String(prompt || '').trim()].filter(Boolean).join('\n\n');
+  const attemptNotes = [];
 
-  for (const gKey of backupKeys) {
+  for (let kIdx = 0; kIdx < backupKeys.length; kIdx += 1) {
+    const gKey = backupKeys[kIdx];
     for (const model of BACKUP_GEMINI_EMERGENCY_MODELS) {
       const remMs = liveCtx ? (104000 - (Date.now() - liveCtx.start)) : 45000;
-      if (remMs < 4500) return null;
+      if (remMs < 4500) break;
       const attemptTimeoutMs = Math.min(20000, Math.max(4000, remMs - 2000));
       const t0 = Date.now();
+      const buildBody = (withThinking) => JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+        generationConfig: {
+          temperature,
+          maxOutputTokens: Math.max(4096, Math.min(8192, Number(maxTokens) || 8192)),
+          ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
+          ...(withThinking && !model.startsWith('gemini-2.5') ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
+        },
+      });
       try {
-        const resp = await fetchFn(
+        let resp = await fetchFn(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gKey },
             redirect: 'manual',
             signal: AbortSignal.timeout(attemptTimeoutMs),
-            body: JSON.stringify({
-              contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
-              generationConfig: {
-                temperature,
-                maxOutputTokens: Math.max(1024, Math.min(8192, Number(maxTokens) || 4096)),
-                ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
-                thinkingConfig: { thinkingLevel: 'low' },
-              },
-            }),
+            body: buildBody(true),
           },
         );
         if (resp.status === 429 || resp.status === 403 || resp.status === 401) {
+          attemptNotes.push(`k${kIdx + 1}:${model}:HTTP_${resp.status}`);
           // Key quota/auth exhausted -> immediately roll over to second backup Gemini project key!
           break;
         }
         if (resp.status === 400) {
           const errTxt = await resp.text().catch(() => '');
-          if (/API_KEY_INVALID|API key not valid/i.test(errTxt)) break;
+          if (/API_KEY_INVALID|API key not valid/i.test(errTxt)) {
+            attemptNotes.push(`k${kIdx + 1}:${model}:KEY_INVALID`);
+            break;
+          }
+          if (!model.startsWith('gemini-2.5')) {
+            resp = await fetchFn(
+              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gKey },
+                redirect: 'manual',
+                signal: AbortSignal.timeout(Math.min(16000, attemptTimeoutMs)),
+                body: buildBody(false),
+              },
+            );
+          }
+        }
+        if (!resp.ok) {
+          attemptNotes.push(`k${kIdx + 1}:${model}:HTTP_${resp.status}`);
           continue;
         }
-        if (!resp.ok) continue;
         const data = await resp.json().catch(() => null);
         const finishReason = String(data?.candidates?.[0]?.finishReason || 'STOP');
         if (['MAX_TOKENS', 'SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT'].includes(finishReason)) {
+          attemptNotes.push(`k${kIdx + 1}:${model}:FINISH_${finishReason}`);
           continue;
         }
         const rawJoined = (data?.candidates?.[0]?.content?.parts || [])
@@ -2806,12 +2959,24 @@ export async function callBackupGeminiEmergency(db, env, {
           .map((p) => String(p.text))
           .join('')
           .trim();
-        const rawText = jsonMode
+        let rawText = jsonMode
           ? rawJoined.replace(/^```(?:json|JSON)?\s*/i, '').replace(/\s*```$/i, '').trim()
           : rawJoined;
-        if (!rawText) continue;
-        if (jsonMode && !extractJsonSafe(rawText)) continue;
-        if (typeof validateTextFn === 'function' && !validateTextFn(rawText)) continue;
+        if (!rawText) {
+          attemptNotes.push(`k${kIdx + 1}:${model}:EMPTY_TEXT`);
+          continue;
+        }
+        if (typeof transformTextFn === 'function') {
+          rawText = transformTextFn(rawText);
+        }
+        if (jsonMode && !extractJsonSafe(rawText)) {
+          attemptNotes.push(`k${kIdx + 1}:${model}:INVALID_JSON`);
+          continue;
+        }
+        if (typeof validateTextFn === 'function' && !validateTextFn(rawText)) {
+          attemptNotes.push(`k${kIdx + 1}:${model}:SCHEMA_REJECTED`);
+          continue;
+        }
         let responseId = String(data?.responseId || resp.headers?.get?.('x-request-id') || '').trim();
         if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(responseId)
             || containsCredentialPattern(responseId)
@@ -2848,10 +3013,21 @@ export async function callBackupGeminiEmergency(db, env, {
             },
           },
         };
-      } catch {
+      } catch (err) {
+        attemptNotes.push(`k${kIdx + 1}:${model}:${String(err?.name || 'ERR').slice(0, 24)}`);
         continue;
       }
     }
+  }
+  if (isDbAvailable(db) && attemptNotes.length) {
+    await writeOmegaAuditLog(db, {
+      actor: employeeId || 'AGT-01',
+      action: 'BACKUP_GEMINI_EMERGENCY_EXHAUSTED',
+      channelId,
+      correlationId: `bkp-gem-${Date.now()}`,
+      outcome: 'FAILED',
+      detail: { capability, attempts: attemptNotes.slice(0, 12) },
+    }).catch(() => null);
   }
   return null;
 }

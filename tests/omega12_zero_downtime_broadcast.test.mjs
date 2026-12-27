@@ -1865,5 +1865,79 @@ test('Dec 27 P0 SPOF Fix: 10-attempt Council timeout recovery + independent $0.0
   assert.equal(paidVerboseCalled, true);
   assert.equal(geminiCleanCalled, true);
   assert.equal(rescuedOrphan.provider, 'google_gemini_backup_free');
+
+  // 5) Raw messy LLM Council JSON (22-word Arabic strings, "لا يوجد" dissent, null surah_ayah_ref, extra viral_score key,
+  //    "AGT-04 Narrative Writer", identical next_action_ar, and HTTP 400 thinkingConfig fallback) normalizes cleanly and passes parsePublicCouncilDecision!
+  const { normalizeBackupCouncilJson } = await import('../functions/_omega-dual-intelligence.js');
+  const { parsePublicCouncilDecision } = await import('../functions/api/meeting.js');
+  const messyGeminiCouncilJson = JSON.stringify({
+    meeting_summary_ar: 'اجتماع المجلس الصباحي ناقش اليوم مؤشرات القناة العامة واعتمد فكرتين جديدتين تماماً تكسران التكرار البصري والسردي المعتاد في الحلقات السابقة بشكل واضح جداً',
+    limitation_ar: 'لا تتوفر بيانات احتفاظ تفصيلية لكل ثانية من يوتيوب في اللقطة العامة الحالية ويجب فحص الجودة البصرية بدقة قبل اعتماد النشر النهائي اليوم',
+    pre_release_check_ar: 'التحقق الإلزامي من وضوح الغلاف وتطابق الصوت مع المشاهد وخلو النص من أي تكرار لعناوين الأسبوعين الماضيين قبل الإطلاق',
+    dissent_notes_ar: 'لا يوجد',
+    rejected_candidates: [{ topic_ar: 'قصير', reason_ar: '' }, null],
+    viral_score: 95,
+    today_primary_slot: {
+      decision: 'APPROVE_SLOT|REJECT_IDEA',
+      topic_ar: 'لحظة جبر الخاطر الصامتة في طابور الصباح الزحام وكيف تغير يوم إنسان متعب بالكامل دون كلمة واحدة إضافية أو مبالغة درامية',
+      hook_ar: 'كلمة واحدة بلعها في الزحمة أنقذت كرامة راجل غلبان قدام الناس كلها في عز البرد القارس الصبح بدري',
+      why_chosen_ar: 'زاوية إنسانية يومية قريبة جداً من الشارع المصري ولم تُطرح في القناة خلال آخر ثلاثين يوماً على الإطلاق',
+      owner_role_id: 'AGT-04 Narrative Writer',
+      next_action_ar: 'كتابة سيناريو مكثف وبناء مشاهد بصرية متحركة مع فحص الجودة الشرعية والبصرية قبل الرندر النهائي',
+      acceptance_metric_ar: 'تخطي نسبة الاحتفاظ خمسة وستين بالمئة واجتياز بوابة الجودة البصرية والشرعية من المحاولة الأولى',
+      recommended_publish_time_cairo: '٢٠:٠٠ بتوقيت القاهرة',
+      publish_time_rationale_ar: '',
+      surah_ayah_ref: null,
+      verse_mode: 'AYAH_ANCHORED',
+      extra_slot_key: true,
+    },
+    today_secondary_slot: {
+      decision: 'APPROVE',
+      topic_ar: 'رسالة اعتذار متأخرة بين أخين بعد قطيعة طويلة بسبب سوء فهم بسيط وكيف يفتح التواضع أبواب الطمأنينة والسكينة في البيوت',
+      hook_ar: 'المكالمة اللي أجّلها سنتين كاملين خوفاً من الإحراج طلعت مستنية رنة واحدة بس عشان ترجّع الود القديم',
+      why_chosen_ar: 'تنويع عاطفي يكمل الحلقة الأولى بزاوية أسرية دافئة ومختلفة تماماً في الإيقاع والصورة والخطاف الافتتاحي',
+      owner_role_id: 'AGT-15:مالك',
+      next_action_ar: 'كتابة سيناريو مكثف وبناء مشاهد بصرية متحركة مع فحص الجودة الشرعية والبصرية قبل الرندر النهائي',
+      acceptance_metric_ar: 'تحقيق معدل نقر مرتفع على الغلاف مع خلو المشاهد من أي قوالب مكررة',
+      recommended_publish_time_cairo: '22:30',
+      publish_time_rationale_ar: 'وقت هدوء المساء وتصفح الجمهور قبل النوم يزيد التفاعل ومعدل الإكمال',
+      surah_ayah_ref: '94:99',
+      verse_mode: 'AYAH_ANCHORED',
+    },
+  });
+  const normalizedJson = normalizeBackupCouncilJson(messyGeminiCouncilJson, {
+    councilParser: parsePublicCouncilDecision,
+    channelId: 'tamanina_space',
+  });
+  const parsedClean = parsePublicCouncilDecision({ text: normalizedJson }, 'tamanina_space');
+  assert.ok(parsedClean, `normalizeBackupCouncilJson MUST produce valid parsePublicCouncilDecision output: ${normalizedJson}`);
+  assert.equal(parsedClean.today_primary_slot.owner_role_id, 'AGT-04');
+  assert.equal(parsedClean.today_secondary_slot.owner_role_id, 'AGT-15');
+  assert.equal(parsedClean.today_primary_slot.decision, 'APPROVE_SLOT');
+  assert.equal(parsedClean.today_primary_slot.recommended_publish_time_cairo, '20:00');
+  assert.equal(parsedClean.today_secondary_slot.verse_mode, 'REFLECTION_ONLY');
+
+  // Verify HTTP 400 on thinkingConfig automatically retries without thinkingConfig and succeeds!
+  let gem400Attempts = 0;
+  const gem400RetryRes = await callBackupGeminiEmergency(DB, { GEMINI_API_KEY_BACKUP: 'K1_400_TEST' }, {
+    prompt: 'council test',
+    jsonMode: true,
+    transformTextFn: (txt) => normalizeBackupCouncilJson(txt, { councilParser: parsePublicCouncilDecision, channelId: 'tamanina_space' }),
+    validateTextFn: (txt) => Boolean(parsePublicCouncilDecision({ text: txt }, 'tamanina_space')),
+    fetchImpl: async (_url, init) => {
+      gem400Attempts += 1;
+      const parsedBody = JSON.parse(init.body);
+      if (parsedBody?.generationConfig?.thinkingConfig) {
+        return new Response(JSON.stringify({ error: { code: 400, message: 'Unknown name "thinkingConfig"' } }), { status: 400 });
+      }
+      return Response.json({
+        responseId: 'gem-no-thinking-ok',
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: messyGeminiCouncilJson }] } }],
+        usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 180, totalTokenCount: 380 },
+      });
+    },
+  });
+  assert.equal(gem400RetryRes?.ok, true);
+  assert.equal(gem400Attempts, 2, 'HTTP 400 on thinkingConfig MUST retry same model once without thinkingConfig');
   sql.close();
 });
