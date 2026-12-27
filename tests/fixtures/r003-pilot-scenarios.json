@@ -1,0 +1,463 @@
+{
+  "synthetic": true,
+  "readOnly": true,
+  "contractStatus": "illustrative_only",
+  "scopeOrder": [
+    "tenant",
+    "business"
+  ],
+  "scenarios": [
+    {
+      "id": "loading",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "loading",
+      "snapshot": null,
+      "expected": "جاري تحميل الوردية"
+    },
+    {
+      "id": "empty",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "empty",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-a"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "media",
+        "paused": false,
+        "run": null,
+        "task": null,
+        "reason": null,
+        "effect": "not_attempted",
+        "receipt": null,
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": 0,
+          "reason": null
+        }
+      },
+      "expected": "لا توجد وردية لهذا اليوم"
+    },
+    {
+      "id": "zero",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "ready",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-a"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "media",
+        "paused": false,
+        "run": "active",
+        "task": "running",
+        "reason": null,
+        "effect": "not_attempted",
+        "receipt": null,
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": 0,
+          "reason": null
+        }
+      },
+      "expected": "لا توجد مخرجات مقبولة حتى الآن"
+    },
+    {
+      "id": "waiting",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "ready",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-a"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "media",
+        "paused": false,
+        "run": "active",
+        "task": "blocked",
+        "reason": "review_required",
+        "effect": "not_attempted",
+        "receipt": null,
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": 0,
+          "reason": null
+        }
+      },
+      "expected": "المهمة تنتظر موافقة المراجع"
+    },
+    {
+      "id": "partial",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "partial",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-a"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "media",
+        "paused": false,
+        "run": "active",
+        "task": "running",
+        "reason": null,
+        "effect": "not_attempted",
+        "receipt": null,
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": null,
+          "reason": "source_unavailable"
+        }
+      },
+      "expected": "المهمة مستمرة والقياس غير متاح"
+    },
+    {
+      "id": "stale",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "stale",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-a"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "media",
+        "paused": false,
+        "run": "active",
+        "task": "running",
+        "reason": null,
+        "effect": "not_attempted",
+        "receipt": null,
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": 0,
+          "reason": null
+        }
+      },
+      "expected": "اعرض وقت آخر تحديث واطلب قراءة جديدة"
+    },
+    {
+      "id": "failed",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "ready",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-a"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "media",
+        "paused": false,
+        "run": "failed",
+        "task": "failed",
+        "reason": "invalid_required_input",
+        "effect": "not_attempted",
+        "receipt": null,
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": 0,
+          "reason": null
+        }
+      },
+      "expected": "تعذّر تنفيذ المهمة"
+    },
+    {
+      "id": "paused",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "ready",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-a"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "media",
+        "paused": true,
+        "run": "paused",
+        "task": "pending",
+        "reason": null,
+        "effect": "not_attempted",
+        "receipt": null,
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": 0,
+          "reason": null
+        }
+      },
+      "expected": "النشاط موقوف مؤقتًا"
+    },
+    {
+      "id": "read-error",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "error",
+      "snapshot": null,
+      "expected": "تعذّر تحميل بيانات الوردية"
+    },
+    {
+      "id": "denied",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "denied",
+      "snapshot": null,
+      "expected": "لا تملك صلاحية عرض هذا النشاط"
+    },
+    {
+      "id": "mismatched",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "ready",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-b"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "media",
+        "paused": false,
+        "run": "active",
+        "task": "running",
+        "reason": null,
+        "effect": "not_attempted",
+        "receipt": null,
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": 0,
+          "reason": null
+        }
+      },
+      "expected": "ارفض الاستجابة من دون عرض أي بيانات"
+    },
+    {
+      "id": "rendering",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "ready",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-a"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "media",
+        "paused": false,
+        "run": "completed",
+        "task": "completed",
+        "reason": null,
+        "effect": "render_pending",
+        "receipt": null,
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": 0,
+          "reason": null
+        }
+      },
+      "expected": "انتهت الوردية والرندر جارٍ"
+    },
+    {
+      "id": "rendered",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "ready",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-a"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "media",
+        "paused": false,
+        "run": "completed",
+        "task": "completed",
+        "reason": null,
+        "effect": "render_confirmed",
+        "receipt": {
+          "scope": [
+            "demo-tenant",
+            "demo-a"
+          ],
+          "operation": "render",
+          "id": "demo-render-01",
+          "verified": true
+        },
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": 0,
+          "reason": null
+        }
+      },
+      "expected": "اكتمل الرندر ولم يُؤكَّد النشر"
+    },
+    {
+      "id": "unverified",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "ready",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-a"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "media",
+        "paused": false,
+        "run": "completed",
+        "task": "completed",
+        "reason": "ack_timeout",
+        "effect": "publish_unknown",
+        "receipt": null,
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": 0,
+          "reason": null
+        }
+      },
+      "expected": "نتيجة الرفع غير مؤكدة. راجع سجل التنفيذ"
+    },
+    {
+      "id": "published",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "ready",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-a"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "media",
+        "paused": false,
+        "run": "completed",
+        "task": "completed",
+        "reason": null,
+        "effect": "publish_confirmed",
+        "receipt": {
+          "scope": [
+            "demo-tenant",
+            "demo-a"
+          ],
+          "operation": "publish",
+          "id": "demo-pub-01",
+          "verified": true
+        },
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": 0,
+          "reason": null
+        }
+      },
+      "expected": "تم النشر"
+    },
+    {
+      "id": "travel",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "ready",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-a"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "travel",
+        "paused": false,
+        "run": "active",
+        "task": "blocked",
+        "reason": "quote_expired",
+        "effect": "not_attempted",
+        "receipt": null,
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": 0,
+          "reason": null
+        }
+      },
+      "expected": "عرض السعر منتهي الصلاحية"
+    },
+    {
+      "id": "commerce",
+      "requestedScope": [
+        "demo-tenant",
+        "demo-a"
+      ],
+      "availability": "ready",
+      "snapshot": {
+        "scope": [
+          "demo-tenant",
+          "demo-a"
+        ],
+        "asOf": "2026-12-27T11:00:00Z",
+        "timeZone": "Africa/Cairo",
+        "profile": "commerce",
+        "paused": false,
+        "run": "active",
+        "task": "blocked",
+        "reason": "insufficient_stock",
+        "effect": "not_attempted",
+        "receipt": null,
+        "metric": {
+          "unit": "accepted_artifacts",
+          "value": 0,
+          "reason": null
+        }
+      },
+      "expected": "الكمية المتاحة غير كافية"
+    }
+  ]
+}

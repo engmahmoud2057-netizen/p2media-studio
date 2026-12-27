@@ -1,0 +1,151 @@
+{
+  "contract_id": "p2media.r003.read_api",
+  "contract_version": "2.0.0-draft.1",
+  "status": "PROPOSED_FOR_ASTRA_NEON_REVIEW",
+  "base_sha": "f8a5b1ca048272306d886b4aafb59f945ffdfb86",
+  "read_only": true,
+  "scope_order": ["tenant", "business"],
+  "compatibility": {
+    "supported_server_versions": ["v1", "v2"],
+    "negotiation_header": "X-P2Media-Read-Contract",
+    "v2_requires_flag": "R003_READ_CONTRACT_V2",
+    "ui_requires_flag": "R003_UI_READ_SHELL_V2",
+    "v1_behavior_preserved": true,
+    "matrix": {
+      "V1_UI__V1_SERVER": "legacy_baseline_intact",
+      "V1_UI__V2_SERVER": "v1_endpoints_preserved_with_safety_guards",
+      "V2_UI__V1_SERVER": "preflight_capability_check_fallback_to_v1_no_speculative_write",
+      "V2_UI__V2_SERVER": "versioned_scoped_envelope_with_digest_verification"
+    }
+  },
+  "auth_and_scope_invariants": {
+    "session_bound_authority": true,
+    "requested_id_grants_access": false,
+    "silent_default_business_allowed": false,
+    "ddl_or_mutation_on_get_allowed": false,
+    "cross_scope_response_action": "REJECT_WITHOUT_RENDER",
+    "unauthorized_http_statuses": [401, 403],
+    "unknown_scope_http_status": 404
+  },
+  "enums": {
+    "availability": ["loading", "ready", "empty", "partial", "stale", "error", "denied"],
+    "profile": ["media", "travel", "commerce"],
+    "run_state": ["pending", "active", "paused", "completed", "failed"],
+    "task_state": ["pending", "running", "blocked", "completed", "failed"],
+    "effect_state": [
+      "not_attempted",
+      "render_pending",
+      "render_confirmed",
+      "publish_pending",
+      "publish_unknown",
+      "publish_confirmed",
+      "failed"
+    ],
+    "receipt_operation": ["render", "publish", "booking", "order"],
+    "metric_null_reasons": [
+      "source_unavailable",
+      "measuring",
+      "not_applicable",
+      "insufficient_evidence",
+      "denied"
+    ],
+    "error_codes": [
+      "UNAUTHENTICATED",
+      "SCOPE_DENIED",
+      "SCOPE_MISMATCH",
+      "SCOPE_NOT_FOUND",
+      "DB_UNAVAILABLE",
+      "CONTRACT_VERSION_UNSUPPORTED",
+      "PAUSED_BUSINESS_COMMAND_BLOCKED",
+      "RECEIPT_UNVERIFIED"
+    ]
+  },
+  "envelope_schema": {
+    "required_top_level": [
+      "contract_version",
+      "contract_digest",
+      "request_generation",
+      "requested_scope",
+      "availability",
+      "as_of",
+      "time_zone",
+      "snapshot",
+      "error"
+    ],
+    "snapshot_required_when_present": [
+      "scope",
+      "as_of",
+      "time_zone",
+      "profile",
+      "paused",
+      "run",
+      "task",
+      "reason",
+      "effect",
+      "receipt",
+      "metric",
+      "capabilities"
+    ],
+    "receipt_schema": {
+      "required": ["scope", "operation", "id", "verified"],
+      "publish_label_rule": "A 'published' label requires effect === 'publish_confirmed' AND receipt !== null AND receipt.verified === true AND receipt.operation === 'publish' AND receipt.scope matches requested_scope."
+    },
+    "metric_schema": {
+      "required": ["unit", "value", "reason"],
+      "optional": ["window", "sample_size"],
+      "null_rule": "value === 0 is a valid measured zero. When value === null, reason MUST be a non-empty value from metric_null_reasons."
+    },
+    "memory_evidence_counters": {
+      "distinct_fields": ["retrieved_count", "included_count", "cited_count", "verified_applied_count"],
+      "legacy_counter_label": "legacy_unverified",
+      "citation_increments_applied": false
+    }
+  },
+  "v1_endpoint_compatibility_map": [
+    {
+      "v1_path": "/api/channels",
+      "v2_view": "business_today_snapshot",
+      "known_v1_hazards": ["ddl_on_get", "silent_default_zozo_crew", "fallback_to_channels_0"]
+    },
+    {
+      "v1_path": "/api/company-ops",
+      "v2_view": "business_governance_detail",
+      "known_v1_hazards": ["ddl_on_get", "silent_default_zozo_crew"]
+    },
+    {
+      "v1_path": "/api/audience-intelligence",
+      "v2_view": "business_analytics_detail",
+      "known_v1_hazards": ["ddl_on_get", "silent_default_zozo_crew"]
+    },
+    {
+      "v1_path": "/api/memory",
+      "v2_view": "business_memory_detail",
+      "known_v1_hazards": ["missing_get_auth", "ddl_on_get", "silent_default_zozo_crew"]
+    },
+    {
+      "v1_path": "/api/resources",
+      "v2_view": "platform_resources_summary",
+      "known_v1_hazards": ["unscoped_global_db_queue"]
+    },
+    {
+      "v1_path": "/api/resource-manager",
+      "v2_view": "platform_managed_resources",
+      "known_v1_hazards": ["ddl_on_get"]
+    },
+    {
+      "v1_path": "/api/channel-factory",
+      "v2_view": "business_onboarding_projects",
+      "known_v1_hazards": ["ddl_on_get", "youtube_only_model"]
+    },
+    {
+      "v1_path": "/api/omega-control?view=founder_feed",
+      "v2_view": "founder_evidence_feed",
+      "known_v1_hazards": ["ddl_on_get"]
+    },
+    {
+      "v1_path": "/api/omega-control?view=evolution_dashboard",
+      "v2_view": "capability_evolution_detail",
+      "known_v1_hazards": ["ddl_on_get"]
+    }
+  ]
+}
