@@ -7,7 +7,7 @@ import {councilLock,countLessons,rejectedDraft} from '../_studio-integrity.js';
 import { studioCall, checkpoint, deferStudioStep } from '../_studio-flight.js';
 import { requestContext } from '../_studio-transport.js';
 import { validateDraft, planVerdicts, resumeData } from '../_studio-remediation.js';
-import { compileWorkdayStudioHandoff, classifyWorkdayVerdictSignal, extractSlotHoldDetails } from '../_r003-handoff-bridge.js';
+import { compileWorkdayStudioHandoff, classifyWorkdayVerdictSignal, extractSlotHoldDetails, computeEpisodeMaterialDigest } from '../_r003-handoff-bridge.js';
 import { revisionCode, eligibleStudioRevision, renewStudioLock, literalReviews, writerContext, lessonStatement, versePolicy, verseChoice, MAX_REVISIONS, TRANSIENT_PERSISTENT_CODES, PERSISTENT_TRANSIENT_MAX_ATTEMPTS } from '../_studio-remediation.js';
 import {
   AI_COMEDY_CLICHE_BANLIST,
@@ -3851,7 +3851,21 @@ ${shariaRules}
 
     await heartbeat('review');
     rejectedPayload={raw:gTam.text,episode:finalEpData};
+    const currentEpisodeSha256 = await computeEpisodeMaterialDigest(finalEpData);
     savedStep.episode=finalEpData;
+    // Material-change revocation: only reuse a checkpointed AGT-07 review if its bound digest
+    // matches the exact current episode revision (legacy checkpoints without reviewed_episode_sha256
+    // remain compatible unless a mismatched hash is present).
+    const reviewDigestMismatch = Boolean(
+      savedStep.review
+      && currentEpisodeSha256
+      && savedStep.reviewed_episode_sha256
+      && savedStep.reviewed_episode_sha256 !== currentEpisodeSha256
+    );
+    if (reviewDigestMismatch) {
+      savedStep.review = null;
+      savedStep.reviewed_episode_sha256 = null;
+    }
     await checkpoint(db,releaseKey,corr,snapshot());
     let review=savedStep.review;
     if (!review && deadline-Date.now()<45000 && savedStep.resumeCount<2) {
@@ -3869,14 +3883,30 @@ ${shariaRules}
       }
     }
     delete review.raw;
+    if (review?.receipt && currentEpisodeSha256) {
+      review.receipt.reviewed_episode_sha256 = currentEpisodeSha256;
+    }
     savedStep.review=review;
+    savedStep.reviewed_episode_sha256=currentEpisodeSha256;
     await checkpoint(db,releaseKey,corr,snapshot());
     if (review.error || !yppT.can_auto_publish) {
       const code = review.error || 'AGT07_REVISION_REQUIRED';
       await reject({status:code,code},[...(review.notes || []),...(!yppT.can_auto_publish?[JSON.stringify(yppT)]:[])],review.unknown);
       continue;
     }
-    finalEpData.script.workday_provenance.agt07_review = review.receipt;
+    finalEpData.script.workday_provenance = {
+      ...(finalEpData.script.workday_provenance || {
+        slot,
+        workday_id: wdJson.workday_id || null,
+        workday_key: wdRow.idempotency_key,
+        council_receipt_id: wdCouncilReceipt.response_id,
+        specialist_task_ids: completedTasks.map((t) => t.id),
+        seo_source: seoT.source,
+        art_direction_from_agt05: Boolean(agt05ArtSpec),
+        handoff_exposure_manifest: handoff.exposure_manifest,
+      }),
+      agt07_review: review.receipt,
+    };
     await heartbeat('validate');
     // Re-read after healing and review so a changed scene or concurrent slot cannot escape the gate.
     const checked = await validateDraft(channelId,finalEpData,parseValidSurahAyahRef);

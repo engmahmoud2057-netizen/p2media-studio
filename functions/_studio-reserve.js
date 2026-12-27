@@ -1,4 +1,5 @@
 import {validateDraft,planVerdicts} from './_studio-remediation.js';
+import { computeEpisodeMaterialDigest } from './_r003-handoff-bridge.js';
 import {cairoNow} from './_creator-core.js';
 
 export async function auditStudio(db,channel,action,outcome,correlation,detail={}) {
@@ -42,7 +43,20 @@ export async function checkBeforeStudio(db,row,date=cairoNow().date) {
       row.meeting_id!=='CMTG-TG:'+channel+':'+(isPriorDayApprovedEpisode?mtgDateMatch[1]:date))) return 'HELD_BY_EXECUTIVE';
   if (row.publish_status!=='evergreen_reserved' && slotPolicy.slots[assigned]==='REJECT_IDEA' && slotPolicy.released[assigned]!==row.id) return 'REJECT_IDEA';
   if (proof?.agt07_review?.decision!=='APPROVE'||slotPolicy.slots[assigned]==='HARD_HOLD') return 'AGT07_HOLD';
-  if (!Array.isArray(script.scenes)||script.scenes.length<3) return 'INVALID_SCRIPT';
+  if (proof?.agt07_review?.reviewed_episode_sha256) {
+    const liveDigest = await computeEpisodeMaterialDigest({
+      format: row.format,
+      title_ar: row.title_ar,
+      hook_ar: row.hook_ar,
+      description_ar: row.description_ar,
+      pinned_comment_ar: script.pinned_comment_ar || '',
+      script,
+    });
+    if (liveDigest && liveDigest !== proof.agt07_review.reviewed_episode_sha256) {
+      return 'AGT07_APPROVAL_REVOKED_MATERIAL_CHANGE';
+    }
+  }
+  if (!Array.isArray(script.scenes)||script.scenes.length<2) return 'INVALID_SCRIPT';
   const {parseValidSurahAyahRef,loadRecent14DayTopicsAndVerses,detect14DayMeetingRepetition}=await import('./api/meeting.js');
   const choice=await validateDraft(channel,{script,title_ar:row.title_ar,hook_ar:row.hook_ar,description_ar:row.description_ar},parseValidSurahAyahRef);
   if (choice.error) return choice.error;
