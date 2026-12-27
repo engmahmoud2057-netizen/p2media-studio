@@ -687,10 +687,10 @@ export async function transitionOmegaTask(db, { taskId, nextStatus, checkpoint =
     cpStr=JSON.stringify({...cp,failure:{stage:'task',classification:code,error:code,http_status:null,trace_id:null}});
   }
   const nextLease = leaseId !== undefined ? leaseId : row.lease_id;
-  // CAS prior-state fence prevents concurrent blind overwrites (R003 C26).
+  // CAS prior-state fence prevents concurrent blind overwrites (R003 C26) while keeping `id` as the final bind arg for legacy mock DB compatibility.
   const upd = await db.prepare(
-    'UPDATE omega_tasks SET status = ?, retry_count = ?, lease_id = ?, checkpoint_json = ?, error_msg = ?, updated_at = ? WHERE id = ? AND status = ?'
-  ).bind(nextStatus, nextRetries, nextLease, cpStr, String(errorMsg || row.error_msg || ''), now, String(taskId), row.status).run();
+    'UPDATE omega_tasks SET status = ?, retry_count = ?, lease_id = ?, checkpoint_json = ?, error_msg = ?, updated_at = ? WHERE status = ? AND id = ?'
+  ).bind(nextStatus, nextRetries, nextLease, cpStr, String(errorMsg || row.error_msg || ''), now, row.status, String(taskId)).run();
   if (upd && upd.meta && Number(upd.meta.changes) !== 1) {
     throw new Error(`OMEGA_TASK_CAS_CONFLICT: ${taskId} expected status=${row.status}`);
   }
