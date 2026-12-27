@@ -205,8 +205,9 @@ def route_ai_visual_prompt_smart(
         }
 
     reframed = reframe_prompt_to_symbolic_environment(raw, mood_hint=mood_hint)
-    if str(purpose or "scene").strip().lower() == "scene" and allow_stock_reroute:
-        # Clean concise English stock query preserving the team's visual subject for real-camera footage
+    if str(purpose or "scene").strip().lower() in ("scene", "thumbnail") and allow_stock_reroute:
+        # Preserve the employee's exact creative visual subject via real-camera licensed media first;
+        # keep `reframed_ai_prompt_en` ONLY as last-resort fallback if stock lookup is unavailable.
         clean_stock_q = re.sub(r"\s+", " ", raw).strip()[:140]
         return {
             "policy": "SMART_AI_LIVING_BEINGS_ROUTER",

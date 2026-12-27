@@ -1,0 +1,16 @@
+---
+description: Clean Architecture, SOLID principles, and Anti-God-File ceilings across P2Media backend and UI
+alwaysApply: true
+---
+
+# Clean Architecture & SOLID Rules
+
+- **Strict Onion Rule (`Fitness #1..#6`):**
+  - `functions/_domain/**`: 100% pure zero-I/O logic only. Never import D1, `fetch`, `api/*`, `_application/*`, or `_infrastructure/*`.
+  - `functions/_application/**`: orchestration use cases only. Never export `onRequest*`, never import `functions/api/*`, and never embed `CREATE TABLE` DDL.
+  - `functions/_infrastructure/**`: D1 repos & external gateways only. Never export `onRequest*`.
+  - `functions/api/*` & root facades: thin controllers/facades strictly `<= 850` lines.
+- **Single Authoritative Owner:** Never duplicate a policy, state machine, or provider budget check across files; import from its canonical `_domain/` or `_infrastructure/` owner.
+- **Explicit State Machines & CAS:** Every episode/workday/command state transition must go through canonical state machines with compare-and-set (`CAS`) guards and idempotency keys.
+- **UI Clean Architecture (`public/astra/`):** Keep `model.js` (validation), `race-guard.js` (stale-drop), `commands.js` (idempotent transport), `renderers.js` (view), and `ui.js` (controller) strictly separated with zero auth/policy decisions trusted on the client.
+- **Mandatory Gate:** Run `node --test tests/r003_clean_architecture_fitness.test.mjs` and `node scripts/run_omega12_preflight_audit.mjs` after every structural edit.

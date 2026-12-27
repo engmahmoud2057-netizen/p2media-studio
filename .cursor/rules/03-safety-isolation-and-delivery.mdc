@@ -1,0 +1,20 @@
+---
+description: Safety red lines, hold-remediation, tenant isolation, zero-spend guardrails, and Linux CI verification rules
+alwaysApply: true
+---
+
+# Safety, Isolation & Verification Rules
+
+- **Immutable Theological & Editorial Red Lines:**
+  - Quran recitations MUST use verified `api.alquran.cloud` Uthmani text + human reciters ONLY (`POLICY_QURAN_TTS_FORBIDDEN`); never synthesize Quran via TTS.
+  - Shorts MUST end with `اللهم صلِّ وسلِّم على نبينا محمد.` via `functions/_short-closing.js` before review, without modifying recitation scenes.
+  - Shorts rendered `> 180.0s` MUST pause with `requires_format_review` preserving the full video (never auto-clip or auto-upload).
+- **Never Bypass Holds — Remediate Autonomously Instead:**
+  - Any Layla (`#14`) or Hajar (`AGT-07`) hold keeps revision `R1` permanently HELD (`0` writer/render/upload).
+  - Trigger bounded autonomous remediation (`R1-rem-1..2`, zero-progress stop guard, CAS) requiring fresh structured approval. Material edits after approval MUST revoke prior approval (`reviewed_episode_sha256`).
+- **Strict Isolation & Receipt Honesty:**
+  - Enforce `(tenant_id, business_id)` server-side everywhere. Escape all dynamic strings in UI HTML (zero XSS).
+  - Never show `published`/`confirmed` without a verified matching receipt; reconcile `OUTCOME_UNVERIFIED` before retrying external effects; preserve `null` vs `0`.
+- **Zero-Spend & Delivery Discipline:**
+  - Keep tests 100% offline (`$0.00`, isolated SQLite D1, fake transports). Preserve `contracts/r003-read-contract.v2.json` and `<= 49` Cloudflare env vars.
+  - Additive D1 migrations only (`CREATE TABLE IF NOT EXISTS`); never drop `0027`/`0028` or receipts. Require full local + Linux CI (`ubuntu-latest`) green on the exact SHA before merging to `main`.

@@ -300,3 +300,27 @@ test('State Management #2 (Workday State Machine + Scoped D1 CAS Repository): en
     d1.close();
   }
 });
+
+test('Architecture Fitness #7 (Institutional Governance & Employee Creative Sovereignty Rules): AGENTS.md and .cursor/rules/*.mdc exist and codify Clean Architecture, Yara Principle, and Safety invariants', () => {
+  const agentsPath = path.join(REPO_ROOT, 'AGENTS.md');
+  assert.ok(fs.existsSync(agentsPath), 'Root AGENTS.md governance constitution is required');
+  const agentsSrc = fs.readFileSync(agentsPath, 'utf8');
+  assert.match(agentsSrc, /Clean Architecture/i);
+  assert.match(agentsSrc, /Employee Creative Sovereignty/i);
+  assert.match(agentsSrc, /Yara Principle/i);
+  assert.match(agentsSrc, /POLICY_QURAN_TTS_FORBIDDEN/);
+  assert.match(agentsSrc, /Hold-Remediation/i);
+
+  const requiredRules = [
+    ['.cursor/rules/01-clean-architecture-and-solid.mdc', /Onion Rule/i],
+    ['.cursor/rules/02-employee-creative-sovereignty.mdc', /Yara/i],
+    ['.cursor/rules/03-safety-isolation-and-delivery.mdc', /POLICY_QURAN_TTS_FORBIDDEN/],
+  ];
+  for (const [rel, pattern] of requiredRules) {
+    const abs = path.join(REPO_ROOT, rel);
+    assert.ok(fs.existsSync(abs), `Missing institutional rule file: ${rel}`);
+    const src = fs.readFileSync(abs, 'utf8');
+    assert.match(src, /^---\n[\s\S]*alwaysApply:\s*true[\s\S]*---/, `${rel} must declare alwaysApply: true frontmatter`);
+    assert.match(src, pattern, `${rel} missing mandatory institutional law pattern`);
+  }
+});

@@ -1,0 +1,14 @@
+---
+description: Employee Creative Sovereignty Law (The Yara Principle) — never silently strip, truncate, or template-override autonomous employee decisions
+alwaysApply: true
+---
+
+# Employee Creative Sovereignty Law (The "Yara Principle")
+
+- **Never truncate or drop employee deliberation:** Never use blind `slice(0, 6)` or `slice(0, 320)` before creative/review decisions. Always route workday handoffs through `functions/_r003-handoff-bridge.js` (`compileWorkdayStudioHandoff`) with an auditable `exposure_manifest`.
+- **Never impose arbitrary creative limits:** No forced 5-scene truncation, no forced 85-word `long -> short` downgrade, no forced 58s scene cap, and no hardcoded topics or hook sentences. Channel identity is a values compass, not an idea cage.
+- **Full Voice & Delivery Sovereignty:** Never lock non-Zozo narrators to a single fixed voice (like `"Charon"`). Employees freely choose across all 30 official Gemini TTS voices, `voice_acting_style_en`, and `dialect`. Anchor pronunciation strictly to the episode's chosen dialect (e.g. Cairo Egyptian anti-Fusha-drift only when `dialect === 'egyptian'`).
+- **No Hidden Template Overrides Behind Employees' Backs (Yara Rule):**
+  - Always disclose real tool/policy boundaries transparently to the employee in their tool brief (e.g., FLUX/Wan2.2 = architecture, nature, light & symbolic compositions without AI living beings; real-camera stock for modest human scenes; Shorts `<= 180s`).
+  - When a safety guard intercepts a living being in an AI prompt, **preserve the employee's exact creative subject first** via licensed real-camera stock (`REROUTE_TO_REAL_STOCK`) and log `visual_routes`; use symbolic AI reframing (`REFRAME_AI_SYMBOLIC`) ONLY as a last-resort fallback.
+- **Let Data Steer, Never Engineer Taste:** Creative evolution must come from verified audience metrics (Salma `AGT-03`, Marwan `AGT-02`, `0028` verified events), never hardcoded engineer preferences.

@@ -71,6 +71,20 @@ class TestSmartAiVisualPolicyRouter(unittest.TestCase):
             post_scan = detect_positive_living_beings_in_prompt(res["prompt_en"])
             self.assertFalse(post_scan["has_living_beings"], f"Reframed thumbnail leaked: {post_scan}")
 
+    def test_thumbnail_with_allow_stock_reroute_preserves_yara_subject_via_real_camera_first(self):
+        res = route_ai_visual_prompt_smart(
+            "modest man looking quietly out a rainy dawn window",
+            channel_id="tamanina_space",
+            purpose="thumbnail",
+            allow_stock_reroute=True,
+        )
+        self.assertEqual(res["action"], "REROUTE_TO_REAL_STOCK_OR_REFRAME")
+        self.assertTrue(res["reroute_to_stock"])
+        self.assertIn("rainy dawn window", res["stock_query_en"].lower())
+        # Last-resort symbolic fallback must still contain zero positive living-being tokens
+        fallback_scan = detect_positive_living_beings_in_prompt(res["reframed_ai_prompt_en"])
+        self.assertFalse(fallback_scan["has_living_beings"], f"Fallback leaked creature: {fallback_scan}")
+
     def test_modesty_guard_still_blocks_immodest_or_uncovered_women(self):
         with self.assertRaises(ValueError) as ctx:
             route_ai_visual_prompt_smart(

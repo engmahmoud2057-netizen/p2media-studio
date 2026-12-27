@@ -4505,38 +4505,70 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     thumb_flux_prompt,
                     channel_id=ch_id,
                     purpose="thumbnail",
-                    allow_stock_reroute=False,
+                    allow_stock_reroute=True,
                     episode_script=sc,
                 )
-                if thumb_route.get("reframed"):
-                    visual_routes.append("REFRAME_AI_SYMBOLIC")
-                    print(
-                        f"[SMART AI VISUAL ROUTER] Thumbnail {ep_clean}: living-being detected "
-                        f"({', '.join(thumb_route.get('matched_terms') or [])[:60]}) -> reframed to symbolic cinematic poster"
+                if thumb_route.get("reroute_to_stock"):
+                    # Preserve Yara's exact creative subject via real-camera licensed stock photo/frame first
+                    # (zero AI living beings, zero fixed-template overwrite behind her back!).
+                    stock_thumb_q = str(thumb_route.get("stock_query_en") or thumb_flux_prompt).strip()
+                    try:
+                        thumb_clip, _ = select_best_licensed_clip(
+                            narration_ar=str(episode.get("title_ar") or ""),
+                            topic_hint_en=stock_thumb_q,
+                            target_duration_sec=5.0,
+                            pexels_key=pexels_key,
+                            pixabay_key=pixabay_key,
+                            used_asset_ids=set(),
+                            prefer_archive_cc=False,
+                            channel_id=ch_id,
+                            is_quran_scene=False,
+                        )
+                        if thumb_clip:
+                            t_dl = download_licensed_media_file(thumb_clip, work / "stock_thumb")
+                            if thumb_clip.media_type == "video" and is_valid_video_file(t_dl, min_bytes=15_000):
+                                run_cmd(["ffmpeg", "-y", "-ss", "1.0", "-i", str(t_dl), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
+                            elif t_dl.exists() and t_dl.stat().st_size > 2000:
+                                shutil.copy2(t_dl, raw_frame_jpg)
+                            if raw_frame_jpg.exists() and raw_frame_jpg.stat().st_size > 2000:
+                                dedicated_thumb_bg_ok = True
+                                visual_routes.append("REROUTE_TO_REAL_STOCK")
+                                print(
+                                    f"[SMART AI VISUAL ROUTER] Thumbnail {ep_clean}: preserved Yara's subject via real-camera licensed stock "
+                                    f"({thumb_clip.provider}:{thumb_clip.asset_id}) — 0 AI living beings, 0 template override"
+                                )
+                    except Exception as ts_err:
+                        print(f"[WARN] Real-camera stock thumbnail lookup unavailable -> checking clean hero frame / symbolic fallback: {ts_err}")
+                if not dedicated_thumb_bg_ok:
+                    if thumb_route.get("reframed"):
+                        visual_routes.append("REFRAME_AI_SYMBOLIC")
+                        print(
+                            f"[SMART AI VISUAL ROUTER] Thumbnail {ep_clean}: living-being detected "
+                            f"({', '.join(thumb_route.get('matched_terms') or [])[:60]}) -> symbolic cinematic poster fallback"
+                        )
+                    safe_thumb_prompt = str(thumb_route.get("prompt_en") or assert_tamanina_modesty_prompt_safe(thumb_flux_prompt, channel_id=ch_id))
+                    tf_req = urllib.request.Request(
+                        f"{t_base_url}/api/scene-image",
+                        data=json.dumps({
+                            "channel_id": ch_id,
+                            "scene_image_prompt_en": f"{safe_thumb_prompt}, no text, no letters, no watermark, ultra clean modern poster composition",
+                            "director_shot": f"{safe_thumb_prompt}, no text, no letters, no watermark, ultra clean modern poster composition",
+                            "width": 576,
+                            "height": 1024,
+                            "character_id": "thumbnail_poster",
+                            "allow_scenic_only": True,
+                        }, ensure_ascii=False).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Authorization": f"Bearer {t_bridge_key}", "User-Agent": CREATOR_UA},
+                        method="POST",
                     )
-                safe_thumb_prompt = str(thumb_route.get("prompt_en") or assert_tamanina_modesty_prompt_safe(thumb_flux_prompt, channel_id=ch_id))
-                tf_req = urllib.request.Request(
-                    f"{t_base_url}/api/scene-image",
-                    data=json.dumps({
-                        "channel_id": ch_id,
-                        "scene_image_prompt_en": f"{safe_thumb_prompt}, no text, no letters, no watermark, ultra clean modern poster composition",
-                        "director_shot": f"{safe_thumb_prompt}, no text, no letters, no watermark, ultra clean modern poster composition",
-                        "width": 576,
-                        "height": 1024,
-                        "character_id": "thumbnail_poster",
-                        "allow_scenic_only": True,
-                    }, ensure_ascii=False).encode("utf-8"),
-                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {t_bridge_key}", "User-Agent": CREATOR_UA},
-                    method="POST",
-                )
-                with urllib.request.urlopen(tf_req, timeout=45) as tfr:
-                    tfd = json.loads(tfr.read().decode("utf-8"))
-                t_b64 = str(tfd.get("image_base64") or "").strip()
-                if t_b64 and is_valid_image_base64(t_b64, min_bytes=1024):
-                    raw_frame_jpg.write_bytes(base64.b64decode(t_b64))
-                    if raw_frame_jpg.stat().st_size > 2000:
-                        dedicated_thumb_bg_ok = True
-                        print(f"[AGT-05 AI THUMBNAIL POSTER] Generated dedicated FLUX poster for {ep_clean}")
+                    with urllib.request.urlopen(tf_req, timeout=45) as tfr:
+                        tfd = json.loads(tfr.read().decode("utf-8"))
+                    t_b64 = str(tfd.get("image_base64") or "").strip()
+                    if t_b64 and is_valid_image_base64(t_b64, min_bytes=1024):
+                        raw_frame_jpg.write_bytes(base64.b64decode(t_b64))
+                        if raw_frame_jpg.stat().st_size > 2000:
+                            dedicated_thumb_bg_ok = True
+                            print(f"[AGT-05 AI THUMBNAIL POSTER] Generated dedicated FLUX poster for {ep_clean}")
             except Exception as tf_err:
                 print(f"[WARN] Dedicated FLUX thumbnail poster fallback to clean hero frame: {tf_err}")
 
