@@ -3964,8 +3964,8 @@ export async function maybeRunAfternoonZeroOutputFastTrack(env, {
         AND (publish_status IN ('ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready', 'qa_recheck_pending', 'qa_blocked_needs_fix')
           OR (publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
               AND COALESCE(TRIM(youtube_video_id), '') <> ''
-              AND (substr(created_at, 1, 10) = ? OR substr(updated_at, 1, 10) = ?)))`
-  ).bind(channelId, cairo.date, cairo.date).first().catch(() => ({ cnt: 1 }));
+              AND substr(created_at, 1, 10) = ?))`
+  ).bind(channelId, cairo.date).first().catch(() => ({ cnt: 1 }));
   if (Number(activeOrDone?.cnt || 0) > 0) {
     return { triggered: false, reason: 'TODAY_ALREADY_HAS_ACTIVE_OR_PUBLISHED_EPISODE', count: Number(activeOrDone.cnt) };
   }

@@ -2265,5 +2265,12 @@ test('Dec 27 Studio Failover Budget, Fast 8m Studio Stale-Lock Reaper, Stale Eme
   assert.equal(tightRes?.ok, true);
   assert.equal(tightModelsHit[0], 'gemini-3.8-flash', 'Under tight <40s budget, fast gemini-3.8-flash MUST run BEFORE heavy gemini-4-hydrogen');
   assert.equal(tightBodies[0]?.generationConfig?.thinkingConfig, undefined, 'Under <30s budget, Flash omits thinkingConfig for ~6-9s completion');
+
+  // 5) Verify Dec 27 15:32 fixes: Studio skips slow SandBase :free when <46s remain (SANDBASE_SKIPPED_RESERVE_BUDGET),
+  //    reserveForStudioRelease never drops its timeout cap past 55s, and 15:30 Fast-Track checks created_at only (not updated_at).
+  assert.match(dualSrc, /const skipSlowFreeForStudioReserve = Boolean\(isStudioTierFirst && hasStudioReserveBackup && liveCtxFirst && remStudioFirstMs < 46000\);/);
+  assert.match(dualSrc, /const reserveForStudioRelease = Boolean\(ctx && hasAnyProdBackup && isStudioReleaseCap && !arena\);/);
+  const autoSrc = fs.readFileSync(new URL('../functions/_omega-autonomous-institution.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(autoSrc, /substr\(created_at, 1, 10\) = \? OR substr\(updated_at, 1, 10\) = \?/, 'Fast-Track must not be fooled by daily view-sync updated_at on yesterday episodes');
   sql.close();
 });

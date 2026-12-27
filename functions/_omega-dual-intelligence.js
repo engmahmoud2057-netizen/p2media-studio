@@ -3470,7 +3470,9 @@ export async function callDeepSeekProvider(env, prompt, {
       && Boolean(String(env.SANDBASE_API_KEY || '').trim());
     const hasGeminiBackupKey = Boolean(String(env.GEMINI_API_KEY_BACKUP || env.GEMINI_API_KEY_BACKUP_2 || '').trim());
     const hasAnyProdBackup = hasWorkersAiBackup || hasPaidEmergencyBackup || hasGeminiBackupKey;
-    const reserveForStudioRelease = Boolean(ctx && hasAnyProdBackup && isStudioReleaseCap && !arena && Date.now() - ctx.start < 55000);
+    // Never leave SandBase :free unbounded past 55s on Studio release/review (Dec 27 15:32 regression):
+    // always cap it cleanly so Paid / Google Gemini Backup can run before Cloudflare's 104s wall!
+    const reserveForStudioRelease = Boolean(ctx && hasAnyProdBackup && isStudioReleaseCap && !arena);
     const reserveForPrivateTelegram = Boolean(ctx && capability === 'private_telegram_conversation' && !arena);
     const reserveForBackup=ctx && hasAnyProdBackup && Date.now()-ctx.start<60000
       && ['live_workday_council','live_workday_task','public_youtube_council_decision'].includes(capability)
@@ -3483,7 +3485,7 @@ export async function callDeepSeekProvider(env, prompt, {
       method: 'POST',
       headers,
       redirect: 'manual',
-      ...(reserveForStudioRelease ? { signal: AbortSignal.timeout(Math.min(18000, Math.max(8000, ctx.start + 55000 - Date.now()))) }
+      ...(reserveForStudioRelease ? { signal: AbortSignal.timeout(Math.min(16000, Math.max(6000, ctx.start + 62000 - Date.now()))) }
         : reserveForPrivateTelegram ? { signal: AbortSignal.timeout(Math.min(24000, Math.max(8000, ctx.start + 66000 - Date.now()))) }
         : reserveForBackup ? {signal:AbortSignal.timeout(Math.min(28000,Math.max(1,ctx.start+65000-Date.now())))}
         : hostedInference ? {} : { signal: arena ? AbortSignal.timeout(45000) : inferenceSignal(deadline) }),
@@ -4133,8 +4135,8 @@ export async function executeDualReasoning(db, env = {}, {
           ? code
           : (code === 'DEEPSEEK_COOLDOWN_ACTIVE' || /COOLDOWN/i.test(code))
             ? 'SANDBASE_COOLDOWN_FAST_FAILOVER'
-            : (code === 'GEMINI_VISION_SOFT_RESERVE_PROTECTED')
-              ? 'GEMINI_VISION_SOFT_RESERVE_PROTECTED'
+            : (code === 'GEMINI_VISION_SOFT_RESERVE_PROTECTED' || code === 'SANDBASE_SKIPPED_RESERVE_BUDGET')
+              ? code
               : (code === 'DUAL_PROVIDERS_UNAVAILABLE')
                 ? 'SANDBASE_HTTP_503'
                 : (/TIMEOUT|ABORT/i.test(code) || code === 'SANDBASE_REQUEST_ERROR')
@@ -4254,7 +4256,24 @@ export async function executeDualReasoning(db, env = {}, {
     && hasDsKeyForFirst
   ) {
     const dsHealthFirst = await getProviderHealth(db, 'deepseek_free');
-    if (!dsHealthFirst.cooldown_active) {
+    const isStudioTierFirst = ['production_workday_episode_release', 'production_workday_episode_review'].includes(capability) && cleanChannel === 'tamanina_space';
+    const hasStudioReserveBackup = Boolean(
+      String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim()
+      || (String(env?.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true' && String(env?.SANDBASE_API_KEY || '').trim())
+    );
+    const liveCtxFirst = requestContext();
+    const remStudioFirstMs = liveCtxFirst ? (104000 - (Date.now() - liveCtxFirst.start)) : 90000;
+    const skipSlowFreeForStudioReserve = Boolean(isStudioTierFirst && hasStudioReserveBackup && liveCtxFirst && remStudioFirstMs < 46000);
+    if (skipSlowFreeForStudioReserve) {
+      if (!await settleReservation()) return settlementFailure();
+      const fastStudioFb = await studioFallback({
+        provider: 'sandbase_deepseek_free',
+        status: 503,
+        error_code: 'SANDBASE_SKIPPED_RESERVE_BUDGET',
+      });
+      if (fastStudioFb) return fastStudioFb;
+    }
+    if (!dsHealthFirst.cooldown_active && !skipSlowFreeForStudioReserve) {
       deepseekPrimaryAttempted = true;
       const dsFirst = await callDeepSeekProvider(env, cleanPrompt.text, {
         provider: activeDsProviderForFirst,

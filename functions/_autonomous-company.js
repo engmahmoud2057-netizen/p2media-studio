@@ -74,8 +74,10 @@ export function validateAutonomousImprovementScope(proposal = {}) {
   return { approved: true, scope_category: scope };
 }
 
+const _ensuredAutonomousCompanyDbs = new WeakSet();
 export async function ensureAutonomousCompanyTables(db) {
   if (!db) return;
+  if (_ensuredAutonomousCompanyDbs.has(db)) return;
   await ensureCreatorTables(db);
   await ensureAudienceIntelligenceTables(db);
   await db.batch([
@@ -132,6 +134,7 @@ export async function ensureAutonomousCompanyTables(db) {
       created_at TEXT NOT NULL
     )`),
   ]);
+  _ensuredAutonomousCompanyDbs.add(db);
 }
 
 export async function recordEmployeeDecision(db, {

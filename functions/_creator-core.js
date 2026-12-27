@@ -522,8 +522,10 @@ export async function isStrictFounderAuthorized(request, env) {
   return isAuthorizedRequest(request, env);
 }
 
+const _ensuredCreatorDbs = new WeakSet();
 export async function ensureCreatorTables(db) {
   if (!db) return;
+  if (_ensuredCreatorDbs.has(db)) return;
   await db.batch([
     db.prepare(`CREATE TABLE IF NOT EXISTS agents (
       id TEXT PRIMARY KEY,
@@ -751,20 +753,24 @@ export async function ensureCreatorTables(db) {
       importance: 10,
     },
   ];
-  for (const m of coreMemories) {
-    await db.prepare(
+  const seedStmts = [
+    ...coreMemories.map((m) => db.prepare(
       `INSERT OR IGNORE INTO creator_agent_memory (
         id, channel_id, agent_id, memory_type, title_ar, lesson_ar, importance, times_applied, source_episode_id, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)`
-    ).bind(m.id, m.channel_id, m.agent_id, m.memory_type, m.title_ar, m.lesson_ar, m.importance, now, now).run().catch(() => {});
-  }
-  for (const ag of CREATOR_AGENTS_10) {
-    const tier = ag.routing_tier || ((ag.id === 'AGT-05' || ag.id === 'AGT-11') ? 'gemini_reserved' : 'deepseek_first');
-    await db.prepare(
-      `INSERT OR IGNORE INTO agents (id, name_ar, role_ar, role_en, focus, routing_tier, status, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`
-    ).bind(ag.id, ag.name_ar, ag.role_ar, ag.role_en, ag.focus, tier, now).run().catch(() => {});
-  }
+    ).bind(m.id, m.channel_id, m.agent_id, m.memory_type, m.title_ar, m.lesson_ar, m.importance, now, now)),
+    ...CREATOR_AGENTS_10.map((ag) => {
+      const tier = ag.routing_tier || ((ag.id === 'AGT-05' || ag.id === 'AGT-11') ? 'gemini_reserved' : 'deepseek_first');
+      return db.prepare(
+        `INSERT OR IGNORE INTO agents (id, name_ar, role_ar, role_en, focus, routing_tier, status, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`
+      ).bind(ag.id, ag.name_ar, ag.role_ar, ag.role_en, ag.focus, tier, now);
+    }),
+  ];
+  await db.batch(seedStmts).catch(async () => {
+    for (const s of seedStmts) await s.run().catch(() => {});
+  });
+  _ensuredCreatorDbs.add(db);
 }
 
 // Persistent Long-Term Agent Memory: Write / Upsert high-signal lessons into D1
