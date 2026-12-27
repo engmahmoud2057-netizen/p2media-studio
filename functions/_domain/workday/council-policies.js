@@ -99,5 +99,11 @@ export const MORNING_COUNCIL_SLOTS = ['09:00_morning_briefing', '10:15_morning_b
 
 export const HOLD_FOR_PRODUCTION_RELEASE = 'HOLD_FOR_PRODUCTION_RELEASE';
 export const PUBLIC_COUNCIL_CHANNEL = 'tamanina_space';
-export const PUBLIC_COUNCIL_SLOTS = new Set([...MORNING_COUNCIL_SLOTS, '09:00_daily_council', 'manual_1click_council', 'telegram_founder_request']);
+export const PUBLIC_COUNCIL_SLOTS = new Set([
+  ...MORNING_COUNCIL_SLOTS,
+  '09:00_daily_council',
+  'manual_1click_council',
+  'telegram_founder_request',
+  'autonomous_hold_remediation',
+]);
 

@@ -53,6 +53,7 @@ import {
   discoverLiveInstitutionalSignals,
   runAutonomousProblemOwnershipCycle,
 } from "./problem-ownership-use-cases.js";
+import { remediateHeldWorkdaySlots } from "../workday/hold-remediation-use-case.js";
 
 export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
   channelId = 'tamanina_space',
@@ -102,6 +103,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
   let meetingRecovery = null;
   let workdayRecovery = null;
   let studioRelease = null;
+  let holdRemediation = null;
   let qaRemediation = null;
   let checkpointResume = null;
   let proactiveAlert = null;
@@ -239,6 +241,19 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         }
       }
       if (slots.length) studioRelease = await releaseWorkdayFn(env, { channelId, slots, missingOnly: recoveryOnly, workdayDate: effectiveDate }).catch(() => null);
+    }
+
+    // Bounded autonomous hold-remediation: when Layla (#14) or Hajar (AGT-07) holds a slot,
+    // keep the held revision permanently HELD (never bypass!) and automatically trigger up to 2
+    // distinct remediation revisions so daily production recovers cleanly without regression.
+    if (wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status)) {
+      holdRemediation = await remediateHeldWorkdaySlots(env, {
+        channelId,
+        workdayDate: effectiveDate,
+        studioRelease,
+        conveneMeetingFn,
+        fetchImpl,
+      }).catch(() => null);
     }
 
     // Closed-loop QA remediation for blocked episodes (max 1 auto-remediation cap!)
@@ -707,6 +722,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
       freshness_status: freshness?.status || null,
       workday_recovery: workdayRecovery?.status || workdayRecovery?.reason || null,
       studio_released_count: (studioRelease?.released || []).filter((r) => r.episode_id && !r.already_released).length,
+      hold_remediation_status: holdRemediation?.status || null,
       qa_remediated_count: qaRemediation?.remediated?.length || 0,
       intelligence_lab_status: intelligenceLabOutcome?.status || null,
       fractal_daily_status: fractalDailyOutcome?.status || null,
@@ -731,6 +747,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     meeting_recovery: meetingRecovery,
     workday_recovery: workdayRecovery,
     studio_release: studioRelease,
+    hold_remediation: holdRemediation,
     qa_remediation: qaRemediation,
     checkpoint_resume: checkpointResume,
     intelligence_lab: intelligenceLabOutcome,
