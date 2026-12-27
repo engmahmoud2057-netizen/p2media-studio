@@ -82,10 +82,16 @@ def resolve_ffmpeg_binary() -> str | None:
     return None
 
 
-def sanitize_agent_custom_markup(raw_markup: Any, *, max_chars: int = 14000) -> str:
-    """Strict security sandbox for agent-authored HTML/SVG/CSS designs (AGT-05 Yara / AGT-15 Malek).
+def sanitize_agent_custom_markup(
+    raw_markup: Any,
+    *,
+    max_chars: int = 14000,
+    allow_style: bool = True,
+    require_closed_svg: bool = False,
+) -> str:
+    """Strict security & integrity sandbox for agent-authored HTML/SVG/CSS designs (AGT-05 Yara / AGT-15 Malek).
     Allows pure inline HTML/SVG/CSS & CSS variables (--p, --t, --accent, --bg, --text) + safe template placeholders,
-    while stripping ALL scripts, event handlers, iframes, forms, and external URLs."""
+    while stripping ALL scripts, event handlers, iframes, forms, external URLs, CSS expressions, and malformed/truncated blocks."""
     if not isinstance(raw_markup, str):
         return ""
     s = raw_markup.strip()
@@ -95,19 +101,58 @@ def sanitize_agent_custom_markup(raw_markup: Any, *, max_chars: int = 14000) -> 
     s = re.sub(r"<\s*(script|iframe|object|embed|form|foreignobject|audio|video)\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>", "", s, flags=re.I)
     # Strip self-closing / dangling dangerous tags
     s = re.sub(r"<\s*/?\s*(script|iframe|object|embed|form|input|button|textarea|select|meta|link|base|foreignobject)\b[^>]*>", "", s, flags=re.I)
+    # For pure SVG backdrop layers (custom_svg_art), forbid <style> completely so agent CSS can NEVER override page body/captions
+    if not allow_style:
+        s = re.sub(r"<\s*style\b[^>]*>[\s\S]*?<\s*/\s*style\s*>", "", s, flags=re.I)
+        s = re.sub(r"<\s*/?\s*style\b[^>]*>", "", s, flags=re.I)
+    else:
+        # Guard against truncated/unbalanced <style> tags that would swallow the entire document in HTML5 parsing!
+        open_styles = len(re.findall(r"<\s*style\b", s, flags=re.I))
+        close_styles = len(re.findall(r"<\s*/\s*style\s*>", s, flags=re.I))
+        if open_styles != close_styles:
+            s = re.sub(r"<\s*style\b[\s\S]*$", "", s, flags=re.I)
+            s = re.sub(r"<\s*/?\s*style\b[^>]*>", "", s, flags=re.I)
+    # Strip SVG SMIL attribute-hijacking tags (<animate>/<set> targeting href/xlink:href/on*)
+    s = re.sub(r"<\s*(?:animate|set)\b[^>]*attributeName\s*=\s*[\"']?(?:href|xlink:href|on[a-z]+)[\"']?[^>]*/?\s*>", "", s, flags=re.I)
     # Strip inline JS event handlers (onclick=, onload=, onerror=, etc.)
     s = re.sub(r"\s+on[a-z0-9_-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", s, flags=re.I)
-    # Neutralize javascript:, vbscript:, data:text/html
+    # Neutralize javascript:, vbscript:, data:text/html, data:image/svg+xml, CSS expression()
     s = re.sub(r"(?:javascript|vbscript)\s*:", "blocked:", s, flags=re.I)
-    s = re.sub(r"data\s*:\s*text/html", "blocked:", s, flags=re.I)
-    # Strip external network URLs in src/href/xlink:href/CSS url(...) while keeping {{BG_IMAGE}} and data:image/
+    s = re.sub(r"data\s*:\s*(?:text/html|image/svg\+xml)", "blocked:", s, flags=re.I)
+    s = re.sub(r"expression\s*\([^)]*\)", "none", s, flags=re.I)
+    # Strip external network URLs in quoted AND unquoted src/href/xlink:href & CSS url(...) while keeping {{BG_IMAGE}} and data:image/
     s = re.sub(r"((?:src|href|xlink:href)\s*=\s*[\"'])(?:https?:|//)[^\"']*([\"'])", r"\1\2", s, flags=re.I)
+    s = re.sub(r"((?:src|href|xlink:href)\s*=\s*)(?:https?:|//)[^\s>]+", r'\1""', s, flags=re.I)
     s = re.sub(r"url\(\s*[\"']?(?:https?:|//)[^)]*\)", "none", s, flags=re.I)
     # Strip @import in inline <style>
     s = re.sub(r"@import\b[^;]*;?", "", s, flags=re.I)
+    # Reject truncated/unclosed <svg> (prevents half-parsed SVG breaking Playwright layout)
+    open_svgs = len(re.findall(r"<\s*svg\b", s, flags=re.I))
+    close_svgs = len(re.findall(r"<\s*/\s*svg\s*>", s, flags=re.I))
+    if open_svgs != close_svgs:
+        return ""
+    if require_closed_svg and open_svgs == 0:
+        return ""
+    # Final defense-in-depth: if any executable JS/Python token survived inside custom markup, drop cleanly instead of crashing render
+    if UNSAFE_CODE_RE.search(s):
+        return ""
     if not re.search(r"<\s*(?:svg|div|section|article|path|rect|circle|ellipse|polygon|line|g)\b", s, flags=re.I):
         return ""
     return s.strip()
+
+
+def _substitute_safe_bg_image_placeholder(markup: str, bg_uri: str, accent: str, bg_hex: str) -> str:
+    """Replaces {{BG_IMAGE}} safely; if bg_uri is empty, strips <img src='{{BG_IMAGE}}'> tags
+    so Chromium NEVER renders a broken-image icon on scenes or thumbnails."""
+    if bg_uri:
+        return markup.replace("{{BG_IMAGE}}", html.escape(bg_uri, quote=True))
+    cleaned = re.sub(
+        r"<\s*img\b[^>]*src\s*=\s*[\"']\{\{BG_IMAGE\}\}[\"'][^>]*/?\s*>",
+        f'<div style="position:absolute;inset:0;background:radial-gradient(circle at 35% 25%,{accent}28,{bg_hex} 75%);"></div>',
+        markup,
+        flags=re.I,
+    )
+    return cleaned.replace("{{BG_IMAGE}}", "")
 
 
 def _modern_editorial_canvas_svg(accent: str, progress: float, t_sec: float | None = None) -> str:
@@ -141,10 +186,30 @@ def _modern_editorial_canvas_svg(accent: str, progress: float, t_sec: float | No
 
 
 def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
-    """Strict schema & security validator: guarantees declarative JSON ONLY — ZERO untrusted code execution."""
+    """Strict schema & security validator: guarantees declarative JSON ONLY — ZERO untrusted code execution.
+    Agent custom_svg_art / custom_scene_html fields are sanitized first so noisy LLM markup strips safely
+    instead of crashing renders, while ALL standard fields remain fail-closed against UNSAFE_CODE_RE."""
     if not isinstance(spec, dict):
         raise ValueError("INVALID_MOTION_SPEC: root must be a JSON object")
-    blob = json.dumps(spec, ensure_ascii=False)
+    spec_for_scan = dict(spec)
+    if isinstance(spec.get("scenes"), list):
+        scanned_scenes = []
+        for sc in spec["scenes"]:
+            if isinstance(sc, dict):
+                sc_copy = dict(sc)
+                if "custom_svg_art" in sc_copy:
+                    sc_copy["custom_svg_art"] = sanitize_agent_custom_markup(
+                        sc_copy.get("custom_svg_art") or "", allow_style=False, require_closed_svg=True
+                    )
+                if "custom_scene_html" in sc_copy:
+                    sc_copy["custom_scene_html"] = sanitize_agent_custom_markup(
+                        sc_copy.get("custom_scene_html") or "", allow_style=True, require_closed_svg=False
+                    )
+                scanned_scenes.append(sc_copy)
+            else:
+                scanned_scenes.append(sc)
+        spec_for_scan["scenes"] = scanned_scenes
+    blob = json.dumps(spec_for_scan, ensure_ascii=False)
     if UNSAFE_CODE_RE.search(blob):
         raise ValueError("UNSAFE_MOTION_SPEC_BLOCKED: executable script/code tokens are strictly forbidden")
 
@@ -213,8 +278,8 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
             "steps": sc.get("steps") if isinstance(sc.get("steps"), list) else [],
             "nodes": sc.get("nodes") if isinstance(sc.get("nodes"), list) else [],
             "bg_image_data_uri": safe_bg_uri,
-            "custom_svg_art": sanitize_agent_custom_markup(sc.get("custom_svg_art") or ""),
-            "custom_scene_html": sanitize_agent_custom_markup(sc.get("custom_scene_html") or ""),
+            "custom_svg_art": sanitize_agent_custom_markup(sc.get("custom_svg_art") or "", allow_style=False, require_closed_svg=True),
+            "custom_scene_html": sanitize_agent_custom_markup(sc.get("custom_scene_html") or "", allow_style=True, require_closed_svg=False),
         })
 
     return {
@@ -601,26 +666,36 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
           {f'<div style="align-self:center;margin-top:10px;font-size:27px;font-weight:800;color:#ffffff;padding:12px 32px;border-radius:999px;background:rgba(4,9,16,0.62);backdrop-filter:blur(10px);border:1.5px solid {accent};">{cta}</div>' if cta else ''}
         </div>"""
 
-    custom_scene_html = sanitize_agent_custom_markup(scene.get("custom_scene_html") or "")
-    custom_svg_art = sanitize_agent_custom_markup(scene.get("custom_svg_art") or "")
+    custom_scene_html = sanitize_agent_custom_markup(scene.get("custom_scene_html") or "", allow_style=True, require_closed_svg=False)
+    custom_svg_art = sanitize_agent_custom_markup(scene.get("custom_svg_art") or "", allow_style=False, require_closed_svg=True)
 
     # Full Agent-Authored Generative HTML/SVG/CSS Scene (AGT-05 Yara / AGT-15 Malek — ZERO fixed template!)
+    # Always runs in a virtual 1080x1920 stage scaled proportionally to (width, height) so 720x1280 fast Playwright renders NEVER clip!
     if custom_scene_html and not is_quran:
+        stage_w = 1080
+        stage_h = 1920
+        scale_x = round(float(width) / float(stage_w), 5)
+        scale_y = round(float(height) / float(stage_h), 5)
+        rendered_custom = _substitute_safe_bg_image_placeholder(
+            custom_scene_html,
+            scene.get("bg_image_data_uri") or "",
+            accent,
+            surface_bg,
+        )
         rendered_custom = (
-            custom_scene_html
+            rendered_custom
             .replace("{{HEADLINE}}", kinetic_headline)
             .replace("{{CAPTION}}", body)
             .replace("{{CTA}}", cta)
             .replace("{{CITATION}}", citation)
-            .replace("{{BG_IMAGE}}", html.escape(scene.get("bg_image_data_uri") or "", quote=True))
         )
         cta_guard_html = (
-            f'<div style="position:absolute;bottom:145px;left:50%;transform:translateX(-50%);z-index:10;font-size:26px;font-weight:800;color:#ffffff;padding:11px 30px;border-radius:999px;background:rgba(4,9,16,0.72);backdrop-filter:blur(10px);border:1.5px solid {accent};white-space:nowrap;">{cta}</div>'
+            f'<div style="position:absolute;bottom:330px;left:50%;transform:translateX(-50%);z-index:10;font-size:32px;font-weight:800;color:#ffffff;padding:14px 36px;border-radius:999px;background:rgba(4,9,16,0.76);backdrop-filter:blur(10px);border:2px solid {accent};white-space:nowrap;">{cta}</div>'
             if (cta and "{{CTA}}" not in custom_scene_html and cta not in rendered_custom)
             else ""
         )
         caption_guard_html = (
-            f'<div style="position:absolute;bottom:235px;inset-inline:64px;z-index:10;text-align:center;font-size:34px;font-weight:700;line-height:1.55;color:#ffffff;text-shadow:0 4px 20px rgba(0,0,0,0.95);">{body}</div>'
+            f'<div style="position:absolute;bottom:435px;inset-inline:84px;z-index:10;text-align:center;font-size:44px;font-weight:700;line-height:1.55;color:#ffffff;text-shadow:0 6px 24px rgba(0,0,0,0.96);">{body}</div>'
             if (body and "{{CAPTION}}" not in custom_scene_html and body not in rendered_custom)
             else ""
         )
@@ -631,6 +706,7 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
 <style>
   :root {{ --p: {round(progress, 4)}; --t: {round(t, 3)}; --accent: {accent}; --bg: {surface_bg}; --text: {text_color}; }}
   * {{ box-sizing:border-box; margin:0; padding:0; letter-spacing:0 !important; }}
+  .agent-stage-1080 > svg {{ width:100%; height:100%; display:block; }}
   body {{
     width:{width}px; height:{height}px; overflow:hidden; position:relative;
     background: {surface_bg};
@@ -641,11 +717,11 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
 </style>
 </head>
 <body>
-  <div style="position:relative;width:100%;height:100%;opacity:{alpha};">
+  <div class="agent-stage-1080" style="position:absolute;top:0;left:0;width:{stage_w}px;height:{stage_h}px;transform:scale({scale_x},{scale_y});transform-origin:top left;overflow:hidden;opacity:{alpha};">
     {rendered_custom}
+    {caption_guard_html}
+    {cta_guard_html}
   </div>
-  {caption_guard_html}
-  {cta_guard_html}
 </body></html>"""
 
     # Agent-Authored Custom SVG Visual Layer OR Modern Editorial Fail-Safe (so motion_board is NEVER an empty flat slide!)
@@ -1185,17 +1261,24 @@ def render_tamanina_viral_thumbnail_jpg(
 
     ornament = _svg_islamic_pattern(accent, 0.22) if show_ornament else ""
 
-    safe_custom_thumb = sanitize_agent_custom_markup(custom_thumbnail_html or "")
+    safe_custom_thumb = sanitize_agent_custom_markup(custom_thumbnail_html or "", allow_style=True, require_closed_svg=False)
     if safe_custom_thumb:
+        rendered_thumb_custom = _substitute_safe_bg_image_placeholder(safe_custom_thumb, img_data_uri, accent, bg)
         rendered_thumb_custom = (
-            safe_custom_thumb
-            .replace("{{BG_IMAGE}}", img_data_uri)
+            rendered_thumb_custom
             .replace("{{HEADLINE}}", h_html)
             .replace("{{CTA}}", cta_esc)
             .replace("{{CITATION}}", c_esc)
             .replace("{{CHANNEL}}", ch_esc)
         )
-        inner_html = f'<div class="agent-thumb-custom" style="position:absolute;inset:0;width:100%;height:100%;">{rendered_thumb_custom}</div>'
+        # Headline safety guard: if Yara forgot {{HEADLINE}} and emitted no Arabic hook text, overlay hook cleanly in safe zone
+        has_arabic_text_in_thumb = bool(re.search(r"[\u0600-\u06FF]{3,}", re.sub(r"<[^>]+>", " ", rendered_thumb_custom)))
+        thumb_headline_guard = (
+            f'<div style="position:absolute;bottom:230px;inset-inline:80px;z-index:10;text-align:center;font-size:{font_px}px;font-weight:900;line-height:1.25;color:{txt_color};text-shadow:0 12px 38px rgba(0,0,0,0.92);">{h_html}</div>'
+            if (raw_h and "{{HEADLINE}}" not in safe_custom_thumb and not has_arabic_text_in_thumb)
+            else ""
+        )
+        inner_html = f'<div class="agent-thumb-custom" style="position:absolute;inset:0;width:100%;height:100%;">{rendered_thumb_custom}{thumb_headline_guard}</div>'
     elif style_key == "modern_minimal_clean":
         bg_layer = (
             f'<div style="position:absolute;inset:0;"><img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.72) contrast(1.12) saturate(1.10);"/><div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,9,16,0.18) 0%,rgba(4,9,16,0.06) 44%,rgba(4,9,16,0.84) 80%,{bg} 100%);"></div></div>'

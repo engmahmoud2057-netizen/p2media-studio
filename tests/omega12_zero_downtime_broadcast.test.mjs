@@ -1265,13 +1265,49 @@ spec_plain = validate_motion_board_spec({
 })
 html_plain = _render_scene_html(spec_plain["scenes"][0], 1080, 1920, 0.4, t_sec=1.2)
 assert 'id="edGrid"' in html_plain and 'id="edBeam"' in html_plain, "Editorial SVG fail-safe must trigger for image-free motion_board"
+
+# 6) Edge Case #1: noisy <script>/onload inside custom_svg_art sanitizes safely WITHOUT crashing validate_motion_board_spec,
+#    while <script> in standard headline_ar STILL raises ValueError!
+spec_noisy = validate_motion_board_spec({
+    "title_ar": "اختبار أمان",
+    "scenes": [{
+        "headline_ar": "عنوان سليم",
+        "custom_svg_art": "<style>body{display:none}</style><script>alert(1)</script><svg viewBox='0 0 1080 1920' onload='evil()'><circle cx='540' cy='500' r='120' fill='#D4AF37'/></svg>",
+    }],
+})
+assert "<circle" in spec_noisy["scenes"][0]["custom_svg_art"]
+assert "<style" not in spec_noisy["scenes"][0]["custom_svg_art"].lower()
+assert "<script" not in spec_noisy["scenes"][0]["custom_svg_art"].lower()
+blocked_std = False
+try:
+    validate_motion_board_spec({"title_ar": "x", "scenes": [{"headline_ar": "<script>alert(1)</script>"}]})
+except ValueError:
+    blocked_std = True
+assert blocked_std, "Standard headline_ar script injection MUST still fail closed with ValueError"
+
+# 7) Edge Case #2: custom_scene_html rendered at 720x1280 uses virtual 1080x1920 stage scaled proportionally + Shorts safe-zone guards!
+html_720 = _render_scene_html(spec_custom["scenes"][0], 720, 1280, 0.5, t_sec=1.0)
+assert "agent-stage-1080" in html_720 and "transform:scale(0.66667,0.66667)" in html_720 and "bottom:330px" in html_720
+
+# 8) Edge Case #3 & #6: truncated <svg>, unclosed <style>, unquoted URLs, SMIL <set>, data:image/svg+xml, broken {{BG_IMAGE}}
+assert sanitize_agent_custom_markup("<svg viewBox='0 0 1080 1920'><circle cx='100' cy='100' r='50'", allow_style=False, require_closed_svg=True) == ""
+unclosed_style = sanitize_agent_custom_markup("<div style='padding:20px'>مرحبا</div><style>body{display:none", allow_style=True)
+assert "<style" not in unclosed_style.lower() and "مرحبا" in unclosed_style
+smil_unquoted = sanitize_agent_custom_markup(
+    "<svg viewBox='0 0 1080 1920'><set attributeName='href' to='javascript:alert(1)'/><image href=https://evil.example/a.png /><rect fill='url(data:image/svg+xml;base64,abc)' style='width:expression(alert(1))' width='10' height='10'/></svg>",
+    allow_style=False, require_closed_svg=True,
+)
+assert "https://evil.example" not in smil_unquoted and "attributeName='href'" not in smil_unquoted and "data:image/svg+xml" not in smil_unquoted and "expression(" not in smil_unquoted
+from studio.engine_c_motion_board import _substitute_safe_bg_image_placeholder
+no_broken_img = _substitute_safe_bg_image_placeholder("<img src='{{BG_IMAGE}}' style='width:100%'/>", "", "#E6B85C", "#0D131F")
+assert "<img" not in no_broken_img and "radial-gradient" in no_broken_img
 print(json.dumps({"ok": True}))
 `;
   const out = execFileSync('python3', ['-c', pyCheck], { cwd: REPO_ROOT, encoding: 'utf8' });
   assert.equal(JSON.parse(out.trim()).ok, true);
 });
 
-test('Vision QA (/api/vision-qa) survives Gemini AbortError/timeout via multi-key rollover (zero HTTP 500) and logs AGT-05 Forge cinema tool_gap signal', async () => {
+test('Vision QA (/api/vision-qa) survives Gemini AbortError/timeout & 429 instant key rollover (zero HTTP 500), deduplicates FRG-ART-* gap, and logs gap on Workers AI fallback', async () => {
   const { onRequestPost } = await import('../functions/api/vision-qa.js');
   const { sql, DB } = makeD1();
   sql.exec(`
@@ -1296,20 +1332,26 @@ test('Vision QA (/api/vision-qa) survives Gemini AbortError/timeout via multi-ke
     );
   `);
   const origFetch = globalThis.fetch;
-  let callCount = 0;
+  let key1Calls = 0;
+  let key2Calls = 0;
   let sawThinkingLow = false;
-  let sawSecondKey = false;
   globalThis.fetch = async (url, init) => {
-    callCount += 1;
     const hdrKey = init?.headers?.['x-goog-api-key'];
-    if (hdrKey === 'KEY_BACKUP_2') sawSecondKey = true;
     const bodyObj = JSON.parse(init?.body || '{}');
     if (bodyObj?.generationConfig?.thinkingConfig?.thinkingLevel === 'low') sawThinkingLow = true;
-    // Simulate AbortError timeout on first 4 attempts (exhausting KEY_BACKUP_1 cascade) so it MUST roll over to KEY_BACKUP_2 without HTTP 500!
+    // Key 1 returns 429 -> MUST break immediately after 1 call on Key 1 (zero wasted calls!) and roll over to Key 2!
     if (hdrKey === 'KEY_BACKUP_1') {
-      const err = new Error('The operation was aborted due to timeout');
-      err.name = 'TimeoutError';
-      throw err;
+      key1Calls += 1;
+      return new Response('quota exceeded', { status: 429 });
+    }
+    if (hdrKey === 'KEY_BACKUP_2') {
+      key2Calls += 1;
+      // First model on Key 2 throws AbortError timeout -> must roll to next model without HTTP 500!
+      if (key2Calls === 1) {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        throw err;
+      }
     }
     return Response.json({
       candidates: [{
@@ -1342,44 +1384,72 @@ test('Vision QA (/api/vision-qa) survives Gemini AbortError/timeout via multi-ke
     });
   };
   try {
-    const req = new Request('https://p2media-studio.pages.dev/api/vision-qa', {
+    const makeReq = (epId) => new Request('https://p2media-studio.pages.dev/api/vision-qa', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer bridge-secret-test' },
       body: JSON.stringify({
         mode: 'modern_graphic_art_review',
         channel_id: 'tamanina_space',
-        episode_id: 'EP-TEST-GENART',
+        episode_id: epId,
         contact_sheet_base64: Buffer.alloc(1200, 0x42).toString('base64'),
         mime_type: 'image/jpeg',
       }),
     });
-    const res = await onRequestPost({
-      request: req,
-      env: {
-        DB,
-        STUDIO_BRIDGE_KEY: 'bridge-secret-test',
-        GEMINI_API_KEY_BACKUP: 'KEY_BACKUP_1',
-        GEMINI_API_KEY_BACKUP_2: 'KEY_BACKUP_2',
-      },
-    });
-    assert.equal(res.status, 200, 'Vision QA must survive timeout/AbortError via key rollover and return 200 (NEVER HTTP 500)');
+    const envObj = {
+      DB,
+      STUDIO_BRIDGE_KEY: 'bridge-secret-test',
+      GEMINI_API_KEY_BACKUP: 'KEY_BACKUP_1',
+      GEMINI_API_KEY_BACKUP_2: 'KEY_BACKUP_2',
+    };
+    const res = await onRequestPost({ request: makeReq('EP-TEST-GENART'), env: envObj });
+    assert.equal(res.status, 200, 'Vision QA must survive 429 + timeout/AbortError via key rollover and return 200 (NEVER HTTP 500)');
     const data = await res.json();
     assert.equal(data.art_score, 68);
     assert.equal(data.needs_art_upgrade, true);
+    assert.match(data.forge_tool_suggestion_ar || '', /مقارنات بصرية متحركة SVG/);
     assert.match(data.art_upgrade_overrides?.custom_svg_art || '', /<circle/);
     assert.equal(sawThinkingLow, true, 'Vision QA must use fast thinkingLevel=low to prevent Cloudflare 500 timeouts');
-    assert.equal(sawSecondKey, true, 'Vision QA must roll over to GEMINI_API_KEY_BACKUP_2 when backup 1 times out');
-    assert.ok(callCount >= 2);
+    assert.equal(key1Calls, 1, 'HTTP 429 on Key 1 MUST break immediately after 1 call instead of wasting 4 calls');
+    assert.equal(key2Calls, 2, 'Key 2 must survive first-model TimeoutError and succeed on second model');
 
+    // Second call for SAME episode_id must NOT duplicate omega_forge_radar_signals row!
+    const resDup = await onRequestPost({ request: makeReq('EP-TEST-GENART'), env: envObj });
+    assert.equal(resDup.status, 200);
     const gaps = sql.prepare(`SELECT * FROM omega_forge_radar_signals WHERE radar_type = 'tool_gap'`).all();
-    assert.equal(gaps.length, 1, 'Yara forge_tool_suggestion_ar must persist a real cinema tool_gap signal into omega_forge_radar_signals');
-    assert.match(gaps[0].id, /^FRG-ART-/);
+    assert.equal(gaps.length, 1, 'Deterministic FRG-ART-* ID must deduplicate Forge gap per episode');
+    assert.equal(gaps[0].id, 'FRG-ART-EPTESTGENART');
     assert.equal(gaps[0].source, 'agt05_yara_art_review');
     assert.equal(gaps[0].signal_kind, 'cinema_design_tool_gap');
     const payload = JSON.parse(gaps[0].payload_json);
     assert.equal(payload.lab, 'cinema');
     assert.equal(payload.proposer_agent_id, 'AGT-05');
-    assert.match(payload.forge_tool_suggestion_ar, /مقارنات بصرية متحركة SVG/);
+
+    // Workers AI Vision fallback path (when Gemini keys absent) MUST also persist Forge cinema gap!
+    const resWorkers = await onRequestPost({
+      request: makeReq('EP-WORKERS-GAP'),
+      env: {
+        DB,
+        STUDIO_BRIDGE_KEY: 'bridge-secret-test',
+        AI: {
+          run: async () => ({
+            response: JSON.stringify({
+              art_score: 72,
+              passed: false,
+              needs_art_upgrade: true,
+              severity: 'minor',
+              critique_ar: 'يحتاج تباين أقوى في المشهد الأخير.',
+              viral_ctr_verdict_ar: 'جيد لكنه يحتاج تحسين.',
+              forge_tool_suggestion_ar: 'بناء أداة تباين ألوان تلقائية للمشاهد المظلمة على الموبايل.',
+              panel_issues: [{ panel: 3, issue: 'Low contrast', owner: 'AGT-05' }],
+              art_upgrade_overrides: { graphic_style: 'editorial_luxury' },
+            }),
+          }),
+        },
+      },
+    });
+    assert.equal(resWorkers.status, 200);
+    const allGaps = sql.prepare(`SELECT id FROM omega_forge_radar_signals WHERE radar_type = 'tool_gap' ORDER BY id`).all();
+    assert.equal(allGaps.length, 2, 'Workers AI Vision fallback MUST also record Yara Forge cinema tool_gap');
   } finally {
     globalThis.fetch = origFetch;
     sql.close();

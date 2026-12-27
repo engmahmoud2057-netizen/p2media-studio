@@ -3484,6 +3484,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             render_motion_board_mp4,
             render_tamanina_viral_thumbnail_jpg,
             render_transparent_arabic_overlay_png,
+            sanitize_agent_custom_markup,
         )
         from studio.engine_b_stock_footage import (
             download_licensed_media_file,
@@ -3496,6 +3497,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             render_motion_board_mp4,
             render_tamanina_viral_thumbnail_jpg,
             render_transparent_arabic_overlay_png,
+            sanitize_agent_custom_markup,
         )
         from engine_b_stock_footage import (
             download_licensed_media_file,
@@ -4128,7 +4130,24 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         from PIL import Image as _PILImage
 
         panel_imgs: list[Any] = []
-        for rec in rendered_scene_records[:3]:
+        # Smart 3-scene sampling across the WHOLE episode (Hook + any image-free motion_board or middle scene + Closing scene)
+        # so Yara is NEVER blind to scenes 4-6!
+        selected_panel_recs: list[dict[str, Any]] = []
+        if rendered_scene_records:
+            selected_panel_recs.append(rendered_scene_records[0])
+            if len(rendered_scene_records) >= 3:
+                img_free_rec = next(
+                    (
+                        r for r in rendered_scene_records[1:-1]
+                        if not r.get("stock_video_path") and not (r.get("scene_spec") or {}).get("bg_image_data_uri")
+                    ),
+                    rendered_scene_records[len(rendered_scene_records) // 2],
+                )
+                selected_panel_recs.append(img_free_rec)
+                selected_panel_recs.append(rendered_scene_records[-1])
+            elif len(rendered_scene_records) == 2:
+                selected_panel_recs.append(rendered_scene_records[1])
+        for rec in selected_panel_recs[:3]:
             pf = work / f"art_panel_{rec['idx']:02d}.jpg"
             probe_t = min(1.5, max(0.3, float(rec["dur_s"]) * 0.35))
             run_cmd(["ffmpeg", "-y", "-ss", str(probe_t), "-i", str(rec["seg_mp4"]), "-vframes", "1", "-q:v", "3", str(pf)])
@@ -4162,7 +4181,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {bridge_key}", "User-Agent": CREATOR_UA},
                     method="POST",
                 )
-                with urllib.request.urlopen(v_req, timeout=None) as vr:
+                with urllib.request.urlopen(v_req, timeout=65) as vr:
                     art_review = json.loads(vr.read().decode("utf-8"))
                 art_review["upgraded"] = False
                 print(
@@ -4179,8 +4198,16 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     new_hsize = ov.get("headline_size_px")
                     new_kws = ov.get("highlight_keywords_ar")
                     new_thook = str(ov.get("thumbnail_hook_ar") or "").strip()
-                    new_custom_svg = str(ov.get("custom_svg_art") or "").strip()
-                    new_custom_thumb = str(ov.get("custom_thumbnail_html") or "").strip()
+                    new_custom_svg = sanitize_agent_custom_markup(
+                        str(ov.get("custom_svg_art") or "").strip(),
+                        allow_style=False,
+                        require_closed_svg=True,
+                    )
+                    new_custom_thumb = sanitize_agent_custom_markup(
+                        str(ov.get("custom_thumbnail_html") or "").strip(),
+                        allow_style=True,
+                        require_closed_svg=False,
+                    )
 
                     if re.match(r"^#[0-9a-fA-F]{6}$", new_acc):
                         accent_hex = new_acc
@@ -4208,9 +4235,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                                 spec["headline_size_px"] = int(new_hsize)
                             if new_kws:
                                 spec["highlight_keywords_ar"] = new_kws
-                            # If Yara authored custom SVG rescue art for image-free motion_board scenes, inject it!
+                            # If Yara authored validated custom SVG rescue art for image-free motion_board scenes, inject it cleanly!
                             if new_custom_svg and not spec.get("bg_image_data_uri") and not rec.get("stock_video_path"):
                                 spec["custom_svg_art"] = new_custom_svg
+                                spec["custom_scene_html"] = ""
                         spec["accent_hex"] = accent_hex
                         spec["bg_hex"] = bg_hex
                         if rec.get("stock_video_path") and Path(rec["stock_video_path"]).exists():

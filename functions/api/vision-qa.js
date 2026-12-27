@@ -71,6 +71,7 @@ function buildVisionSuccessResponse(verdict, { isArtDirectorReview, model, provi
       severity,
       critique_ar: String(verdict.critique_ar || verdict.summary || ''),
       viral_ctr_verdict_ar: String(verdict.viral_ctr_verdict_ar || ''),
+      forge_tool_suggestion_ar: String(verdict.forge_tool_suggestion_ar || '').trim().slice(0, 420),
       panel_issues: Array.isArray(verdict.panel_issues) ? verdict.panel_issues : [],
       art_upgrade_overrides: (verdict.art_upgrade_overrides && typeof verdict.art_upgrade_overrides === 'object') ? verdict.art_upgrade_overrides : {},
     });
@@ -90,7 +91,7 @@ function buildVisionSuccessResponse(verdict, { isArtDirectorReview, model, provi
   });
 }
 
-export async function runWorkersAiVisionFallback(env, { prompt, imageBase64, mimeType = 'image/jpeg', isArtDirectorReview, channelId, episodeId, fallbackReason, errorOut = null }) {
+export async function runWorkersAiVisionFallback(env, { prompt, imageBase64, mimeType = 'image/jpeg', isArtDirectorReview, channelId, episodeId, fallbackReason, errorOut = null, onVerdict = null }) {
   if (!env?.AI || typeof env.AI.run !== 'function') {
     const msg = 'WORKERS_AI_BINDING_MISSING';
     if (errorOut && typeof errorOut === 'object') errorOut.reason = msg;
@@ -146,6 +147,9 @@ export async function runWorkersAiVisionFallback(env, { prompt, imageBase64, mim
       if (errorOut && typeof errorOut === 'object') errorOut.reason = msg;
       console.error('[vision-qa] Workers AI fallback returned invalid verdict:', msg);
       return null;
+    }
+    if (typeof onVerdict === 'function') {
+      await onVerdict(verdict).catch(() => null);
     }
     return buildVisionSuccessResponse(verdict, {
       isArtDirectorReview,
@@ -451,7 +455,8 @@ export async function onRequestPost(context) {
     const recordYaraForgeGapIfProposed = async (verdict) => {
       const suggestion = String(verdict?.forge_tool_suggestion_ar || '').trim();
       if (!isArtDirectorReview || !env?.DB || suggestion.length < 18) return;
-      const gapId = `FRG-ART-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+      const cleanEp = String(episodeId || 'EP').replace(/[^A-Za-z0-9]/g, '').slice(-12).toUpperCase() || 'UNKNOWN';
+      const gapId = `FRG-ART-${cleanEp}`;
       const nowIso = new Date().toISOString();
       await env.DB.prepare(
         `INSERT OR IGNORE INTO omega_forge_radar_signals
@@ -476,24 +481,30 @@ export async function onRequestPost(context) {
 
     let lastStatus = 502;
     let lastErr = '';
+    const overallDeadlineMs = Date.now() + 42000;
+    const geminiDeadlineMs = overallDeadlineMs - 12000; // Always reserve 12s for SandBase + Workers AI fallbacks!
     const visionHealth = env?.DB ? await getProviderHealth(env.DB, 'gemini_vision_qa').catch(() => ({ cooldown_active: false })) : { cooldown_active: false };
     const skipGeminiVision = !geminiKeys.length || Boolean(visionHealth?.cooldown_active);
     if (skipGeminiVision && hasWorkersAi) {
       const fbResp = await runWorkersAiVisionFallback(env, {
         prompt, imageBase64, mimeType, isArtDirectorReview, channelId, episodeId,
         fallbackReason: !geminiKeys.length ? 'GEMINI_API_KEY_MISSING' : (visionHealth.last_error_code || 'GEMINI_VISION_COOLDOWN_ACTIVE'),
+        onVerdict: recordYaraForgeGapIfProposed,
       });
       if (fbResp) return fbResp;
     }
+    geminiLoop:
     for (const activeKey of (skipGeminiVision ? [] : geminiKeys)) {
       for (const model of visionModels) {
+        const remGeminiMs = geminiDeadlineMs - Date.now();
+        if (remGeminiMs < 2500) break geminiLoop;
         try {
           const resp = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'x-goog-api-key': activeKey },
-              signal: AbortSignal.timeout(22000),
+              signal: AbortSignal.timeout(Math.min(12000, remGeminiMs)),
               body: JSON.stringify({
                 contents: [
                   {
@@ -511,10 +522,11 @@ export async function onRequestPost(context) {
               }),
             },
           );
-          if (resp.status === 503 || resp.status === 429 || resp.status === 500 || resp.status === 504) {
+          if (resp.status === 429 || resp.status === 403) {
             lastStatus = resp.status;
             lastErr = (await resp.text().catch(() => '')).slice(0, 300);
-            continue;
+            // Quota/auth exhausted for this key -> immediately roll over to the next Gemini key (zero wasted calls!)
+            break;
           }
           if (!resp.ok) {
             lastStatus = resp.status;
@@ -557,12 +569,13 @@ export async function onRequestPost(context) {
       }).catch(() => {});
     }
     // Tier 2: SandBase Free Vision ($0.00) fallback before Workers AI
-    if (hasSandBase) {
+    const remSandBaseMs = overallDeadlineMs - Date.now() - 4000;
+    if (hasSandBase && remSandBaseMs >= 3000) {
       try {
         const sbResp = await globalThis.fetch('https://api.sandbase.ai/v1/chat/completions', {
           method: 'POST',
           headers: { Authorization: `Bearer ${String(env.SANDBASE_API_KEY).trim()}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-          signal: AbortSignal.timeout(24000),
+          signal: AbortSignal.timeout(Math.min(12000, remSandBaseMs)),
           body: JSON.stringify({
             model: 'deepseek/deepseek-v4.1-flash:free',
             max_tokens: 1200,
@@ -601,6 +614,7 @@ export async function onRequestPost(context) {
         prompt, imageBase64, mimeType, isArtDirectorReview, channelId, episodeId,
         fallbackReason: `GEMINI_VISION_HTTP_${lastStatus}`,
         errorOut: fallbackError,
+        onVerdict: recordYaraForgeGapIfProposed,
       });
       if (fbResp) return fbResp;
     }
