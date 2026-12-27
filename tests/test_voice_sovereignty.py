@@ -17,17 +17,42 @@ class TestEmployeeVoiceSovereignty(unittest.TestCase):
         self.assertEqual(render_episode.CANONICAL_GEMINI_38_VOICES["زوزو"], "Aoede")
         self.assertEqual(render_episode.CANONICAL_GEMINI_38_VOICES["بندق"], "Charon")
 
-    def test_employee_authored_acting_style_is_honored_verbatim_without_forced_dialect_override(self):
+    def test_dialect_pronunciation_anchor_matches_channel_dialect_without_fusha_drift(self):
         custom = "cinematic poetic reflective cadence with warm measured breath pauses"
-        _, style_out = render_episode.build_acting_performance(
+        # Egyptian channel/episode -> preserves employee delivery AND anchors Cairo Egyptian pronunciation to stop Fusha drift
+        _, style_eg = render_episode.build_acting_performance(
             "لحظة سكوت واحدة",
             "لحظة سكوت واحدة",
             "الراوي الهادئ",
             acting_style_override=custom,
             dialect="egyptian",
         )
-        self.assertEqual(style_out, custom)
-        self.assertNotIn("Speak strictly in natural everyday Cairo Egyptian", style_out)
+        self.assertIn(custom, style_eg)
+        self.assertIn("Cairo Egyptian Arabic", style_eg)
+
+        # Fusha episode -> anchors Modern Standard Arabic (never forces Cairo Egyptian!)
+        _, style_fusha = render_episode.build_acting_performance(
+            "لحظة سكوت واحدة",
+            "لحظة سكوت واحدة",
+            "الراوي الهادئ",
+            acting_style_override=custom,
+            dialect="fusha",
+        )
+        self.assertIn(custom, style_fusha)
+        self.assertIn("Modern Standard Arabic", style_fusha)
+        self.assertNotIn("Cairo Egyptian Arabic", style_fusha)
+
+        # Gulf episode -> anchors Gulf Arabic (never forces Cairo Egyptian!)
+        _, style_gulf = render_episode.build_acting_performance(
+            "لحظة سكوت واحدة",
+            "لحظة سكوت واحدة",
+            "الراوي الهادئ",
+            acting_style_override=custom,
+            dialect="gulf",
+        )
+        self.assertIn(custom, style_gulf)
+        self.assertIn("Gulf/Saudi Arabic", style_gulf)
+        self.assertNotIn("Cairo Egyptian Arabic", style_gulf)
 
     def test_synthesize_character_voice_sends_exact_employee_chosen_voice_not_charon(self):
         captured_payloads = []
@@ -72,10 +97,11 @@ class TestEmployeeVoiceSovereignty(unittest.TestCase):
         self.assertEqual(len(captured_payloads), 1)
         sent = captured_payloads[0]
         self.assertEqual(sent["generation_config"]["speech_config"][0]["voice"], "Enceladus")
-        self.assertEqual(
-            sent["input"][0]["content"][0]["annotations"][0]["style"],
+        self.assertIn(
             "deep warm poetic voice authored by AGT-06",
+            sent["input"][0]["content"][0]["annotations"][0]["style"],
         )
+        self.assertIn("Modern Standard Arabic", sent["input"][0]["content"][0]["annotations"][0]["style"])
         self.assertIn("Enceladus", engine)
 
 

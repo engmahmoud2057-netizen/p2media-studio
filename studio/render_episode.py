@@ -345,6 +345,7 @@ def build_acting_performance(
     has_arabic = bool(re.search(r"[\u0600-\u06FF]", str(clean_text or "")))
     is_english = (not has_arabic) or d_norm in ("english", "en", "en-us", "en-gb", "american", "british")
     is_gulf = has_arabic and d_norm in ("saudi", "gulf", "khaleeji", "ar-sa", "ar-ae")
+    is_levantine = has_arabic and d_norm in ("levantine", "shami", "lebanese", "syrian", "jordanian", "ar-lb", "ar-sy", "ar-jo")
     is_fusha = has_arabic and d_norm in ("fusha", "msa", "classical", "ar")
 
     def _inject_pause_tags(raw_t: str) -> str:
@@ -358,10 +359,27 @@ def build_acting_performance(
 
     if acting_style_override and acting_style_override.strip():
         tagged = _inject_pause_tags(tts_text)
-        # Honor the employees' (AGT-06 Fares / AGT-04 / AGT-15) authored voice-acting direction verbatim
-        # without injecting a rigid hardcoded accent/tone override.
+        # Preserve the employee-authored emotional delivery verbatim AND anchor pronunciation
+        # to the channel/episode dialect so Gemini TTS never accidentally drifts into Fusha on Egyptian scripts!
         style_str = acting_style_override.strip()
-        return tagged, style_str[:360]
+        if is_english:
+            if not re.search(r"(english|american|british)", style_str, re.I):
+                style_str = f"Speak in natural, clear, engaging human English; {style_str}"
+        elif is_gulf:
+            if not re.search(r"(saudi|gulf|khaleeji|خليجي|سعودي)", style_str, re.I):
+                style_str = f"Speak in natural everyday Gulf/Saudi Arabic without formal Fusha tanween; {style_str}"
+        elif is_levantine:
+            if not re.search(r"(levant|shami|leban|syrian|شامي|لبناني)", style_str, re.I):
+                style_str = f"Speak in natural everyday Levantine Arabic without formal Fusha tanween; {style_str}"
+        elif is_fusha:
+            if not re.search(r"(classical|fusha|msa|standard arabic|فصحى)", style_str, re.I):
+                style_str = f"Speak in clear, warm Modern Standard Arabic (فصحى معاصرة واضحة); {style_str}"
+        elif not re.search(r"(egypt|cairo|classical|quran|fusha|msa|saudi|gulf|levant|shami|english|مصري|قاهري|فصحى|خليجي|شامي)", style_str, re.I):
+            style_str = (
+                "Speak strictly in natural everyday Cairo Egyptian Arabic (عامية مصرية قاهرية طبيعية، نطق الجيم جيم مصرية والقاف همزة عامية حيث يناسب، بدون تشكيل فصحى أو تنوين); "
+                + style_str
+            )
+        return tagged, style_str[:420]
 
     if is_english:
         return _inject_pause_tags(tts_text), (
