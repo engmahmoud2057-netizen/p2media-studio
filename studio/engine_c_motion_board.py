@@ -82,6 +82,64 @@ def resolve_ffmpeg_binary() -> str | None:
     return None
 
 
+def sanitize_agent_custom_markup(raw_markup: Any, *, max_chars: int = 14000) -> str:
+    """Strict security sandbox for agent-authored HTML/SVG/CSS designs (AGT-05 Yara / AGT-15 Malek).
+    Allows pure inline HTML/SVG/CSS & CSS variables (--p, --t, --accent, --bg, --text) + safe template placeholders,
+    while stripping ALL scripts, event handlers, iframes, forms, and external URLs."""
+    if not isinstance(raw_markup, str):
+        return ""
+    s = raw_markup.strip()
+    if len(s) < 20 or len(s) > max_chars:
+        return ""
+    # Strip dangerous blocks entirely (including inner content)
+    s = re.sub(r"<\s*(script|iframe|object|embed|form|foreignobject|audio|video)\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>", "", s, flags=re.I)
+    # Strip self-closing / dangling dangerous tags
+    s = re.sub(r"<\s*/?\s*(script|iframe|object|embed|form|input|button|textarea|select|meta|link|base|foreignobject)\b[^>]*>", "", s, flags=re.I)
+    # Strip inline JS event handlers (onclick=, onload=, onerror=, etc.)
+    s = re.sub(r"\s+on[a-z0-9_-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", s, flags=re.I)
+    # Neutralize javascript:, vbscript:, data:text/html
+    s = re.sub(r"(?:javascript|vbscript)\s*:", "blocked:", s, flags=re.I)
+    s = re.sub(r"data\s*:\s*text/html", "blocked:", s, flags=re.I)
+    # Strip external network URLs in src/href/xlink:href/CSS url(...) while keeping {{BG_IMAGE}} and data:image/
+    s = re.sub(r"((?:src|href|xlink:href)\s*=\s*[\"'])(?:https?:|//)[^\"']*([\"'])", r"\1\2", s, flags=re.I)
+    s = re.sub(r"url\(\s*[\"']?(?:https?:|//)[^)]*\)", "none", s, flags=re.I)
+    # Strip @import in inline <style>
+    s = re.sub(r"@import\b[^;]*;?", "", s, flags=re.I)
+    if not re.search(r"<\s*(?:svg|div|section|article|path|rect|circle|ellipse|polygon|line|g)\b", s, flags=re.I):
+        return ""
+    return s.strip()
+
+
+def _modern_editorial_canvas_svg(accent: str, progress: float, t_sec: float | None = None) -> str:
+    """Subtle animated modern architectural editorial SVG backdrop (fail-safe when a motion_board scene has no image and no custom_svg_art,
+    so a scene is NEVER a blank flat gradient slide)."""
+    t = float(t_sec) if t_sec is not None else (progress * 3.5)
+    drift_x = round(38.0 * math.sin(t * 0.7), 1)
+    drift_y = round(28.0 * math.cos(t * 0.55), 1)
+    bar_w = round(140.0 + 260.0 * min(1.0, progress * 1.15), 1)
+    sweep_y = round(260.0 + 680.0 * progress, 1)
+    return f"""
+    <svg viewBox="0 0 720 1280" width="100%" height="100%" style="position:absolute;inset:0;pointer-events:none;z-index:1;">
+      <defs>
+        <pattern id="edGrid" width="72" height="72" patternUnits="userSpaceOnUse">
+          <path d="M 72 0 L 0 0 0 72" fill="none" stroke="{accent}" stroke-width="0.7" opacity="0.11"/>
+        </pattern>
+        <radialGradient id="edBeam" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="{accent}" stop-opacity="0.24"/>
+          <stop offset="55%" stop-color="{accent}" stop-opacity="0.07"/>
+          <stop offset="100%" stop-color="{accent}" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <rect width="720" height="1280" fill="url(#edGrid)"/>
+      <circle cx="{round(540 + drift_x, 1)}" cy="{round(310 + drift_y, 1)}" r="240" fill="url(#edBeam)"/>
+      <circle cx="{round(170 - drift_x, 1)}" cy="{round(930 - drift_y, 1)}" r="210" fill="url(#edBeam)"/>
+      <line x1="56" y1="210" x2="{round(56 + bar_w, 1)}" y2="210" stroke="{accent}" stroke-width="3" stroke-linecap="round" opacity="0.55"/>
+      <line x1="664" y1="1060" x2="{round(664 - bar_w * 0.75, 1)}" y2="1060" stroke="{accent}" stroke-width="2" stroke-linecap="round" opacity="0.35"/>
+      <line x1="56" y1="{sweep_y}" x2="664" y2="{sweep_y}" stroke="{accent}" stroke-width="1" opacity="0.14"/>
+      <rect x="44" y="185" width="632" height="900" rx="28" fill="none" stroke="{accent}" stroke-width="1" opacity="0.14"/>
+    </svg>"""
+
+
 def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
     """Strict schema & security validator: guarantees declarative JSON ONLY — ZERO untrusted code execution."""
     if not isinstance(spec, dict):
@@ -155,6 +213,8 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
             "steps": sc.get("steps") if isinstance(sc.get("steps"), list) else [],
             "nodes": sc.get("nodes") if isinstance(sc.get("nodes"), list) else [],
             "bg_image_data_uri": safe_bg_uri,
+            "custom_svg_art": sanitize_agent_custom_markup(sc.get("custom_svg_art") or ""),
+            "custom_scene_html": sanitize_agent_custom_markup(sc.get("custom_scene_html") or ""),
         })
 
     return {
@@ -541,12 +601,67 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
           {f'<div style="align-self:center;margin-top:10px;font-size:27px;font-weight:800;color:#ffffff;padding:12px 32px;border-radius:999px;background:rgba(4,9,16,0.62);backdrop-filter:blur(10px);border:1.5px solid {accent};">{cta}</div>' if cta else ''}
         </div>"""
 
+    custom_scene_html = sanitize_agent_custom_markup(scene.get("custom_scene_html") or "")
+    custom_svg_art = sanitize_agent_custom_markup(scene.get("custom_svg_art") or "")
+
+    # Full Agent-Authored Generative HTML/SVG/CSS Scene (AGT-05 Yara / AGT-15 Malek — ZERO fixed template!)
+    if custom_scene_html and not is_quran:
+        rendered_custom = (
+            custom_scene_html
+            .replace("{{HEADLINE}}", kinetic_headline)
+            .replace("{{CAPTION}}", body)
+            .replace("{{CTA}}", cta)
+            .replace("{{CITATION}}", citation)
+            .replace("{{BG_IMAGE}}", html.escape(scene.get("bg_image_data_uri") or "", quote=True))
+        )
+        cta_guard_html = (
+            f'<div style="position:absolute;bottom:145px;left:50%;transform:translateX(-50%);z-index:10;font-size:26px;font-weight:800;color:#ffffff;padding:11px 30px;border-radius:999px;background:rgba(4,9,16,0.72);backdrop-filter:blur(10px);border:1.5px solid {accent};white-space:nowrap;">{cta}</div>'
+            if (cta and "{{CTA}}" not in custom_scene_html and cta not in rendered_custom)
+            else ""
+        )
+        caption_guard_html = (
+            f'<div style="position:absolute;bottom:235px;inset-inline:64px;z-index:10;text-align:center;font-size:34px;font-weight:700;line-height:1.55;color:#ffffff;text-shadow:0 4px 20px rgba(0,0,0,0.95);">{body}</div>'
+            if (body and "{{CAPTION}}" not in custom_scene_html and body not in rendered_custom)
+            else ""
+        )
+        return f"""<!doctype html>
+<html lang="ar" dir="{dir_attr}">
+<head><meta charset="utf-8"/>
+{font_link_tag}
+<style>
+  :root {{ --p: {round(progress, 4)}; --t: {round(t, 3)}; --accent: {accent}; --bg: {surface_bg}; --text: {text_color}; }}
+  * {{ box-sizing:border-box; margin:0; padding:0; letter-spacing:0 !important; }}
+  body {{
+    width:{width}px; height:{height}px; overflow:hidden; position:relative;
+    background: {surface_bg};
+    color:{text_color};
+    font-family: {font_css_stack};
+    font-feature-settings: "liga" 1, "calt" 1;
+  }}
+</style>
+</head>
+<body>
+  <div style="position:relative;width:100%;height:100%;opacity:{alpha};">
+    {rendered_custom}
+  </div>
+  {caption_guard_html}
+  {cta_guard_html}
+</body></html>"""
+
+    # Agent-Authored Custom SVG Visual Layer OR Modern Editorial Fail-Safe (so motion_board is NEVER an empty flat slide!)
+    if custom_svg_art and not is_quran:
+        ambient_bg = f'<div class="agent-svg-layer" style="position:absolute;inset:0;z-index:1;pointer-events:none;overflow:hidden;opacity:{round(min(1.0, 0.72 + 0.28 * progress), 3)};">{custom_svg_art}</div>'
+    elif (not has_bg_img) and (not ambient_bg) and mode != "whiteboard_animation" and not is_quran:
+        ambient_bg = _modern_editorial_canvas_svg(accent, progress, t_sec=t)
+
     return f"""<!doctype html>
 <html lang="ar" dir="{dir_attr}">
 <head><meta charset="utf-8"/>
 {font_link_tag}
 <style>
+  :root {{ --p: {round(progress, 4)}; --t: {round(t, 3)}; --accent: {accent}; --bg: {surface_bg}; --text: {text_color}; }}
   * {{ box-sizing:border-box; margin:0; padding:0; letter-spacing:0 !important; }}
+  .agent-svg-layer > svg {{ width:100%; height:100%; display:block; }}
   body {{
     width:{width}px; height:{height}px; overflow:hidden; position:relative;
     background: radial-gradient(circle at {glow_x}% {glow_shift}%, {accent}44, {surface_bg} 64%);
@@ -893,6 +1008,7 @@ def render_transparent_arabic_overlay_png(
 <head><meta charset="utf-8" />
 {ov_font_link}
 <style>
+  :root {{ --accent: {accent}; --bg: transparent; --text: #F8FAFC; }}
   * {{ box-sizing: border-box; margin: 0; padding: 0; letter-spacing: 0 !important; }}
   html, body {{
     width: {width}px; height: {height}px; overflow: hidden;
@@ -948,6 +1064,7 @@ def _build_overlay_html_for_scene(scene: dict[str, Any], *, width: int = 1080, h
 <head><meta charset="utf-8" />
 {b_font_link}
 <style>
+  :root {{ --accent: {accent}; --bg: transparent; --text: #F8FAFC; }}
   * {{ box-sizing: border-box; margin: 0; padding: 0; letter-spacing: 0 !important; }}
   html, body {{ width: {width}px; height: {height}px; overflow: hidden; background: transparent !important;
     font-family: {b_font_stack};
@@ -1030,6 +1147,7 @@ def render_tamanina_viral_thumbnail_jpg(
     show_ornament: bool = False,
     show_channel_badge: bool = False,
     font_family: str | None = None,
+    custom_thumbnail_html: str | None = None,
 ) -> Path:
     """Renders a 2026 Modern High-CTR Viral Cover / Thumbnail (9:16 1080x1920 JPEG) with 7 distinct
     modern graphic compositions + free modern Arabic typography freely chosen by AGT-05 Yara & AGT-08 Adam
@@ -1067,7 +1185,18 @@ def render_tamanina_viral_thumbnail_jpg(
 
     ornament = _svg_islamic_pattern(accent, 0.22) if show_ornament else ""
 
-    if style_key == "modern_minimal_clean":
+    safe_custom_thumb = sanitize_agent_custom_markup(custom_thumbnail_html or "")
+    if safe_custom_thumb:
+        rendered_thumb_custom = (
+            safe_custom_thumb
+            .replace("{{BG_IMAGE}}", img_data_uri)
+            .replace("{{HEADLINE}}", h_html)
+            .replace("{{CTA}}", cta_esc)
+            .replace("{{CITATION}}", c_esc)
+            .replace("{{CHANNEL}}", ch_esc)
+        )
+        inner_html = f'<div class="agent-thumb-custom" style="position:absolute;inset:0;width:100%;height:100%;">{rendered_thumb_custom}</div>'
+    elif style_key == "modern_minimal_clean":
         bg_layer = (
             f'<div style="position:absolute;inset:0;"><img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.72) contrast(1.12) saturate(1.10);"/><div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,9,16,0.18) 0%,rgba(4,9,16,0.06) 44%,rgba(4,9,16,0.84) 80%,{bg} 100%);"></div></div>'
             if img_data_uri else f'<div style="position:absolute;inset:0;background:radial-gradient(circle at 30% 25%,{accent}28,{bg} 74%);"></div>'
@@ -1198,7 +1327,9 @@ def render_tamanina_viral_thumbnail_jpg(
 <head><meta charset="utf-8" />
 {th_font_link}
 <style>
+  :root {{ --accent: {accent}; --bg: {bg}; --text: {txt_color}; }}
   * {{ box-sizing: border-box; margin: 0; padding: 0; letter-spacing: 0 !important; }}
+  .agent-thumb-custom > svg {{ width: 100%; height: 100%; display: block; }}
   html, body {{
     width: {width}px; height: {height}px; overflow: hidden; position: relative;
     background: radial-gradient(circle at 50% 25%, {accent}44, {bg} 66%);

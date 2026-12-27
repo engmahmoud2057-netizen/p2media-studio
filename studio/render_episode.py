@@ -3777,6 +3777,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "metrics": s.get("metrics") if isinstance(s.get("metrics"), list) else (sc.get("metrics") if isinstance(sc.get("metrics"), list) else []),
                 "steps": s.get("steps") if isinstance(s.get("steps"), list) else (sc.get("steps") if isinstance(sc.get("steps"), list) else []),
                 "nodes": s.get("nodes") if isinstance(s.get("nodes"), list) else (sc.get("nodes") if isinstance(sc.get("nodes"), list) else []),
+                "custom_svg_art": str(s.get("custom_svg_art") or ""),
+                "custom_scene_html": str(s.get("custom_scene_html") or ""),
                 "is_quran_recitation": False,
             }
 
@@ -4097,6 +4099,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     ) if show_badge else ""
     thumb_cta_ar = str(sc["thumbnail_cta_ar"]).strip() if "thumbnail_cta_ar" in sc else ""
     thumb_show_ornament = bool(sc["show_ornament"]) if "show_ornament" in sc else False
+    custom_thumb_html = str(sc.get("custom_thumbnail_html") or "").strip()
     try:
         render_tamanina_viral_thumbnail_jpg(
             headline_ar=viral_headline,
@@ -4113,6 +4116,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             show_ornament=thumb_show_ornament,
             show_channel_badge=show_badge,
             font_family=ep_font_family or "Cairo",
+            custom_thumbnail_html=custom_thumb_html or None,
         )
     except Exception as thumb_err:
         print(f"[WARN] Tamanina viral thumbnail render fallback to video frame: {thumb_err}")
@@ -4175,6 +4179,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     new_hsize = ov.get("headline_size_px")
                     new_kws = ov.get("highlight_keywords_ar")
                     new_thook = str(ov.get("thumbnail_hook_ar") or "").strip()
+                    new_custom_svg = str(ov.get("custom_svg_art") or "").strip()
+                    new_custom_thumb = str(ov.get("custom_thumbnail_html") or "").strip()
 
                     if re.match(r"^#[0-9a-fA-F]{6}$", new_acc):
                         accent_hex = new_acc
@@ -4189,6 +4195,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         viral_headline = new_thook[:88]
                     if new_kws:
                         ep_highlight_keywords = new_kws
+                    if new_custom_thumb and len(new_custom_thumb) >= 40:
+                        custom_thumb_html = new_custom_thumb
 
                     upgraded_any = False
                     for rec in rendered_scene_records:
@@ -4200,6 +4208,9 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                                 spec["headline_size_px"] = int(new_hsize)
                             if new_kws:
                                 spec["highlight_keywords_ar"] = new_kws
+                            # If Yara authored custom SVG rescue art for image-free motion_board scenes, inject it!
+                            if new_custom_svg and not spec.get("bg_image_data_uri") and not rec.get("stock_video_path"):
+                                spec["custom_svg_art"] = new_custom_svg
                         spec["accent_hex"] = accent_hex
                         spec["bg_hex"] = bg_hex
                         if rec.get("stock_video_path") and Path(rec["stock_video_path"]).exists():
@@ -4243,6 +4254,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         show_ornament=thumb_show_ornament,
                         show_channel_badge=show_badge,
                         font_family=ep_font_family or "Cairo",
+                        custom_thumbnail_html=custom_thumb_html or None,
                     )
                     art_review["upgraded"] = True
                     print(f"[AGT-05 YARA AUTO-UPGRADE DONE] style={ep_layout_style} | thumb={ep_thumb_style} | accent={accent_hex}")
@@ -4383,6 +4395,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 show_ornament=thumb_show_ornament,
                 show_channel_badge=show_badge,
                 font_family=ep_font_family or "Cairo",
+                custom_thumbnail_html=custom_thumb_html or None,
             )
             cs_png = _build_4frame_contact_sheet_png(out_mp4, work / f"{ep_clean}_cinema_cs_{iter_num}.png")
             return {"mp4": out_mp4, "thumb_jpg": thumb_jpg, "contact_sheet_png": cs_png}

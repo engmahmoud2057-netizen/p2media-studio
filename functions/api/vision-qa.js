@@ -374,10 +374,15 @@ export async function onRequestPost(context) {
   if (!(await isAuthorizedRequest(request, env))) {
     return jsonResponse(401, { status: 'PERMISSION_DENIED', error: 'Unauthorized bridge request' });
   }
-  const apiKey = String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || env?.GEMINI_API_KEY || '').trim();
+  const geminiKeys = [...new Set([
+    String(env?.GEMINI_API_KEY_BACKUP || '').trim(),
+    String(env?.GEMINI_API_KEY_BACKUP_2 || '').trim(),
+    String(env?.GEMINI_API_KEY || '').trim(),
+  ].filter(Boolean))];
+  const apiKey = geminiKeys[0] || '';
   const hasWorkersAi = Boolean(env?.AI && typeof env.AI.run === 'function');
   const hasSandBase = Boolean(String(env?.SANDBASE_API_KEY || '').trim());
-  if (!apiKey && !hasWorkersAi && !hasSandBase) {
+  if (!geminiKeys.length && !hasWorkersAi && !hasSandBase) {
     return jsonResponse(503, { status: 'UNAVAILABLE', passed: false, reason: 'GEMINI_API_KEY not configured on Cloudflare Pages' });
   }
   let body = {};
@@ -412,11 +417,12 @@ export async function onRequestPost(context) {
         '4. YouTube Shorts Safe Zone: Is ALL text clear of the bottom 300px title/channel overlay and right-edge action buttons?',
         '5. Scene Visual Variety & Depth: Do scenes have distinct visual mood/lighting depth rather than feeling repetitive?',
         '6. Viral Thumbnail Magnetism: Is Panel 4 ultra-punchy (short 3-6 word curiosity hook, high contrast, zero clutter)?',
-        'If art_score < 85 OR any broken Arabic/Safe-Zone/clutter issue exists, set needs_art_upgrade: true and propose exact concrete fixes in art_upgrade_overrides!',
+        'If art_score < 85 OR any panel looks like a blank/empty solid-color or flat-gradient slide with plain text and no visual art/design, set needs_art_upgrade: true and propose exact concrete fixes in art_upgrade_overrides (you may ALSO author raw inline SVG art in `custom_svg_art` to rescue empty scenes, or `custom_thumbnail_html` for covers — ZERO <script>, ZERO external URLs!).',
+        'If you discover a recurring systemic design gap needing a new autonomous tool, describe it briefly in `forge_tool_suggestion_ar` (else leave empty string).',
         'Allowed graphic_style values: "editorial_luxury", "modern_bento_glass", "kinetic_spotlight", "split_cinematic", "centered_card".',
-        'Allowed thumbnail_style values: "curiosity_spotlight", "editorial_poster", "split_contrast_badge", "cinematic_minimal_glow".',
+        'Allowed thumbnail_style values: "modern_minimal_clean", "asymmetric_editorial", "bold_contrast_card", "cinematic_minimal_glow", "editorial_poster", "split_contrast_badge", "curiosity_spotlight".',
         'Return ONLY valid JSON:',
-        '{"art_score": 0..100, "passed": boolean, "needs_art_upgrade": boolean, "severity": "none"|"minor"|"critical", "critique_ar": "نقد بصري احترافي موجز بالعربية المصرية", "viral_ctr_verdict_ar": "تقييم قابلية الانتشار وجذب العين", "panel_issues": [{"panel": 1..4, "issue": string, "owner": "AGT-05"|"AGT-15"|"AGT-04"}], "art_upgrade_overrides": {"graphic_style": "...", "thumbnail_style": "...", "accent_hex": "#RRGGBB", "bg_hex": "#RRGGBB", "headline_size_px": 54..82, "thumbnail_hook_ar": "عنوان فيرال قصير 3-6 كلمات", "highlight_keywords_ar": ["كلمة1"]}}',
+        '{"art_score": 0..100, "passed": boolean, "needs_art_upgrade": boolean, "severity": "none"|"minor"|"critical", "critique_ar": "نقد بصري احترافي موجز بالعربية المصرية", "viral_ctr_verdict_ar": "تقييم قابلية الانتشار وجذب العين", "forge_tool_suggestion_ar": "", "panel_issues": [{"panel": 1..4, "issue": string, "owner": "AGT-05"|"AGT-15"|"AGT-04"}], "art_upgrade_overrides": {"graphic_style": "...", "thumbnail_style": "...", "accent_hex": "#RRGGBB", "bg_hex": "#RRGGBB", "headline_size_px": 54..82, "thumbnail_hook_ar": "عنوان فيرال قصير 2-4 كلمات", "highlight_keywords_ar": ["كلمة1"], "custom_svg_art": "", "custom_thumbnail_html": ""}}',
       ].join('\n')
     : [
         'You are AGT-11 Layla, Independent Visual QA Lead for @ZozoAndCrew (photorealistic real Egyptian cats).',
@@ -442,69 +448,106 @@ export async function onRequestPost(context) {
         : rawVisionModels
     )];
     if (!visionModels.length) visionModels.push('gemini-4-hydrogen', ...APPROVED_GEMINI_CASCADE);
+    const recordYaraForgeGapIfProposed = async (verdict) => {
+      const suggestion = String(verdict?.forge_tool_suggestion_ar || '').trim();
+      if (!isArtDirectorReview || !env?.DB || suggestion.length < 18) return;
+      const gapId = `FRG-ART-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+      const nowIso = new Date().toISOString();
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO omega_forge_radar_signals
+           (id, radar_type, channel_id, source, signal_kind, observed_vs_predicted, score, payload_json, created_at)
+         VALUES (?, 'tool_gap', ?, 'agt05_yara_art_review', 'cinema_design_tool_gap', 'OBSERVED', ?, ?, ?)`
+      ).bind(
+        gapId,
+        channelId,
+        Math.max(10, 100 - Number(verdict?.art_score || 75)),
+        JSON.stringify({
+          proposer_agent_id: 'AGT-05',
+          lab: 'cinema',
+          episode_id: episodeId,
+          art_score: verdict?.art_score ?? null,
+          critique_ar: String(verdict?.critique_ar || '').slice(0, 260),
+          forge_tool_suggestion_ar: suggestion.slice(0, 420),
+          panel_issues: Array.isArray(verdict?.panel_issues) ? verdict.panel_issues.slice(0, 4) : [],
+        }),
+        nowIso,
+      ).run().catch(() => null);
+    };
+
     let lastStatus = 502;
     let lastErr = '';
-    const deadline = inferenceDeadline();
     const visionHealth = env?.DB ? await getProviderHealth(env.DB, 'gemini_vision_qa').catch(() => ({ cooldown_active: false })) : { cooldown_active: false };
-    const skipGeminiVision = !apiKey || Boolean(visionHealth?.cooldown_active);
+    const skipGeminiVision = !geminiKeys.length || Boolean(visionHealth?.cooldown_active);
     if (skipGeminiVision && hasWorkersAi) {
       const fbResp = await runWorkersAiVisionFallback(env, {
         prompt, imageBase64, mimeType, isArtDirectorReview, channelId, episodeId,
-        fallbackReason: !apiKey ? 'GEMINI_API_KEY_MISSING' : (visionHealth.last_error_code || 'GEMINI_VISION_COOLDOWN_ACTIVE'),
+        fallbackReason: !geminiKeys.length ? 'GEMINI_API_KEY_MISSING' : (visionHealth.last_error_code || 'GEMINI_VISION_COOLDOWN_ACTIVE'),
       });
       if (fbResp) return fbResp;
     }
-    for (const model of (skipGeminiVision ? [] : visionModels)) {
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-          signal: inferenceSignal(deadline),
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: prompt },
-                  { inline_data: { mime_type: mimeType, data: imageBase64 } },
+    for (const activeKey of (skipGeminiVision ? [] : geminiKeys)) {
+      for (const model of visionModels) {
+        try {
+          const resp = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'x-goog-api-key': activeKey },
+              signal: AbortSignal.timeout(22000),
+              body: JSON.stringify({
+                contents: [
+                  {
+                    parts: [
+                      { text: prompt },
+                      { inline_data: { mime_type: mimeType, data: imageBase64 } },
+                    ],
+                  },
                 ],
-              },
-            ],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              temperature: 0.1,
-              thinkingConfig: { thinkingLevel: 'high' },
+                generationConfig: {
+                  responseMimeType: 'application/json',
+                  temperature: 0.15,
+                  thinkingConfig: { thinkingLevel: 'low' },
+                },
+              }),
             },
-          }),
-        },
-      );
-      if (resp.status === 503 || resp.status === 429) {
-        lastStatus = resp.status;
-        lastErr = (await resp.text().catch(() => '')).slice(0, 300);
-        continue;
+          );
+          if (resp.status === 503 || resp.status === 429 || resp.status === 500 || resp.status === 504) {
+            lastStatus = resp.status;
+            lastErr = (await resp.text().catch(() => '')).slice(0, 300);
+            continue;
+          }
+          if (!resp.ok) {
+            lastStatus = resp.status;
+            lastErr = (await resp.text().catch(() => '')).slice(0, 300);
+            continue;
+          }
+          const data = await resp.json().catch(() => null);
+          const raw = (data?.candidates?.[0]?.content?.parts || [])
+            .filter((p) => !p?.thought && p?.text)
+            .map((p) => String(p.text))
+            .join('') || '{}';
+          const verdict = parseVisionVerdictPayload(raw);
+          if (!validateVisionVerdict(verdict, isArtDirectorReview)) {
+            lastErr = `MODEL_QA_VERDICT_UNVERIFIED:${model}`;
+            continue;
+          }
+          if (env?.DB) await clearProviderCooldown(env.DB, 'gemini_vision_qa').catch(() => {});
+          await recordYaraForgeGapIfProposed(verdict);
+          return buildVisionSuccessResponse(verdict, {
+            isArtDirectorReview,
+            model,
+            provider: 'google_gemini_vision',
+            channelId,
+            episodeId,
+            fallbackUsed: false,
+          });
+        } catch (attemptErr) {
+          // Catch per-model timeout / AbortError inside the loop so we NEVER crash straight to HTTP 500!
+          lastStatus = 504;
+          lastErr = String(attemptErr?.message || attemptErr || 'VISION_ATTEMPT_TIMEOUT').slice(0, 260);
+          continue;
+        }
       }
-      if (!resp.ok) {
-        const txt = await resp.text();
-        return jsonResponse(502, { status: 'UNAVAILABLE', passed: false, model, http_status: resp.status, error: txt.slice(0, 300) });
-      }
-      const data = await resp.json();
-      const raw = (data?.candidates?.[0]?.content?.parts || [])
-        .filter((p) => !p?.thought && p?.text)
-        .map((p) => String(p.text))
-        .join('') || '{}';
-      const verdict = parseVisionVerdictPayload(raw);
-      if (!validateVisionVerdict(verdict, isArtDirectorReview)) {
-        return jsonResponse(502, { status: 'UNAVAILABLE', passed: false, model, reason: 'MODEL_QA_VERDICT_UNVERIFIED' });
-      }
-      if (env?.DB) await clearProviderCooldown(env.DB, 'gemini_vision_qa').catch(() => {});
-      return buildVisionSuccessResponse(verdict, {
-        isArtDirectorReview,
-        model,
-        provider: 'google_gemini_vision',
-        channelId,
-        episodeId,
-        fallbackUsed: false,
-      });
     }
     if (!skipGeminiVision && (lastStatus === 429 || lastStatus === 503) && env?.DB) {
       await markProviderCooldown(env.DB, 'gemini_vision_qa', {
@@ -512,6 +555,45 @@ export async function onRequestPost(context) {
         reason: lastErr || `Gemini Vision HTTP ${lastStatus}`,
         cooldownSeconds: lastStatus === 429 ? 600 : 180,
       }).catch(() => {});
+    }
+    // Tier 2: SandBase Free Vision ($0.00) fallback before Workers AI
+    if (hasSandBase) {
+      try {
+        const sbResp = await globalThis.fetch('https://api.sandbase.ai/v1/chat/completions', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${String(env.SANDBASE_API_KEY).trim()}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+          signal: AbortSignal.timeout(24000),
+          body: JSON.stringify({
+            model: 'deepseek/deepseek-v4.1-flash:free',
+            max_tokens: 1200,
+            temperature: 0.15,
+            messages: [{
+              role: 'user',
+              content: [
+                { type: 'text', text: prompt },
+                { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+              ],
+            }],
+          }),
+        });
+        if (sbResp?.ok) {
+          const sbData = await sbResp.json().catch(() => null);
+          const sbRaw = String(sbData?.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+          const sbVerdict = parseVisionVerdictPayload(sbRaw);
+          if (validateVisionVerdict(sbVerdict, isArtDirectorReview)) {
+            await recordYaraForgeGapIfProposed(sbVerdict);
+            return buildVisionSuccessResponse(sbVerdict, {
+              isArtDirectorReview,
+              model: 'deepseek/deepseek-v4.1-flash:free',
+              provider: 'sandbase_free_vision',
+              channelId,
+              episodeId,
+              fallbackUsed: true,
+              fallbackReason: `GEMINI_VISION_HTTP_${lastStatus}`,
+            });
+          }
+        }
+      } catch { /* fall through cleanly to Workers AI Vision */ }
     }
     const fallbackError = { reason: null };
     if (hasWorkersAi) {

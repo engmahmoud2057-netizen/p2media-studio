@@ -1192,3 +1192,196 @@ test('Scene Image API (/api/scene-image) scenic-only FLUX.2 Klein path accepts s
   assert.match(capturedPrompt, /steaming cup of tea/);
   assert.doesNotMatch(capturedPrompt, /domestic house cat/i);
 });
+
+test('Autonomous Generative Design Sandbox (AGT-05 custom_svg_art / custom_scene_html / editorial fail-safe) strips unsafe code while preserving vector art & CSS vars', async () => {
+  const pyCheck = `
+import json
+from studio.engine_c_motion_board import (
+    sanitize_agent_custom_markup,
+    validate_motion_board_spec,
+    _render_scene_html,
+)
+
+# 1) Security sandbox strips script, iframe, inline handlers, javascript:, external URLs, @import
+dirty = """
+<style>@import url('https://evil.example/a.css'); .g { stroke: var(--accent); }</style>
+<script>alert('xss')</script>
+<iframe src="https://evil.example"></iframe>
+<svg viewBox="0 0 1080 1920" onclick="steal()" onload="bad()">
+  <a href="javascript:alert(1)"><rect width="1080" height="1920" fill="url(#g1)"/></a>
+  <image href="https://evil.example/track.png" width="10" height="10"/>
+  <circle cx="540" cy="640" r="180" fill="var(--accent)" opacity="0.35"/>
+</svg>
+"""
+clean = sanitize_agent_custom_markup(dirty)
+assert "<script" not in clean.lower(), f"script leaked: {clean}"
+assert "<iframe" not in clean.lower(), f"iframe leaked: {clean}"
+assert "onclick" not in clean.lower() and "onload" not in clean.lower(), f"handler leaked: {clean}"
+assert "javascript:" not in clean.lower(), f"javascript: leaked: {clean}"
+assert "https://evil.example" not in clean.lower(), f"external url leaked: {clean}"
+assert "@import" not in clean.lower(), f"@import leaked: {clean}"
+assert "<svg" in clean and "<circle" in clean and "var(--accent)" in clean, f"valid SVG lost: {clean}"
+
+# 2) validate_motion_board_spec preserves sanitized custom_svg_art and custom_scene_html
+spec = validate_motion_board_spec({
+    "title_ar": "اختبار",
+    "scenes": [{
+        "on_screen_title_ar": "الزهد مش فقر",
+        "on_screen_subtitle_ar": "الزهد إن الدنيا في إيدك مش في قلبك",
+        "custom_svg_art": "<svg viewBox='0 0 1080 1920'><circle cx='540' cy='500' r='220' stroke='#D4AF37' fill='none'/></svg>",
+    }],
+})
+assert "<circle" in spec["scenes"][0]["custom_svg_art"]
+
+# 3) _render_scene_html renders agent custom_svg_art cleanly inside .agent-svg-layer
+html_svg = _render_scene_html(spec["scenes"][0], 1080, 1920, 0.5, t_sec=1.5)
+assert "agent-svg-layer" in html_svg and "<circle" in html_svg and "--p: 0.5;" in html_svg
+
+# 4) _render_scene_html with full custom_scene_html substitutes placeholders + injects CTA guard
+spec_custom = validate_motion_board_spec({
+    "title_ar": "اختبار حر",
+    "scenes": [{
+        "headline_ar": "اختبار حر",
+        "body_ar": "السطر الأساسي",
+        "cta_ar": "صلِّ على النبي ﷺ",
+        "accent_hex": "#D4AF37",
+        "bg_hex": "#0B1020",
+        "custom_scene_html": "<div style='padding:80px'><h1>{{HEADLINE}}</h1><p>{{CAPTION}}</p></div>",
+    }],
+})
+html_custom = _render_scene_html(spec_custom["scenes"][0], 1080, 1920, 0.75, t_sec=2.2)
+assert "اختبار" in html_custom and "حر" in html_custom and "السطر الأساسي" in html_custom and "صلِّ على النبي ﷺ" in html_custom and "--p: 0.75;" in html_custom
+
+# 5) Image-free motion_board with NO custom_svg_art NEVER renders a blank empty gradient (editorial fail-safe triggers!)
+spec_plain = validate_motion_board_spec({
+    "title_ar": "مشهد بدون صورة",
+    "scenes": [{
+        "headline_ar": "مشهد بدون صورة",
+        "body_ar": "نص تجريبي",
+        "accent_hex": "#D4AF37",
+        "bg_hex": "#1B120C",
+        "mode": "arabic_kinetic_typography",
+    }],
+})
+html_plain = _render_scene_html(spec_plain["scenes"][0], 1080, 1920, 0.4, t_sec=1.2)
+assert 'id="edGrid"' in html_plain and 'id="edBeam"' in html_plain, "Editorial SVG fail-safe must trigger for image-free motion_board"
+print(json.dumps({"ok": True}))
+`;
+  const out = execFileSync('python3', ['-c', pyCheck], { cwd: REPO_ROOT, encoding: 'utf8' });
+  assert.equal(JSON.parse(out.trim()).ok, true);
+});
+
+test('Vision QA (/api/vision-qa) survives Gemini AbortError/timeout via multi-key rollover (zero HTTP 500) and logs AGT-05 Forge cinema tool_gap signal', async () => {
+  const { onRequestPost } = await import('../functions/api/vision-qa.js');
+  const { sql, DB } = makeD1();
+  sql.exec(`
+    CREATE TABLE provider_health (
+      provider TEXT PRIMARY KEY,
+      status TEXT,
+      last_error_code TEXT,
+      last_error_message TEXT,
+      cooldown_until TEXT,
+      updated_at TEXT
+    );
+    CREATE TABLE omega_forge_radar_signals (
+      id TEXT PRIMARY KEY,
+      radar_type TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      source TEXT NOT NULL,
+      signal_kind TEXT NOT NULL,
+      observed_vs_predicted TEXT NOT NULL,
+      score REAL DEFAULT 0,
+      payload_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
+  const origFetch = globalThis.fetch;
+  let callCount = 0;
+  let sawThinkingLow = false;
+  let sawSecondKey = false;
+  globalThis.fetch = async (url, init) => {
+    callCount += 1;
+    const hdrKey = init?.headers?.['x-goog-api-key'];
+    if (hdrKey === 'KEY_BACKUP_2') sawSecondKey = true;
+    const bodyObj = JSON.parse(init?.body || '{}');
+    if (bodyObj?.generationConfig?.thinkingConfig?.thinkingLevel === 'low') sawThinkingLow = true;
+    // Simulate AbortError timeout on first 4 attempts (exhausting KEY_BACKUP_1 cascade) so it MUST roll over to KEY_BACKUP_2 without HTTP 500!
+    if (hdrKey === 'KEY_BACKUP_1') {
+      const err = new Error('The operation was aborted due to timeout');
+      err.name = 'TimeoutError';
+      throw err;
+    }
+    return Response.json({
+      candidates: [{
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              art_score: 68,
+              passed: false,
+              needs_art_upgrade: true,
+              severity: 'minor',
+              critique_ar: 'الشريحة التالتة لونها بني سادة فاضي ومحتاجة رسم بصري معاصر.',
+              viral_ctr_verdict_ar: 'الغلاف قوي لكن المشهد الثالث محتاج عمق بصري.',
+              forge_tool_suggestion_ar: 'نحتاج أداة رسم مقارنات بصرية متحركة SVG تلقائية للمشاهد الخالية من الصور في قناة مساحة طمأنينة.',
+              panel_issues: [{ panel: 3, issue: 'Flat empty brown slide without visual graphic', owner: 'AGT-05' }],
+              art_upgrade_overrides: {
+                graphic_style: 'editorial_luxury',
+                thumbnail_style: 'modern_minimal_clean',
+                accent_hex: '#E6B85C',
+                bg_hex: '#0E1525',
+                headline_size_px: 64,
+                thumbnail_hook_ar: 'فضّي مكان لقلبك',
+                highlight_keywords_ar: ['قلبك'],
+                custom_svg_art: '<svg viewBox="0 0 1080 1920"><circle cx="540" cy="600" r="240" stroke="#E6B85C" fill="none"/></svg>',
+                custom_thumbnail_html: '',
+              },
+            }),
+          }],
+        },
+      }],
+    });
+  };
+  try {
+    const req = new Request('https://p2media-studio.pages.dev/api/vision-qa', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer bridge-secret-test' },
+      body: JSON.stringify({
+        mode: 'modern_graphic_art_review',
+        channel_id: 'tamanina_space',
+        episode_id: 'EP-TEST-GENART',
+        contact_sheet_base64: Buffer.alloc(1200, 0x42).toString('base64'),
+        mime_type: 'image/jpeg',
+      }),
+    });
+    const res = await onRequestPost({
+      request: req,
+      env: {
+        DB,
+        STUDIO_BRIDGE_KEY: 'bridge-secret-test',
+        GEMINI_API_KEY_BACKUP: 'KEY_BACKUP_1',
+        GEMINI_API_KEY_BACKUP_2: 'KEY_BACKUP_2',
+      },
+    });
+    assert.equal(res.status, 200, 'Vision QA must survive timeout/AbortError via key rollover and return 200 (NEVER HTTP 500)');
+    const data = await res.json();
+    assert.equal(data.art_score, 68);
+    assert.equal(data.needs_art_upgrade, true);
+    assert.match(data.art_upgrade_overrides?.custom_svg_art || '', /<circle/);
+    assert.equal(sawThinkingLow, true, 'Vision QA must use fast thinkingLevel=low to prevent Cloudflare 500 timeouts');
+    assert.equal(sawSecondKey, true, 'Vision QA must roll over to GEMINI_API_KEY_BACKUP_2 when backup 1 times out');
+    assert.ok(callCount >= 2);
+
+    const gaps = sql.prepare(`SELECT * FROM omega_forge_radar_signals WHERE radar_type = 'tool_gap'`).all();
+    assert.equal(gaps.length, 1, 'Yara forge_tool_suggestion_ar must persist a real cinema tool_gap signal into omega_forge_radar_signals');
+    assert.match(gaps[0].id, /^FRG-ART-/);
+    assert.equal(gaps[0].source, 'agt05_yara_art_review');
+    assert.equal(gaps[0].signal_kind, 'cinema_design_tool_gap');
+    const payload = JSON.parse(gaps[0].payload_json);
+    assert.equal(payload.lab, 'cinema');
+    assert.equal(payload.proposer_agent_id, 'AGT-05');
+    assert.match(payload.forge_tool_suggestion_ar, /مقارنات بصرية متحركة SVG/);
+  } finally {
+    globalThis.fetch = origFetch;
+    sql.close();
+  }
+});
