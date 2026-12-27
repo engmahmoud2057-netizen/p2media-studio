@@ -21,6 +21,13 @@ const CANONICAL_VOICES = {
 };
 
 const LOCKED_MODEL = 'gemini-3.8-flash-tts';
+const VALID_GEMINI_VOICES = new Map([
+  'Aoede', 'Puck', 'Charon', 'Leda', 'Kore', 'Fenrir', 'Orus', 'Zephyr',
+  'Achernar', 'Achird', 'Algenib', 'Algieba', 'Alnilam', 'Autonoe',
+  'Callirrhoe', 'Despina', 'Enceladus', 'Erinome', 'Gacrux', 'Iapetus',
+  'Laomedeia', 'Pulcherrima', 'Rasalgethi', 'Sadachbia', 'Sadaltager',
+  'Schedar', 'Sulafat', 'Umbriel', 'Vindemiatrix', 'Zubenelgenubi',
+].map((v) => [v.toLowerCase(), v]));
 
 const QURAN_TTS_MARKER_RE = /(?:قر[آا]ن|آي[ةه]\s*قر[آا]ن|سور[ةه]\s+(?:الفاتح|البقر|آل\s*عمران|النساء|المائد|الأنعام|الكهف|مريم|طه|يس|الرحمن|الواقع|الملك|الإخلاص|الفلق|الناس|الطلاق|الشرح|الضحى|العصر)|بسم\s+الله\s+الرحمن\s+الرحيم|صدق\s+الله\s+العظيم|قال\s+الله\s+تعالى|﴿|﴾|quran|ayah|surah|recitation)/iu;
 
@@ -82,11 +89,17 @@ export async function onRequestPost(context) {
     return jsonResponse(503, { status: 'UNAVAILABLE', error: 'GEMINI_API_KEY not configured' });
   }
 
-  const charKey = String(body.character_id || body.character_ar || 'zozo').trim().toLowerCase();
-  const lockedVoice = CANONICAL_VOICES[charKey] || CANONICAL_VOICES[String(body.character_ar || '').trim()] || 'Aoede';
+  const charKey = String(body.character_id || body.character_ar || '').trim().toLowerCase();
+  const requestedVoiceRaw = String(body.voice_name || body.locked_voice || '').trim();
+  const requestedVoice = VALID_GEMINI_VOICES.get(requestedVoiceRaw.toLowerCase()) || null;
+  const canonicalCastVoice = CANONICAL_VOICES[charKey] || CANONICAL_VOICES[String(body.character_ar || '').trim()] || null;
+  // Zozo recurring characters keep their canonical voice; all other channels/narrators strictly honor the employee-selected voice!
+  const lockedVoice = canonicalCastVoice || requestedVoice || 'Charon';
   const text = String(body.text || '').trim();
   const style = String(
-    body.style || 'theatrical Cairo Egyptian sitcom voice acting, lively natural expressive comedic delivery',
+    body.style || (canonicalCastVoice
+      ? 'theatrical Cairo Egyptian sitcom voice acting, lively natural expressive comedic delivery'
+      : 'natural expressive human voice narration matching the script emotion and pacing'),
   ).trim();
 
   if (!text) {

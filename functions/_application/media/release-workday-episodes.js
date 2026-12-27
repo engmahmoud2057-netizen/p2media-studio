@@ -706,12 +706,16 @@ ${specialistBriefAr}${freshMetricsBriefAr}${salmaBriefAr}${memBriefAr}${preHook?
      - **الهندسة الصوتية الطبيعية الحلال (مسؤولية AGT-06 — صفر موسيقى 100%):** اختاروا لكل مشهد \`ambient_sound\` طبيعي خافت تحت صوت الراوي (\`none | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds\`) بحسب إحساس المشهد (أو \`none\` للصمت المؤثر).
    • **الخط العربي العصري (\`font_family\`):** اختاروا خطاً حديثاً يليق بمزاج الحلقة من (\`Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria | Almarai | Amiri\`) — لا تلتزموا بخط تقليدي واحد كل يوم!
    • **تصميم الغلاف العصري (\`thumbnail_flux_prompt_en\` + \`thumbnail_style\` أو \`custom_thumbnail_html\`):** صمّموا غلافاً عصرياً نظيفاً يخطف العين في 0.3 ثانية (\`2–4\` كلمات في \`thumbnail_hook_ar\` + بوستر AI مخصص في \`thumbnail_flux_prompt_en\` + تخطيط عصري حر أو تصميم غلاف HTML/SVG مخصص بالكامل من يارا في \`custom_thumbnail_html\` مع \`{{BG_IMAGE}}\` و\`{{HEADLINE}}\` + \`show_ornament: false\`).
-   • اختاروا ألوان \`palette\` أصلية متباينة تناسب روح الحلقة، وصوت الراوي الأنسب لمزاج الحلقة من أصوات Gemini الرسمية (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Aoede | Kore | Leda | Zephyr\`) في \`locked_voice\`.
+   • **السيادة الصوتية والإلقاء الحر بالكامل (مسؤولية فارس AGT-06 — ممنوع أي صوت ثابت أو قالب إلقاء مكرر!):**
+     - اختاروا بحرية تامة الصوت الأنسب لروح الحلقة (ويمكن تغييره بين الحلقات أو المشاهد) من كل أصوات Gemini الرسمية الـ 30: (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Aoede | Kore | Leda | Zephyr | Achernar | Algenib | Algieba | Autonoe | Callirrhoe | Despina | Erinome | Gacrux | Iapetus | Laomedeia | Pulcherrima | Rasalgethi | Sadachbia | Sadaltager | Schedar | Sulafat | Vindemiatrix | Zubenelgenubi\`) في \`voice_name\` / \`locked_voice\`.
+     - وألّفوا بحرية كاملة \`voice_acting_style_en\` (على مستوى الحلقة أو لكل مشهد على حدة) + \`dialect\` (\`egyptian | fusha | gulf | levantine | english\`) حسب ما يخدم الفكرة والجمهور — بدون نطق ثابت مفروض من الكود.
+   • اختاروا ألوان \`palette\` أصلية متباينة تناسب روح الحلقة.
    • ${getEmployeeCraftBrief('AGT-05', { maxChars: 340 })?.brief_ar || ''}
 ${shariaRules}
 اختاروا الشكل بحرية. اختاروا format حسب أسلوب العرض. أرجع JSON صالح فقط:
 {
   "format": "short | long",
+  "dialect": "egyptian | fusha | gulf | levantine | english (اختيار حر للفريق حسب مصلحة الحلقة)",
   "topic_ar": "الموضوع الذي اخترتموه",
   "release_decision": "APPROVE | REJECT",
   "release_rejection_reason_ar": "",
@@ -726,7 +730,9 @@ ${shariaRules}
   "sharia_review": {"passed": null, "notes_ar": "استبدل null بقيمة منطقية حسب نتيجة فحص الضوابط والمصدر واذكر كل تعديل مطلوب"},
   "script": {
     "production_engine": "engine_d_hybrid | flux_ai_scenic | engine_c_motion_board | engine_b_stock_footage",
-    "voice_acting_style_en": "calm warm spiritual reflection",
+    "dialect": "egyptian | fusha | gulf | levantine | english",
+    "voice_name": "اختيار حر لفارس AGT-06 من أصوات Gemini الـ 30",
+    "voice_acting_style_en": "وصف إنجليزي حر لأسلوب الإلقاء والنبرة والسرعة والمشاعر يؤلفه فارس AGT-06 لروح هذه الحلقة (بدون قالب ثابت)",
     "font_family": "Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria | Almarai | Amiri",
     "graphic_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
     "layout_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
@@ -753,7 +759,7 @@ ${shariaRules}
     "show_ornament": false,
     "stock_nature_query": "...",
     "scenes": [
-      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"${isReligiousChannel ? 'الراوي الهادئ' : 'الراوي'}","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr","visual_source":"ai_video_gen | flux_ai_scenic | motion_board | stock_footage | archive_clip","flux_prompt_en":"detailed cinematic English prompt when visual_source=ai_video_gen or flux_ai_scenic","motion_prompt_en":"subtle natural English motion prompt when visual_source=ai_video_gen","camera_motion":"push_in | pull_out | pan_right | pan_left | tilt_up | dramatic_drift | static_clean","ambient_sound":"none | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds","stock_query_en":"...","motion_mode":"creative_cinematic_motion_graphics | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation","metrics":[{"label":"optional metric for infographics","value":85,"max":100,"unit":"%"}],"steps":[{"title":"optional step for timelines","detail":"..."}],"nodes":[{"title":"optional node for animated_diagrams","detail":"..."}],"custom_svg_art":"optional animated <svg viewBox='0 0 1080 1920'>...</svg> (works on motion_board AND as transparent SVG-over-Video overlay!)","custom_scene_html":"optional full animated HTML/SVG/CSS scene with @keyframes, var(--p), var(--t), {{HEADLINE}}, {{CAPTION}} (zero script)","font_family":"Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria","text_position":"top | center | bottom","text_align":"right | center","eyebrow_ar":"","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"اسم الراوي أو الشخصية بحرية","voice_name":"اختيار حر من أصوات Gemini الـ 30","locked_voice":"نفس voice_name","dialect":"اختيار حر للّفظ واللهجة","voice_acting_style_en":"توجيه أداء صوتي مخصص لهذا المشهد","visual_source":"ai_video_gen | flux_ai_scenic | motion_board | stock_footage | archive_clip","flux_prompt_en":"detailed cinematic English prompt when visual_source=ai_video_gen or flux_ai_scenic","motion_prompt_en":"subtle natural English motion prompt when visual_source=ai_video_gen","camera_motion":"push_in | pull_out | pan_right | pan_left | tilt_up | dramatic_drift | static_clean","ambient_sound":"none | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds","stock_query_en":"...","motion_mode":"creative_cinematic_motion_graphics | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation","metrics":[{"label":"optional metric for infographics","value":85,"max":100,"unit":"%"}],"steps":[{"title":"optional step for timelines","detail":"..."}],"nodes":[{"title":"optional node for animated_diagrams","detail":"..."}],"custom_svg_art":"optional animated <svg viewBox='0 0 1080 1920'>...</svg> (works on motion_board AND as transparent SVG-over-Video overlay!)","custom_scene_html":"optional full animated HTML/SVG/CSS scene with @keyframes, var(--p), var(--t), {{HEADLINE}}, {{CAPTION}} (zero script)","font_family":"Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria","text_position":"top | center | bottom","text_align":"right | center","eyebrow_ar":"","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
 }`;
@@ -1166,17 +1172,19 @@ ${shariaRules}
           JOIN omega_activation_state a ON a.id='global' WHERE c.id=? AND c.auto_pilot_enabled=1
           AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND a.operating_mode=?)`)
       .bind(JSON.stringify({...claimSummary,...(state ? {notes:state.notes,references:state.references} : {})}),new Date().toISOString(),releaseKey,corr,channelId,current.stored_mode);
+    const resolvedDialect = String(pTam.dialect || pTam.script?.dialect || chRow.default_dialect || 'egyptian').trim().toLowerCase() || 'egyptian';
     const insertEpisode = db.prepare(
       `INSERT INTO creator_episodes (
         id, channel_id, meeting_id, format, dialect, title_ar, hook_ar, description_ar,
         script_json, seo_json, ypp_score, ypp_verdict, ypp_report_json, publish_status,
         created_at, updated_at
-      ) SELECT ?, ?, ?, ?, 'egyptian', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes()=1`
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes()=1`
     ).bind(
       epIdT,
       channelId,
       effectiveMeetingId,
       finalEpData.format,
+      resolvedDialect,
       finalEpData.title_ar,
       finalEpData.hook_ar,
       finalEpData.description_ar,

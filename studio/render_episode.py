@@ -303,7 +303,6 @@ CANONICAL_GEMINI_38_VOICES: dict[str, str] = {
     "سمبو": "Puck",
     "بندق": "Charon",
     "توتة": "Leda",
-    "الراوي الهادئ": "Charon",
 }
 VALID_GEMINI_PREBUILT_VOICES: set[str] = {
     "Aoede", "Puck", "Charon", "Leda", "Kore", "Fenrir", "Orus", "Zephyr",
@@ -359,22 +358,10 @@ def build_acting_performance(
 
     if acting_style_override and acting_style_override.strip():
         tagged = _inject_pause_tags(tts_text)
+        # Honor the employees' (AGT-06 Fares / AGT-04 / AGT-15) authored voice-acting direction verbatim
+        # without injecting a rigid hardcoded accent/tone override.
         style_str = acting_style_override.strip()
-        if is_english:
-            if not re.search(r"(english|american|british)", style_str, re.I):
-                style_str = f"Speak in natural, clear, engaging human English; {style_str}"
-        elif is_gulf:
-            if not re.search(r"(saudi|gulf|khaleeji|خليجي|سعودي)", style_str, re.I):
-                style_str = f"Speak in natural everyday Gulf/Saudi Arabic without formal Fusha tanween; {style_str}"
-        elif is_fusha:
-            if not re.search(r"(classical|fusha|msa|standard arabic|فصحى)", style_str, re.I):
-                style_str = f"Speak in clear, warm Modern Standard Arabic (فصحى معاصرة واضحة); {style_str}"
-        elif not re.search(r"(egypt|cairo|classical|quran|fusha|msa|saudi|gulf|english|مصري|قاهري|فصحى)", style_str, re.I):
-            style_str = (
-                "Speak strictly in natural everyday Cairo Egyptian Arabic (عامية مصرية قاهرية طبيعية، نطق الجيم جيم مصرية والقاف همزة عامية حيث يناسب، بدون تشكيل فصحى أو تنوين); "
-                + style_str
-            )
-        return tagged, style_str[:320]
+        return tagged, style_str[:360]
 
     if is_english:
         return _inject_pause_tags(tts_text), (
@@ -512,9 +499,20 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
     if not clean_text:
         raise RuntimeError(f"STRICT VOICE LOCK: Empty voiceover text for {character_ar}")
 
-    # Enforce canonical character -> Gemini 3.8 Flash voice mapping (Zozo=Aoede, Sambo=Puck, Bondoq=Charon, Tota=Leda)
+    # Enforce canonical character -> Gemini 3.8 Flash voice mapping ONLY for recurring Zozo cast characters;
+    # all other channels/narrators strictly honor the employee-authored voice choice across all 30 Gemini voices!
     voice_name = CANONICAL_GEMINI_38_VOICES.get(character_ar, voice_name)
     allow_fallback = os.environ.get("ALLOW_VOICE_FALLBACK", "0").strip().lower() in ("1", "true", "yes")
+
+    d_norm_tts = str(dialect or "egyptian").strip().lower()
+    has_ar_tts = bool(re.search(r"[\u0600-\u06FF]", clean_text))
+    is_eg_tts = has_ar_tts and d_norm_tts in ("egyptian", "ar-eg", "cairo", "")
+    tts_text = prepare_egyptian_tts_text(clean_text, character_ar) if is_eg_tts else clean_text
+    tagged_text, style_desc = build_acting_performance(
+        tts_text, clean_text, character_ar, acting_style_override=acting_style_override, dialect=d_norm_tts
+    )
+    plain_tts_text = re.sub(r"<[^>]+>", " ", tts_text).strip()
+    plain_tts_text = re.sub(r"\s+", " ", plain_tts_text)
 
     tts_cache_dir = OUT_DIR / "tts_cache"
     tts_cache_dir.mkdir(parents=True, exist_ok=True)
@@ -536,8 +534,8 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
     bridge_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
 
-    # Persistent + per-episode disk WAV cache per (gemini-3.8-flash-tts, voice, character, clean_text)
-    # so retries & post-QA local caption re-burns NEVER waste duplicate TTS RPD!
+    # Persistent + per-episode disk WAV cache keyed by (voice, character, dialect, style, text)
+    # so retries NEVER waste RPD while employee voice/style/dialect updates ALWAYS synthesize freshly!
     import hashlib as _hl
     import shutil as _sh
     persistent_tts_dir = Path(os.environ.get("P2MEDIA_TTS_CACHE_DIR", "").strip() or "/tmp/p2media_tts_wav_cache")
@@ -545,7 +543,7 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
         persistent_tts_dir.mkdir(parents=True, exist_ok=True)
     except Exception:
         persistent_tts_dir = tts_cache_dir
-    cache_key = _hl.sha1(f"g38_strict|{voice_name}|{character_ar}|{clean_text}".encode("utf-8")).hexdigest()[:16]
+    cache_key = _hl.sha1(f"g38_strict|{voice_name}|{character_ar}|{d_norm_tts}|{style_desc[:140]}|{clean_text}".encode("utf-8")).hexdigest()[:16]
     cached_wav = tts_cache_dir / f"{cache_key}.wav"
     shared_cached_wav = persistent_tts_dir / f"{cache_key}.wav"
     for cand_cache in (cached_wav, shared_cached_wav):
@@ -577,7 +575,8 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
                 data=json.dumps({
                     "character_ar": character_ar,
                     "voice_name": voice_name,
-                    "text": clean_text,
+                    "style": style_desc,
+                    "text": tagged_text,
                     "model": "gemini-3.8-flash-tts",
                 }, ensure_ascii=False).encode("utf-8"),
                 headers={
@@ -616,16 +615,6 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
             f"STRICT GEMINI-3.8-FLASH-TTS VOICE LOCK: GEMINI_API_KEY (or live /api/tts bridge) is required for {character_ar} ({voice_name}); "
             "silent fallback to other voice engines is disabled to preserve canonical character voices!"
         )
-
-    d_norm_tts = str(dialect or "egyptian").strip().lower()
-    has_ar_tts = bool(re.search(r"[\u0600-\u06FF]", clean_text))
-    is_eg_tts = has_ar_tts and d_norm_tts in ("egyptian", "ar-eg", "cairo", "")
-    tts_text = prepare_egyptian_tts_text(clean_text, character_ar) if is_eg_tts else clean_text
-    tagged_text, style_desc = build_acting_performance(
-        tts_text, clean_text, character_ar, acting_style_override=acting_style_override, dialect=d_norm_tts
-    )
-    plain_tts_text = re.sub(r"<[^>]+>", " ", tts_text).strip()
-    plain_tts_text = re.sub(r"\s+", " ", plain_tts_text)
 
     import time as _tts_time
     int_url = "https://generativelanguage.googleapis.com/v1beta/interactions"
@@ -4010,39 +3999,47 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             if not line:
                 continue
             raw_wav = work / f"seg_{idx}_raw.wav"
-            raw_voice_in = str(s.get("locked_voice") or "").strip()
+            # Honor employee-selected voice (scene-level -> episode-level) across all 30 official Gemini voices!
+            raw_voice_in = str(
+                s.get("voice_name")
+                or s.get("locked_voice")
+                or sc.get("voice_name")
+                or sc.get("locked_voice")
+                or ""
+            ).strip()
             scene_voice = resolve_valid_gemini_voice(raw_voice_in, channel_id=ch_id, default_voice="Charon")
             if raw_voice_in and raw_voice_in != scene_voice:
                 print(f"[VOICE SANITIZER] Replaced non-Gemini voice label {raw_voice_in!r} -> {scene_voice!r} (channel={ch_id})")
-            raw_char_in = str(s.get("character") or "").strip()
-            if ch_id == "tamanina_space" or is_religious_channel:
-                scene_char = "الراوي الهادئ"
-            else:
-                scene_char = raw_char_in or "الراوي التمثيلي"
+            raw_char_in = str(s.get("character") or sc.get("character") or "").strip()
+            scene_char = raw_char_in or ("الراوي الهادئ" if (ch_id == "tamanina_space" or is_religious_channel) else "الراوي التمثيلي")
             scene_dialect = str(s.get("dialect") or sc.get("dialect") or episode.get("dialect") or "egyptian").strip().lower()
             line_has_ar = bool(re.search(r"[\u0600-\u06FF]", line))
             if not line_has_ar or scene_dialect in ("english", "en", "en-us", "en-gb", "american", "british"):
                 scene_dialect = "english"
-            scene_acting = str(s.get("voice_acting_style_en") or sc.get("voice_acting_style_en") or "").strip()
-            if scene_dialect == "english":
-                if not scene_acting:
+            # Honor employee-authored voice direction verbatim (scene-level -> script-level); only fall back when omitted
+            scene_acting = str(
+                s.get("voice_acting_style_en")
+                or s.get("voice_direction")
+                or sc.get("voice_acting_style_en")
+                or sc.get("voice_direction")
+                or ""
+            ).strip()
+            if not scene_acting:
+                if scene_dialect == "english":
                     scene_acting = (
                         "natural, warm, engaging English documentary and storytelling narration; "
                         "crisp articulation, dynamic human pacing, zero robotic monotone"
                     )
-            elif ch_id == "tamanina_space" or is_religious_channel:
-                # Preserve warm, serene Egyptian spiritual narration — never let generic sitcom style leak in
-                if not scene_acting or "sitcom" in scene_acting.lower() or "comedy" in scene_acting.lower():
+                elif ch_id == "tamanina_space" or is_religious_channel:
                     scene_acting = (
-                        "warm, calm, serene, deeply compassionate Cairo Egyptian spiritual reflection voice; "
-                        "speak natural everyday Egyptian Arabic without Classical Arabic tanween; "
+                        "warm, calm, serene, deeply compassionate spiritual reflection voice; "
                         "gentle measured pacing, intimate human warmth, zero monotone, zero shouting"
                     )
-            elif not scene_acting:
-                scene_acting = (
-                    "expressive documentary and storytelling voice acting; "
-                    "engaging dynamic pacing, clear dramatic emphasis matching the scene emotion, natural human energy"
-                )
+                else:
+                    scene_acting = (
+                        "expressive documentary and storytelling voice acting; "
+                        "engaging dynamic pacing, clear dramatic emphasis matching the scene emotion, natural human energy"
+                    )
             # Keep strict Gemini 3.8 TTS voice lock on tamanina_space (never silently drop to VoiceTut/Zozo!);
             # only allow VoiceTut fallback if ALLOW_VOICE_FALLBACK=1 was explicitly configured in the environment.
             prev_fb = os.environ.get("ALLOW_VOICE_FALLBACK", "0")
