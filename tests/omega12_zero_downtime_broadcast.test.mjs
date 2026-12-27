@@ -2237,5 +2237,33 @@ test('Dec 27 Studio Failover Budget, Fast 8m Studio Stale-Lock Reaper, Stale Eme
   const dualSrc = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
   assert.match(dualSrc, /tryBackupGeminiPrivateBackup/, 'Telegram private path must include $0.00 Google Gemini Backup after Paid');
   assert.match(dualSrc, /if \(!workersAiEmergencyOn \|\| strictStrongPrivate\) return null;/, 'Telegram private path must honor strict strong-provider-only mode');
+  // 4) Under tight Worker budget (<40s left), callBackupGeminiEmergency leads with fast gemini-3.8-flash
+  //    (without slow thinkingConfig when <30s) instead of letting heavy gemini-4-hydrogen time out (Dec 27 15:17 regression).
+  const { callBackupGeminiEmergency } = await import('../functions/_omega-dual-intelligence.js');
+  const tightModelsHit = [];
+  const tightBodies = [];
+  const tightRes = await measuredRequest({ P2MEDIA_RUNTIME_ENV: 'production', DB }, async () => {
+    requestContext().start = Date.now() - 78000; // 26s left (<40s & <30s!)
+    return callBackupGeminiEmergency(DB, {
+      GEMINI_API_KEY_BACKUP: 'K1_TIGHT',
+      P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY: 'true',
+    }, {
+      prompt: 'اكتب حلقة قصيرة',
+      jsonMode: true,
+      fetchImpl: async (url, init) => {
+        const m = String(url).match(/models\/([^:]+):/)?.[1];
+        tightModelsHit.push(m);
+        tightBodies.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({
+          responseId: 'resp-fast-38',
+          candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"ok":true}' }] } }],
+          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50, totalTokenCount: 150 },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      },
+    });
+  });
+  assert.equal(tightRes?.ok, true);
+  assert.equal(tightModelsHit[0], 'gemini-3.8-flash', 'Under tight <40s budget, fast gemini-3.8-flash MUST run BEFORE heavy gemini-4-hydrogen');
+  assert.equal(tightBodies[0]?.generationConfig?.thinkingConfig, undefined, 'Under <30s budget, Flash omits thinkingConfig for ~6-9s completion');
   sql.close();
 });

@@ -2973,12 +2973,18 @@ export async function callBackupGeminiEmergency(db, env, {
   const attemptNotes = [];
 
   const strictStrongOnly = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
+  const initialBudgetLeftMs = liveCtx ? ((strictStrongOnly ? 101500 : 78000) - (Date.now() - liveCtx.start)) : 50000;
+  // When remaining Worker headroom is tight (<40s), lead with fast Flash models (~6-9s) instead of
+  // letting heavy gemini-4-hydrogen burn 21s+ and starve the whole cascade (Dec 27 15:17 live regression).
+  const orderedModels = initialBudgetLeftMs < 40000
+    ? ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-4-hydrogen']
+    : BACKUP_GEMINI_EMERGENCY_MODELS;
   let timedOut = false;
   let timeoutCount = 0;
   for (let kIdx = 0; kIdx < backupKeys.length && !timedOut; kIdx += 1) {
     const gKey = backupKeys[kIdx];
-    for (let mIdx = 0; mIdx < BACKUP_GEMINI_EMERGENCY_MODELS.length; mIdx += 1) {
-      const model = BACKUP_GEMINI_EMERGENCY_MODELS[mIdx];
+    for (let mIdx = 0; mIdx < orderedModels.length; mIdx += 1) {
+      const model = orderedModels[mIdx];
       const elapsedMs = liveCtx ? (Date.now() - liveCtx.start) : 0;
       // In strict strong-provider mode (no Workers AI fallback), use up to 101.5s (leaving 2.5s for D1 trace);
       // otherwise preserve >=22s before protectedBackup's 84s Workers AI cutoff.
@@ -2987,9 +2993,12 @@ export async function callBackupGeminiEmergency(db, env, {
         timedOut = true;
         break;
       }
-      const hasMoreModels = mIdx < BACKUP_GEMINI_EMERGENCY_MODELS.length - 1;
-      const perModelCapMs = (strictStrongOnly && hasMoreModels && budgetLeftMs >= 32000) ? 26000 : 45000;
+      const hasMoreModels = mIdx < orderedModels.length - 1;
+      const perModelCapMs = (model === 'gemini-4-hydrogen' && hasMoreModels)
+        ? 18000
+        : (strictStrongOnly && hasMoreModels && budgetLeftMs >= 26000) ? 18000 : 45000;
       const attemptTimeoutMs = Math.min(perModelCapMs, Math.max(4500, budgetLeftMs));
+      const useThinkingFirst = !model.startsWith('gemini-2.5') && !(budgetLeftMs < 30000 && model !== 'gemini-4-hydrogen');
       const t0 = Date.now();
       const buildBody = (withThinking) => JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
@@ -3007,7 +3016,7 @@ export async function callBackupGeminiEmergency(db, env, {
             headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gKey },
             redirect: 'manual',
             signal: AbortSignal.timeout(attemptTimeoutMs),
-            body: buildBody(true),
+            body: buildBody(useThinkingFirst),
           },
         );
         if (resp.status === 429 || resp.status === 403 || resp.status === 401) {

@@ -3241,7 +3241,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       const result = {...state,...payload,slot,rejected:true,notes:[...new Set([...(state?.notes || reviews),...extraNotes])]};
       if (persistentDefer) {
         result.attempts = flight.attempt || 0;
-        result.retryAt = Date.now() + Math.min(3600000, 300000 * (2 ** Math.min(flight.attempt || 0, 4)));
+        result.retryAt = Date.now() + Math.min(720000, 180000 * (2 ** Math.min(flight.attempt || 0, 3)));
       }
       delete result.checkpoint;
       if (!retry && !persistentDefer) result.error = {terminal:true,code:payload.code,attempts:state?.attempts || 0,reasons:payload.reasons || []};
@@ -3991,7 +3991,7 @@ ${shariaRules}
           continue;
         }
         const backoffMs = isTransient
-          ? Math.min(3600000, Math.max(Number(err.retryAfter) || 0, 300000 * (2 ** Math.min(flight.attempt, 4))))
+          ? Math.min(720000, Math.max(Number(err.retryAfter) || 0, 180000 * (2 ** Math.min(flight.attempt, 3))))
           : err.retryAfter;
         const status=await deferStudioStep(flight,snapshot(),step,failure,backoffMs);
         released.push({slot,ok:false,status,step,retryable:isTransient});
