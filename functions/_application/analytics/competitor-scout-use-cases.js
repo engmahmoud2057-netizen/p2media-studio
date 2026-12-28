@@ -81,11 +81,11 @@ export async function watchAndDissectBreakoutVideo(env, video, comments = [], { 
   const commentsSnippet = (Array.isArray(comments) ? comments : []).slice(0, 8).map((c, i) => `${i + 1}) ${String(c || '').slice(0, 120)}`).join('\n');
   const prompt = [
     marwanCraft?.brief_ar || 'أنت مروان (AGT-02) خبير Growth Hacking وتشريح الفيديوهات الصاعدة.',
-    'مهمتك الآن: شاهد وحلّل هذا الفيديو الصاعد بعمق كخبير يوتيوب ونمو لتكشف «سر نجاحه الحقيقي» وتطرحه على مجلس الفجر (بدون أي نسخ أو تقليد حرفي — استخلص المعادلة النفسية والبصرية فقط).',
+    'مهمتك الآن: شاهد واسمع وحلّل هذا الفيديو الصاعد بعمق كخبير يوتيوب ونمو لتكشف «سر نجاحه الحقيقي» وتطرحه على مجلس الفجر وفارس مهندس الصوت (بدون أي نسخ أو تقليد حرفي — استخلص المعادلة النفسية والبصرية والصوتية في نبرة الإلقاء والوقفات وسرعة الكلام فقط، مع تجاهل أي موسيقى تماماً).',
     `بيانات الفيديو: العنوان: "${video.title}" | القناة: "${video.channel_title}" | المشاهدات: ${video.views} | المشتركون: ${video.subscribers} | معامل الانفجار (Outlier): ${video.outlier_ratio}x | التفاعل: ${video.engagement_pct}%`,
     commentsSnippet ? `عينة من تعليقات الجمهور الحقيقية:\n${commentsSnippet}` : 'لا توجد تعليقات متاحة.',
     'أرجع JSON صالح فقط بهذه الحقول (كل قيمة عربية مختصرة ودقيقة 8-28 كلمة):',
-    '{"hook_secret_ar":"","visual_and_design_secret_ar":"","pacing_and_twist_ar":"","psychological_trigger_ar":"","why_it_succeeded_summary_ar":"","original_tamanina_angle_ar":"","recommended_modern_design_cue_ar":""}',
+    '{"hook_secret_ar":"","visual_and_design_secret_ar":"","voice_and_delivery_secret_ar":"","pacing_and_twist_ar":"","psychological_trigger_ar":"","why_it_succeeded_summary_ar":"","original_tamanina_angle_ar":"","recommended_modern_design_cue_ar":""}',
   ].join('\n');
 
   const models = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash'];
@@ -335,6 +335,7 @@ export async function runDailyCompetitorVideoScout(db, env, {
         model_used: analysis.model_used,
         hook_secret_ar: analysis.hook_secret_ar,
         visual_and_design_secret_ar: analysis.visual_and_design_secret_ar,
+        voice_and_delivery_secret_ar: analysis.voice_and_delivery_secret_ar || '',
         pacing_and_twist_ar: analysis.pacing_and_twist_ar,
         psychological_trigger_ar: analysis.psychological_trigger_ar,
         why_it_succeeded_summary_ar: analysis.why_it_succeeded_summary_ar,
@@ -429,6 +430,8 @@ export async function loadLatestMarwanCompetitorBrief(db, { channelId = 'tamanin
         viewing_mode: p.viewing_mode,
         hook_secret_ar: p.hook_secret_ar || '',
         visual_and_design_secret_ar: p.visual_and_design_secret_ar || '',
+        voice_and_delivery_secret_ar: p.voice_and_delivery_secret_ar || '',
+        pacing_and_twist_ar: p.pacing_and_twist_ar || '',
         why_it_succeeded_summary_ar: p.why_it_succeeded_summary_ar || '',
         original_tamanina_angle_ar: p.original_tamanina_angle_ar || '',
         recommended_modern_design_cue_ar: p.recommended_modern_design_cue_ar || '',

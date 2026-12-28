@@ -90,6 +90,7 @@ export function competitorsPanel(m, e, icon) {
     ${item.channel ? `<small class="slot-label">قناة: ${e(item.channel)}</small>` : ''}
     <p class="meta">${e(item.takeaway)}</p>
     ${item.hook ? `<p class="meta"><b>الهوك:</b> ${e(item.hook)}</p>` : ''}
+    ${item.voice ? `<p class="meta"><b>الصوت والإيقاع:</b> ${e(item.voice)}</p>` : ''}
     ${item.visual ? `<p class="meta"><b>البصريات:</b> ${e(item.visual)}</p>` : ''}
     ${item.angle ? `<p class="why"><b>الاستفادة لطمأنينة:</b> ${e(item.angle)}</p>` : ''}
     ${yt ? `<div><a class="ep-link" href="${e(yt)}" target="_blank" rel="noopener noreferrer">مشاهدة الفيديو</a></div>` : ''}

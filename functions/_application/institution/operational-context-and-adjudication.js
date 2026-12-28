@@ -343,12 +343,12 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
   const wantsSynapse = ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-11', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
   const wantsForgeAndGaps = ['AGT-01', 'AGT-10', 'AGT-11', 'AGT-14', 'AGT-15'].includes(employeeId);
   const wantsCreativeProposals = ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
-  const wantsMarwanMarketBrief = ['AGT-01', 'AGT-02', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-13', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
+  const wantsMarwanMarketBrief = ['AGT-01', 'AGT-02', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-08', 'AGT-13', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
 
   const craftBrief = getEmployeeCraftBrief(employeeId, { maxChars: 850 });
   const [marwanMarketBrief, salmaSelfAuditBrief] = wantsMarwanMarketBrief
     ? await Promise.all([
-        loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 960 }).catch(() => null),
+        loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 1080 }).catch(() => null),
         loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 600 }).catch(() => null),
       ])
     : [null, null];

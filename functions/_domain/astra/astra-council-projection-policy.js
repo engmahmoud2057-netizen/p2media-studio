@@ -253,6 +253,7 @@ export function buildAstraCompetitorInsights({
       channel: safeText(payload.channel_title, 60) || null,
       takeaway: takeaway || 'ملاحظة مرصودة من مقارنة المنافسين.',
       hook: safeText(payload.hook_secret_ar, 180) || null,
+      voice: safeText(payload.voice_and_delivery_secret_ar || payload.pacing_and_twist_ar, 180) || null,
       visual: safeText(payload.recommended_modern_design_cue_ar || payload.visual_and_design_secret_ar, 180) || null,
       angle: safeText(payload.original_tamanina_angle_ar || payload.recommended_next_experiment_ar, 180) || null,
       youtube_url: validVid ? `https://www.youtube.com/watch?v=${validVid}` : null,

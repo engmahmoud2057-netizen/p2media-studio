@@ -661,7 +661,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
         }).catch(() => null),
         new Promise((resolve) => setTimeout(() => resolve(null), 3500)),
       ]),
-      loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 920 }).catch(() => null),
+      loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 1060 }).catch(() => null),
       loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 550 }).catch(() => null),
     ]);
     const liveAutocompleteTags = Array.isArray(liveYtAutocomplete?.youtube_tags) ? liveYtAutocomplete.youtube_tags.slice(0, 10) : [];
@@ -708,7 +708,7 @@ ${specialistBriefAr}${freshMetricsBriefAr}${salmaBriefAr}${memBriefAr}${preHook?
    • **تصميم الغلاف العصري وحرية يارا الكاملة (\`thumbnail_flux_prompt_en\` + \`thumbnail_style\` أو \`custom_thumbnail_html\`):** صمّموا غلافاً عصرياً نظيفاً يخطف العين في 0.3 ثانية (\`2–4\` كلمات في \`thumbnail_hook_ar\` + تخطيط عصري حر أو \`custom_thumbnail_html\` مع \`{{BG_IMAGE}}\` و\`{{HEADLINE}}\` + \`show_ornament: false\`). **توضيح تقني شفاف ليارا (بدون أي تقييد لفكرتك):** أداة \`FLUX / Wan2.2\` مخصصة للمعمار والطبيعة والضوء والرموز البصرية فقط بدون ذوات أرواح — صمّمي استعارتك البصرية بحرية كاملة من خيالك في \`thumbnail_flux_prompt_en\` و\`flux_prompt_en\` (بلا أي قوالب ثابتة)؛ وإذا أردتِ إظهار إنسان أو كائن حقيقي محتشم في الغلاف أو المشهد فاختاري لقطة كاميرا حقيقية مرخّصة (\`stock_footage\` أو \`hero_scene_index\` من مشهد كاميرا حقيقي).
    • **السيادة الصوتية والإلقاء الحر بالكامل (مسؤولية فارس AGT-06 — ممنوع أي صوت ثابت أو قالب إلقاء مكرر!):**
      - اختاروا بحرية تامة الصوت الأنسب لروح الحلقة (ويمكن تغييره بين الحلقات أو المشاهد) من كل أصوات Gemini الرسمية الـ 30: (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Aoede | Kore | Leda | Zephyr | Achernar | Algenib | Algieba | Autonoe | Callirrhoe | Despina | Erinome | Gacrux | Iapetus | Laomedeia | Pulcherrima | Rasalgethi | Sadachbia | Sadaltager | Schedar | Sulafat | Vindemiatrix | Zubenelgenubi\`) في \`voice_name\` / \`locked_voice\`.
-     - وألّفوا بحرية كاملة \`voice_acting_style_en\` (على مستوى الحلقة أو لكل مشهد على حدة) + \`dialect\` (\`egyptian | fusha | gulf | levantine | english\`) حسب ما يخدم الفكرة والجمهور — بدون نطق ثابت مفروض من الكود.
+     - وألّفوا بحرية كاملة \`voice_acting_style_en\` (على مستوى الحلقة أو لكل مشهد على حدة) + \`dialect\` (\`egyptian | fusha | gulf | levantine | english\`) حسب ما يخدم الفكرة والجمهور — ويمكن لفارس الاستلهام اختيارياً من ملاحظات «صوت/إيقاع» في مذكرة مروان (نبرة/وقفات/سرعة إلقاء بدون موسيقى وبدون أي نطق ثابت مفروض من الكود).
    • اختاروا ألوان \`palette\` أصلية متباينة تناسب روح الحلقة.
    • ${getEmployeeCraftBrief('AGT-05', { maxChars: 340 })?.brief_ar || ''}
 ${shariaRules}

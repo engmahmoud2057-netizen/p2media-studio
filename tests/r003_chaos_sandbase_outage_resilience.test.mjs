@@ -7,7 +7,7 @@ import { ensureLiveActivationTables } from '../functions/_omega-live-orchestrato
 import { ensureDualIntelligenceTables, executePublicWorkdayStage } from '../functions/_omega-dual-intelligence.js';
 import { ensureForgeTables } from '../functions/_infrastructure/d1/forge-repository.js';
 import { queueVerifiedFounderPublicWorkday } from '../functions/_omega-public-workday.js';
-import { loadLatestMarwanCompetitorBrief } from '../functions/_omega-competitor-scout.js';
+import { loadLatestMarwanCompetitorBrief, watchAndDissectBreakoutVideo } from '../functions/_omega-competitor-scout.js';
 import { buildRoleSpecificEmployeeContext } from '../functions/_application/institution/operational-context-and-adjudication.js';
 import { planBackupGeminiEmergencyAttempts } from '../functions/_domain/provider/dual-routing-policies.js';
 import { buildAstraCompetitorInsights } from '../functions/_domain/astra/astra-council-projection-policy.js';
@@ -487,4 +487,94 @@ test('Chaos #6: Pure domain isTransientWorkdayPlanningFailure classifies transie
   assert.equal(isTransientWorkdayPlanningFailure({ status: 'DAILY_QUOTA_EXHAUSTED' }), false);
   assert.equal(isTransientWorkdayPlanningFailure({ status: 'DUAL_PROVIDERS_UNAVAILABLE', error: { http_status: 400 } }), false);
   assert.equal(isTransientWorkdayPlanningFailure(null), false);
+});
+
+test('Chaos #7: Marwan dissects voice & delivery style (zero music), delivers it to Fares (AGT-06) without truncation, and displays it in /astra/', async () => {
+  // 1) watchAndDissectBreakoutVideo prompt must request voice_and_delivery_secret_ar and persist it
+  let sentPrompt = '';
+  const dissected = await watchAndDissectBreakoutVideo(
+    { GEMINI_API_KEY_BACKUP: 'FAKE_BACKUP_KEY_1' },
+    { video_id: 'bSxo1C66qVs', title: 'الزوجة ليست من دمك… لكن', channel_title: 'Maverick Vibes', views: 160403, subscribers: 473, outlier_ratio: 320.81, engagement_pct: 1.62 },
+    ['تعليق رائع'],
+    {
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        sentPrompt = body?.contents?.[0]?.parts?.find((p) => typeof p.text === 'string')?.text || '';
+        return Response.json({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  hook_secret_ar: 'صدمة عاطفية أول ثانيتين تثير الفضول.',
+                  visual_and_design_secret_ar: 'خطوط مضيئة على خلفية داكنة.',
+                  voice_and_delivery_secret_ar: 'نبرة هادئة دافئة مع وقفة صمت 0.6 ثانية قبل جملة التحول.',
+                  pacing_and_twist_ar: 'إيقاع متدرج ينكسر في المنتصف.',
+                  psychological_trigger_ar: 'الامتنان الأسري.',
+                  why_it_succeeded_summary_ar: 'دمج فكرة عميقة مع إلقاء مؤثر وبصريات نظيفة.',
+                  original_tamanina_angle_ar: 'زاوية قرآنية عن المودة والرحمة بدون تقليد.',
+                  recommended_modern_design_cue_ar: 'خلفية داكنة دافئة مع خطوط متحركة.',
+                }),
+              }],
+            },
+          }],
+        });
+      },
+    },
+  );
+  assert.ok(sentPrompt.includes('voice_and_delivery_secret_ar'), 'Marwan prompt must request voice_and_delivery_secret_ar');
+  assert.equal(dissected?.voice_and_delivery_secret_ar, 'نبرة هادئة دافئة مع وقفة صمت 0.6 ثانية قبل جملة التحول.');
+
+  // 2) Fares (AGT-06) receives Marwan brief containing voice/delivery cues for BOTH videos (including fallback to pacing_and_twist_ar on older rows)
+  const db = createSqliteD1();
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await ensureForgeTables(db);
+
+  await db.prepare(
+    `INSERT INTO omega_forge_radar_signals (id, radar_type, channel_id, source, signal_kind, observed_vs_predicted, score, payload_json, created_at)
+     VALUES ('FRG-CMP-VOICE1', 'competitive_lab', 'tamanina_space', 'marwan_daily_youtube_scout', 'viral_video_secret', 'OBSERVED', 103.25, ?, '2026-12-27T23:15:55.747Z')`
+  ).bind(JSON.stringify({
+    video_id: 'bSxo1C66qVs',
+    channel_title: 'Maverick Vibes',
+    title: 'الزوجة ليست من دمك… لكن',
+    views: 160403,
+    outlier_ratio: 320.81,
+    hook_secret_ar: 'صدمة عاطفية أول ثانيتين.',
+    voice_and_delivery_secret_ar: 'نبرة هادئة دافئة مع وقفة صمت 0.6 ثانية قبل التحول.',
+    recommended_modern_design_cue_ar: 'خلفية داكنة دافئة مع خطوط مضيئة.',
+    original_tamanina_angle_ar: 'المودة والرحمة بدون تقليد.',
+    why_it_succeeded_summary_ar: 'تأثير عاطفي مع بصريات واضحة.',
+  })).run();
+  await db.prepare(
+    `INSERT INTO omega_forge_radar_signals (id, radar_type, channel_id, source, signal_kind, observed_vs_predicted, score, payload_json, created_at)
+     VALUES ('FRG-CMP-VOICE2', 'competitive_lab', 'tamanina_space', 'marwan_daily_youtube_scout', 'viral_video_secret', 'OBSERVED', 107.04, ?, '2026-12-27T23:45:55.546Z')`
+  ).bind(JSON.stringify({
+    video_id: 'q3EZD6LMhcw',
+    channel_title: 'قصص وحكايات',
+    title: 'إذا طابت النفس… لا تعود كما كانت',
+    views: 80325,
+    outlier_ratio: 74.38,
+    hook_secret_ar: 'افتتاحية بصرية حاسمة.',
+    pacing_and_twist_ar: 'إيقاع هادئ متصاعد ينكسر بصمت مؤثر.',
+    recommended_modern_design_cue_ar: 'موشن جرافيك هادئ بألوان دافئة.',
+    original_tamanina_angle_ar: 'الحدود الرحيمة والسكينة.',
+    why_it_succeeded_summary_ar: 'استعارة بصرية نظيفة مع إيقاع هادئ.',
+  })).run();
+
+  const faresCtx = await buildRoleSpecificEmployeeContext(db, {}, { channelId: 'tamanina_space', employeeId: 'AGT-06' });
+  assert.ok(faresCtx?.marwan_viral_market_brief?.brief_ar, 'Fares (AGT-06) MUST receive marwan_viral_market_brief!');
+  assert.ok(faresCtx.marwan_viral_market_brief.brief_ar.includes('صوت/إيقاع:'), 'Brief must include voice/pacing cue');
+  assert.ok(faresCtx.marwan_viral_market_brief.brief_ar.includes('وقفة صمت'), 'Brief must include Video #2 voice_and_delivery_secret_ar');
+  assert.ok(faresCtx.marwan_viral_market_brief.brief_ar.includes('إيقاع هادئ متصاعد'), 'Brief must fall back to pacing_and_twist_ar for older rows');
+
+  // 3) /astra/ competitor projection & UI render voice/pacing cleanly
+  const rows = (await db.prepare(`SELECT * FROM omega_forge_radar_signals ORDER BY created_at DESC`).all()).results;
+  const cards = buildAstraCompetitorInsights({ forgeRadar: rows });
+  assert.equal(cards.length, 2);
+  assert.ok(cards[0].voice.includes('إيقاع هادئ متصاعد'), 'Older row must project pacing_and_twist_ar as voice');
+  assert.ok(cards[1].voice.includes('وقفة صمت'), 'New row must project voice_and_delivery_secret_ar as voice');
+
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  const html = competitorsPanel({ competitors: cards }, esc, () => '');
+  assert.ok(html.includes('الصوت والإيقاع:'), 'Astra competitor card must display الصوت والإيقاع:');
 });

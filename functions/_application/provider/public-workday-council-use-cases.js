@@ -437,7 +437,7 @@ async function executePublicNumericTask(db, env = {}, {
           payload.craft_persona_and_books = String(roleContext.craft_persona_and_books.brief_ar).slice(0, 620);
         }
         if (roleContext.marwan_viral_market_brief?.brief_ar) {
-          payload.marwan_viral_market_brief = String(roleContext.marwan_viral_market_brief.brief_ar).slice(0, 960);
+          payload.marwan_viral_market_brief = String(roleContext.marwan_viral_market_brief.brief_ar).slice(0, 1080);
         }
         if (roleContext.salma_channel_self_audit_brief?.brief_ar) {
           payload.salma_channel_self_audit_brief = String(roleContext.salma_channel_self_audit_brief.brief_ar).slice(0, 520);
@@ -526,7 +526,7 @@ async function executePublicNumericTask(db, env = {}, {
         lines.push(`Recent dominant keywords (historical memory only): ${safeKeywords.join('، ')}`);
       }
       if (typeof antiRepetitionContext.marwanCompetitorBrief === 'string' && antiRepetitionContext.marwanCompetitorBrief.trim()) {
-        const cleanMarwan = String(antiRepetitionContext.marwanCompetitorBrief).replace(/https?:\/\/\S+/gi, '').slice(0, 1200);
+        const cleanMarwan = String(antiRepetitionContext.marwanCompetitorBrief).replace(/https?:\/\/\S+/gi, '').slice(0, 1300);
         if (cleanMarwan && !containsCredentialPattern(cleanMarwan)) {
           lines.push(cleanMarwan);
         }
