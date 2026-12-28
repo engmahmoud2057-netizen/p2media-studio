@@ -94,6 +94,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
   workdayDate = null,
   missingOnly = false,
   slots = ['primary', 'secondary'],
+  founderException = null,
 } = {}) {
   const env = hydrateEnvConfig(rawEnv);
   const db = env?.DB;
@@ -402,7 +403,11 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       });
       continue;
     }
-    const releaseKey = `studio-workday-release:${channelId}:${wdDate}:${slot}`;
+    const rawExcId = founderException && typeof founderException === 'object' ? String(founderException.exceptionId || '').trim() : '';
+    const excId = /^[A-Za-z0-9_-]{3,32}$/.test(rawExcId) ? rawExcId : '';
+    const releaseKey = excId
+      ? `studio-workday-exception:${channelId}:${wdDate}:${slot}:${excId}`
+      : `studio-workday-release:${channelId}:${wdDate}:${slot}`;
     const existingClaim = await db.prepare(
       `SELECT status, response_json FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'studio_workday_release' LIMIT 1`
     ).bind(releaseKey).first().catch(() => null);
@@ -910,7 +915,7 @@ ${shariaRules}
           AND publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified', 'ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready')
           AND substr(created_at, 1, 10) = ?`
     ).bind(channelId, wdDate).first().catch(() => ({ cnt: 0 }));
-    const isRollingBufferSlot = Number(todayAlreadyScheduledRow?.cnt || 0) >= 2;
+    const isRollingBufferSlot = excId ? false : Number(todayAlreadyScheduledRow?.cnt || 0) >= 2;
     const tomorrowCairoDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' })
       .format(new Date(Date.parse(`${wdDate}T12:00:00+02:00`) + 86400000));
     const schedT = resolveCollisionFreePublishSchedule({
@@ -1024,6 +1029,7 @@ ${shariaRules}
         workday_provenance: {
           slot, workday_id: wdJson.workday_id || null,
           workday_key: wdRow.idempotency_key,
+          ...(excId ? { founder_exception_id: excId } : {}),
           council_receipt_id: wdCouncilReceipt.response_id,
           specialist_task_ids: completedTasks.map((t) => t.id),
           seo_source: seoT.source,
@@ -1213,15 +1219,24 @@ ${shariaRules}
     }
     const writes = [commitSlot,insertEpisode];
     if (state) writes.push(lessonStatement(db,releaseKey,channelId,wdDate,state,'revised_reference_and_script_approved_by_AGT07'));
-    if (policy.id) writes.push(db.prepare(`UPDATE omega_dynamic_publish_decisions
-      SET new_value_json=json_set(new_value_json,'$.slot_decisions.'||?,'APPROVE_SLOT','$.released.'||?,?,
-        '$.publish_action','STUDIO_RELEASED_PER_SLOT'),verdict='STUDIO_RELEASED_PER_SLOT'
-      WHERE id=? AND EXISTS(SELECT 1 FROM creator_episodes WHERE id=? AND channel_id=?)`)
-      .bind(slot,slot,epIdT,policy.id,epIdT,channelId));
-    writes.push(db.prepare(`UPDATE omega_tasks SET status='COMPLETED',updated_at=?
-      WHERE id=? AND status='PENDING' AND channel_id=? AND task_type='SOVEREIGN_PRODUCTION_SLOT'
-      AND EXISTS(SELECT 1 FROM creator_episodes WHERE id=? AND channel_id=?)`)
-      .bind(createdIso,'OMG-TSK-SOV-'+channelId+'-'+wdDate+'-'+slot,channelId,epIdT,channelId));
+    if (policy.id) {
+      writes.push(excId
+        ? db.prepare(`UPDATE omega_dynamic_publish_decisions
+            SET new_value_json=json_set(new_value_json,'$.founder_exception_'||?,?)
+            WHERE id=? AND EXISTS(SELECT 1 FROM creator_episodes WHERE id=? AND channel_id=?)`)
+            .bind(excId, epIdT, policy.id, epIdT, channelId)
+        : db.prepare(`UPDATE omega_dynamic_publish_decisions
+            SET new_value_json=json_set(new_value_json,'$.slot_decisions.'||?,'APPROVE_SLOT','$.released.'||?,?,
+              '$.publish_action','STUDIO_RELEASED_PER_SLOT'),verdict='STUDIO_RELEASED_PER_SLOT'
+            WHERE id=? AND EXISTS(SELECT 1 FROM creator_episodes WHERE id=? AND channel_id=?)`)
+            .bind(slot,slot,epIdT,policy.id,epIdT,channelId));
+    }
+    if (!excId) {
+      writes.push(db.prepare(`UPDATE omega_tasks SET status='COMPLETED',updated_at=?
+        WHERE id=? AND status='PENDING' AND channel_id=? AND task_type='SOVEREIGN_PRODUCTION_SLOT'
+        AND EXISTS(SELECT 1 FROM creator_episodes WHERE id=? AND channel_id=?)`)
+        .bind(createdIso,'OMG-TSK-SOV-'+channelId+'-'+wdDate+'-'+slot,channelId,epIdT,channelId));
+    }
     await heartbeat('commit');
     const saved = await db.batch(writes);
     if (!saved.slice(0,2).every(r=>r.success === true && Number(r.meta?.changes)===1)) {

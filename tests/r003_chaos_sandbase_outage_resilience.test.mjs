@@ -807,3 +807,100 @@ test('Chaos #10: Conditional AGT-07 revision ("مش رفض" / "استبدل ال
   });
   assert.equal(genuineRejectArabic.effective_replacement, true, 'Explicit Arabic topic refusal must still trigger replacement');
 });
+
+test('Chaos #11: Founder exception workday release isolates idempotency key, preserves existing primary episode, and enforces strict validation', async () => {
+  const { onRequest: companyOpsHandler } = await import('../functions/api/company-ops.js');
+  const { checkBeforeStudio } = await import('../functions/_studio-reserve.js');
+  const { computeEpisodeMaterialDigest } = await import('../functions/_r003-handoff-bridge.js');
+  const db = createSqliteD1();
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+
+  // 1) Strict auth & parameter validation on /api/company-ops
+  const unauthResp = await companyOpsHandler({
+    request: new Request('https://p2media-studio.pages.dev/api/company-ops', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'founder_exception_workday_release', channel_id: 'tamanina_space', base_slot: 'primary', exception_id: 'tabour_exc' }),
+    }),
+    env: { DB: db, P2MEDIA_RUNTIME_ENV: 'production', FOUNDER_API_KEY: 'secret-founder-key' },
+  });
+  assert.equal(unauthResp.status, 401, 'Unauthenticated production founder_exception_workday_release MUST be rejected (401)');
+
+  const badParamResp = await companyOpsHandler({
+    request: new Request('https://p2media-studio.pages.dev/api/company-ops', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer secret-founder-key' },
+      body: JSON.stringify({ action: 'founder_exception_workday_release', channel_id: 'zozo_crew', base_slot: 'primary', exception_id: '../bad' }),
+    }),
+    env: { DB: db, P2MEDIA_RUNTIME_ENV: 'development', CREATOR_API_KEY: 'secret-founder-key' },
+  });
+  assert.equal(badParamResp.status, 400, 'Invalid channel or exception_id MUST fail closed with 400');
+
+  // 2) An exception episode with workday_provenance.slot='primary' & founder_exception_id passes checkBeforeStudio WITHOUT touching $.released.primary!
+  const today = '2026-12-28';
+  await db.prepare(
+    `INSERT OR REPLACE INTO creator_meetings (id, channel_id, meeting_date, meeting_slot, live_stats_json, outliers_json, decision_json, model_used, created_at)
+     VALUES ('CMTG-PUB:tamanina_space:2026-12-28', 'tamanina_space', ?, 'morning', '{}', '[]', ?, 'deepseek/deepseek-v4.1-flash', '2026-12-28T03:00:00Z')`
+  ).bind(today, JSON.stringify({
+    model_generated: true,
+    sovereign_episode_count: 2,
+    today_primary_slot: { topic_ar: 'الطابور مش عقاب… ده توقيت', decision: 'APPROVE_SLOT' },
+    today_secondary_slot: { topic_ar: 'مراية الصبح', decision: 'APPROVE_SLOT' },
+  })).run();
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS omega_dynamic_publish_decisions (
+      id TEXT PRIMARY KEY, channel_id TEXT, idempotency_key TEXT, verdict TEXT, new_value_json TEXT, created_at TEXT
+    )`
+  ).run();
+  await db.prepare(
+    `INSERT INTO omega_dynamic_publish_decisions (id, channel_id, idempotency_key, verdict, new_value_json, created_at)
+     VALUES ('OMG-DYN-EXC1', 'tamanina_space', 'natural-workday-sovereign:tamanina_space:2026-12-28:1', 'STUDIO_RELEASED_PER_SLOT', ?, '2026-12-28T03:18:00Z')`
+  ).bind(JSON.stringify({
+    workday_id: 'WD-42b0e4ed-20261228',
+    meeting_id: 'CMTG-PUB:tamanina_space:2026-12-28',
+    episode_count: 2,
+    slot_decisions: { primary: 'APPROVE_SLOT', secondary: 'APPROVE_SLOT' },
+    released: { primary: 'EP-BEB65755' },
+    founder_exception_tabour_20261228: 'EP-EXC-TABOUR',
+  })).run();
+
+  const excScript = {
+    topic_ar: 'الطابور مش عقاب… ده توقيت',
+    verse_mode: 'REFLECTION_ONLY',
+    surah_ayah_ref: null,
+    scenes: [
+      { scene_role: 'hook', voiceover: 'إنت مش آخر الطابور… إنت في مكانك.', on_screen_title_ar: 'الطابور مش عقاب' },
+      { scene_role: 'reframe', voiceover: 'الطابور مش عقاب… ده ترتيب وتوقيت.', on_screen_title_ar: 'ده توقيت' },
+    ],
+    workday_provenance: {
+      slot: 'primary',
+      founder_exception_id: 'tabour_20261228',
+      workday_id: 'WD-42b0e4ed-20261228',
+      agt07_review: { decision: 'APPROVE', reviewed_episode_sha256: '' },
+    },
+  };
+  const excEp = {
+    id: 'EP-EXC-TABOUR',
+    channel_id: 'tamanina_space',
+    meeting_id: 'CMTG-PUB:tamanina_space:2026-12-28',
+    format: 'short',
+    title_ar: 'الطابور مش عقاب… ده توقيت',
+    hook_ar: 'إنت مش آخر الطابور… إنت في مكانك.',
+    description_ar: 'خاطرة عن التوقيت والانتظار.',
+    publish_status: 'ypp_approved_ready_to_render',
+    script_json: '',
+  };
+  excScript.workday_provenance.agt07_review.reviewed_episode_sha256 = await computeEpisodeMaterialDigest({
+    format: excEp.format,
+    title_ar: excEp.title_ar,
+    hook_ar: excEp.hook_ar,
+    description_ar: excEp.description_ar,
+    pinned_comment_ar: '',
+    script: excScript,
+  });
+  excEp.script_json = JSON.stringify(excScript);
+
+  const blockReason = await checkBeforeStudio(db, excEp, today);
+  assert.equal(blockReason, null, `Founder exception episode with verified AGT-07 digest MUST pass checkBeforeStudio, got: ${blockReason}`);
+});

@@ -104,6 +104,103 @@ export async function onRequest({ request, env: rawEnv }) {
     return jsonResponse(res.ok ? 200 : 503, res);
   }
 
+  if (action === 'founder_exception_workday_release') {
+    const targetChannel = String(body?.channel_id || 'tamanina_space').trim();
+    const baseSlot = String(body?.base_slot || 'primary').trim();
+    const exceptionId = String(body?.exception_id || '').trim();
+    if (targetChannel !== 'tamanina_space' || !['primary', 'secondary'].includes(baseSlot) || !/^[A-Za-z0-9_-]{3,32}$/.test(exceptionId)) {
+      return jsonResponse(400, { ok: false, status: 'INVALID_FOUNDER_EXCEPTION_PARAMS' });
+    }
+    const reasonAr = String(body?.reason_ar || 'إطلاق استثنائي معتمد صراحةً من المؤسس').trim().slice(0, 240);
+    await db.prepare(
+      `INSERT INTO omega_audit_log (id, actor, action, channel_id, correlation_id, outcome, detail_json, created_at)
+       VALUES (?, 'founder', 'founder_exception_workday_release', ?, ?, 'REQUESTED', ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      targetChannel,
+      `EXC-${exceptionId}`,
+      JSON.stringify({ base_slot: baseSlot, exception_id: exceptionId, reason_ar: reasonAr }),
+      new Date().toISOString(),
+    ).run().catch(() => {});
+
+    const release = await releaseEpisodesFromCompletedWorkday(env, {
+      channelId: targetChannel,
+      workdayId: String(body?.workday_id || ''),
+      workdayDate: typeof body?.workday_date === 'string' ? body.workday_date : null,
+      slots: [baseSlot],
+      founderException: { exceptionId },
+    });
+
+    const readyEp = (release?.released || []).find((r) =>
+      r?.episode_id && ['ypp_approved_ready_to_render', 'remediated_ready_to_rerender'].includes(r?.publish_status)
+    );
+    let studioDispatch = null;
+    if (body?.dispatch_studio === true && readyEp?.episode_id) {
+      const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
+      if (!ghToken) {
+        studioDispatch = { dispatched: false, reason: 'GITHUB_DISPATCH_TOKEN_MISSING', episode_id: readyEp.episode_id };
+      } else {
+        try {
+          const runsResp = await fetch(
+            'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_studio.yml/runs?per_page=5',
+            {
+              headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'P2Media-Founder-Exception/1.0' },
+              signal: AbortSignal.timeout(8000),
+            },
+          );
+          const runsData = runsResp?.ok ? await runsResp.json().catch(() => null) : null;
+          const activeRun = (Array.isArray(runsData?.workflow_runs) ? runsData.workflow_runs : [])
+            .find((r) => ['queued', 'in_progress', 'waiting', 'pending'].includes(r?.status));
+          if (!runsResp?.ok) {
+            studioDispatch = { dispatched: false, reason: `GITHUB_CHECK_HTTP_${runsResp?.status || 0}`, episode_id: readyEp.episode_id };
+          } else if (activeRun) {
+            studioDispatch = { dispatched: false, reason: 'STUDIO_ALREADY_RUNNING', run_id: activeRun.id, episode_id: readyEp.episode_id };
+          } else {
+            const disp = await fetch(
+              'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_studio.yml/dispatches',
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${ghToken}`,
+                  Accept: 'application/vnd.github+json',
+                  'Content-Type': 'application/json',
+                  'User-Agent': 'P2Media-Founder-Exception/1.0',
+                },
+                signal: AbortSignal.timeout(8000),
+                body: JSON.stringify({
+                  ref: String(env?.GITHUB_WORKFLOW_REF || 'main').trim() || 'main',
+                  inputs: {
+                    channel_id: targetChannel,
+                    episode_id: readyEp.episode_id,
+                    format: 'short',
+                    dialect: 'egyptian',
+                    tts_engine: 'gemini',
+                    publish_youtube: body?.publish_youtube === false ? 'false' : 'true',
+                  },
+                }),
+              },
+            );
+            studioDispatch = {
+              dispatched: Boolean(disp?.ok || disp?.status === 204),
+              http_status: disp?.status || 0,
+              episode_id: readyEp.episode_id,
+              publish_youtube: body?.publish_youtube !== false,
+            };
+          }
+        } catch (err) {
+          studioDispatch = { dispatched: false, reason: String(err?.message || 'STUDIO_DISPATCH_ERROR').slice(0, 120), episode_id: readyEp.episode_id };
+        }
+      }
+    }
+    return jsonResponse(release?.ok ? 200 : (release?.retryable ? 503 : 409), {
+      ok: Boolean(release?.ok),
+      exception_id: exceptionId,
+      base_slot: baseSlot,
+      release,
+      ...(studioDispatch ? { studio_dispatch: studioDispatch } : {}),
+    });
+  }
+
   if (action === 'proactive_watchdog') {
     const res = await runProactiveProblemDetection(env, { channelId });
     return jsonResponse(200, res);
