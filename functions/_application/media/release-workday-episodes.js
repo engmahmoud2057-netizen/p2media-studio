@@ -628,12 +628,21 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     }).catch(() => ({ promptHintAr: '', prompt_hint_ar: '' }));
 
     const slotTasksForBridge = extra ? completedTasks.filter((t) => t.data.slot === slot) : completedTasks;
+    const siblingTopicForSlot = slot === 'secondary'
+      ? String(mtgDec?.today_primary_slot?.topic_ar || '').trim()
+      : String(mtgDec?.today_secondary_slot?.topic_ar || '').trim();
     const agt08ApprovedTitle = replacement ? '' : extractApprovedAgt08Title(slotTasksForBridge, handoff.topic_resolution.topic_overridden_by_workday ? null : mtgSlot);
-    const agt05ArtSpec = replacement ? null : extractAgt05DesignSpec(slotTasksForBridge);
+    const agt05ArtSpec = replacement ? null : extractAgt05DesignSpec(slotTasksForBridge, {
+      slot,
+      slotTopicAr: effTopic,
+      siblingTopicAr: siblingTopicForSlot,
+    });
     const agt08BridgePreview = replacement ? null : extractAgt08SeoPackage(slotTasksForBridge, {
       channelId,
       channelName: chRow.name,
       topicAr: effTopic,
+      slot,
+      siblingTopicAr: siblingTopicForSlot,
     });
     const titleLockDirectiveAr = agt08ApprovedTitle
       ? `\nالعنوان المعتمد نهائياً من AGT-08 (آدم — مُقفَل وممنوع تغييره أو استبداله بسبب الفصل/الطقس): «${agt08ApprovedTitle}»`
@@ -956,6 +965,8 @@ ${shariaRules}
         ],
       },
       finalAyahRef,
+      slot,
+      siblingTopicAr: siblingTopicForSlot,
     });
 
     const resolvedTitle = resolveLockedEpisodeTitle({

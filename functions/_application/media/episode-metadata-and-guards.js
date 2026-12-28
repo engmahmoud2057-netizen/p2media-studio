@@ -8,6 +8,7 @@ import {
   detectReligiousModestyViolation,
 } from '../../_creator-core.js';
 import { buildScheduledPublishAtIso } from '../../_audience-intelligence.js';
+import { filterTasksForSlotTopic } from '../../_domain/media/episode-pure-policies.js';
 
 export const isProduction = env => String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
 export const productionChannelPaused = () => ({
@@ -48,6 +49,8 @@ export function extractAgt08SeoPackage(completedTasks = [], {
   descriptionAr = '',
   pTamSeo = null,
   finalAyahRef = null,
+  slot = '',
+  siblingTopicAr = '',
 } = {}) {
   const isFictional = /(?:قصة\s+خيالية|توضيحية|خيالية\s+توضيحية|غير\s+حقيقية|حكاية\s+جار|أبو\s+سيد|النجّار)/i.test(`${descriptionAr} ${titleAr} ${topicAr}`) || (channelId === 'tamanina_space' && !/(?:موثّق[ةه]|سيرة\s+الصحابي|تاريخ\s+موثق)/i.test(`${descriptionAr} ${titleAr}`));
   const misleadingRealityRe = /(?:قصص\s+واقعية|قصة\s+حقيقية|قصص\s+من\s+الواقع|واقعية\s+مؤثرة|حقيقية\s+مؤثرة)/i;
@@ -66,7 +69,10 @@ export function extractAgt08SeoPackage(completedTasks = [], {
     return body.length >= 2 ? `#${body}` : '';
   };
 
-  const agt08Tasks = (Array.isArray(completedTasks) ? completedTasks : [])
+  const scopedTasks = (topicAr && siblingTopicAr)
+    ? filterTasksForSlotTopic(completedTasks, { slot, slotTopicAr: topicAr, siblingTopicAr })
+    : completedTasks;
+  const agt08Tasks = (Array.isArray(scopedTasks) ? scopedTasks : [])
     .filter((t) => (t?.data?.owner_role_id || t?.data?.artifact?.employee_id || t?.owner_role_id || '') === 'AGT-08')
     .sort((a, b) => Number(b?.data?.ordinal || b?.ordinal || 0) - Number(a?.data?.ordinal || a?.ordinal || 0));
 

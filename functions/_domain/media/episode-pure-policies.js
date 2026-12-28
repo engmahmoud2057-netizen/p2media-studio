@@ -90,6 +90,28 @@ function _extractArabicTopicTokens(text) {
   )];
 }
 
+export function filterTasksForSlotTopic(tasks = [], { slot = '', slotTopicAr = '', siblingTopicAr = '' } = {}) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  const normSlot = String(slot || '').trim();
+  const slotTokens = _extractArabicTopicTokens(slotTopicAr);
+  const siblingTokens = _extractArabicTopicTokens(siblingTopicAr);
+  const slotSet = new Set(slotTokens);
+  const siblingExclusive = siblingTokens.filter((tok) => !slotSet.has(tok));
+  const slotExclusive = slotTokens.filter((tok) => !new Set(siblingTokens).has(tok));
+  return list.filter((t) => {
+    const explicitSlot = String(t?.data?.slot || t?.slot || '').trim();
+    if (explicitSlot && normSlot) return explicitSlot === normSlot;
+    if (!slotTopicAr || !siblingExclusive.length) return true;
+    const txt = String(t?.data?.artifact?.text_ar || t?.artifact?.text_ar || '');
+    const headerSlice = txt.slice(0, 600);
+    const taskTokens = new Set(_extractArabicTopicTokens(headerSlice));
+    const hitsSlot = (slotExclusive.length ? slotExclusive : slotTokens).some((tok) => taskTokens.has(tok));
+    const hitsSibling = siblingExclusive.some((tok) => taskTokens.has(tok));
+    if (hitsSibling && !hitsSlot) return false;
+    return true;
+  });
+}
+
 export function extractApprovedAgt08Title(completedTasks = [], mtgSlot = null) {
   const explicitSlotTitle = String(mtgSlot?.approved_title_ar || '').trim();
   if (explicitSlotTitle.length >= 6 && explicitSlotTitle.length <= 72) return explicitSlotTitle;
@@ -122,8 +144,11 @@ export function extractApprovedAgt08Title(completedTasks = [], mtgSlot = null) {
 }
 
 
-export function extractAgt05DesignSpec(completedTasks = []) {
-  const artTasks = (Array.isArray(completedTasks) ? completedTasks : [])
+export function extractAgt05DesignSpec(completedTasks = [], { slot = '', slotTopicAr = '', siblingTopicAr = '' } = {}) {
+  const scopedTasks = (slotTopicAr && siblingTopicAr)
+    ? filterTasksForSlotTopic(completedTasks, { slot, slotTopicAr, siblingTopicAr })
+    : completedTasks;
+  const artTasks = (Array.isArray(scopedTasks) ? scopedTasks : [])
     .filter((t) => ['AGT-05', 'AGT-15'].includes(t?.data?.owner_role_id || t?.data?.artifact?.employee_id || t?.owner_role_id || ''))
     .sort((a, b) => Number(b?.data?.ordinal || b?.ordinal || 0) - Number(a?.data?.ordinal || a?.ordinal || 0));
   if (!artTasks.length) return null;

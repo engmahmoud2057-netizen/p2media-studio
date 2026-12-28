@@ -1033,3 +1033,63 @@ test('Chaos #14: Primary-slot AGT-08 title lock NEVER bleeds into a distinct sec
     'Unscoped primary AGT-08 title MUST NOT bleed onto distinct secondary slot topic',
   );
 });
+
+test('Chaos #15: Cross-slot isolation blocks primary SEO tags/hashtags AND primary AGT-05 design spec from bleeding into distinct secondary slot', async () => {
+  const { extractAgt05DesignSpec, filterTasksForSlotTopic } = await import('../functions/_domain/media/episode-pure-policies.js');
+  const { extractAgt08SeoPackage } = await import('../functions/_application/media/episode-metadata-and-guards.js');
+
+  const primaryTopic = 'الطابور اللي واقف فيه… مش عقاب، ده ترتيب ربنا';
+  const secondaryTopic = 'مراية الصبح… قبل ما تقارن نفسك بحد';
+
+  const mixedTasks = [
+    {
+      id: 'OMG-TSK-10',
+      data: {
+        ordinal: 10,
+        owner_role_id: 'AGT-05',
+        artifact: {
+          employee_id: 'AGT-05',
+          text_ar: '## مواصفة غلاف الطابور مش عقاب\nخلفية #1B2838، النص #F4EFE6، شريط إبراز #D97706، الثلث العلوي، بلا زخرفة.',
+        },
+      },
+    },
+    {
+      id: 'OMG-TSK-11',
+      data: {
+        ordinal: 11,
+        owner_role_id: 'AGT-08',
+        artifact: {
+          employee_id: 'AGT-08',
+          text_ar: '## حزمة SEO — الطابور مش عقاب… ده توقيت\nالوسوم: طابور الحياة، ليه اتأخرت، الصبر على التأخير\n#طابور_الحياة #الصبر_والتوقيت',
+        },
+      },
+    },
+  ];
+
+  // Primary keeps BOTH its own AGT-05 design spec and its own AGT-08 SEO tags/hashtags
+  const priArt = extractAgt05DesignSpec(mixedTasks, { slot: 'primary', slotTopicAr: primaryTopic, siblingTopicAr: secondaryTopic });
+  assert.equal(priArt?.palette?.bg, '#1B2838', 'Primary slot MUST retain its own AGT-05 palette');
+  const priSeo = extractAgt08SeoPackage(mixedTasks, {
+    channelId: 'tamanina_space',
+    topicAr: primaryTopic,
+    slot: 'primary',
+    siblingTopicAr: secondaryTopic,
+  });
+  assert.ok(priSeo.youtube_tags.some((t) => t.includes('طابور')), 'Primary slot MUST retain its own AGT-08 tags');
+  assert.ok(priSeo.youtube_hashtags.includes('#طابور_الحياة'), 'Primary slot MUST retain its own AGT-08 hashtags');
+
+  // Secondary MUST NOT inherit primary's AGT-05 palette OR primary's "طابور" tags/hashtags!
+  assert.equal(filterTasksForSlotTopic(mixedTasks, { slot: 'secondary', slotTopicAr: secondaryTopic, siblingTopicAr: primaryTopic }).length, 0);
+  const secArt = extractAgt05DesignSpec(mixedTasks, { slot: 'secondary', slotTopicAr: secondaryTopic, siblingTopicAr: primaryTopic });
+  assert.equal(secArt, null, 'Primary AGT-05 palette MUST NOT bleed into distinct secondary slot');
+  const secSeo = extractAgt08SeoPackage(mixedTasks, {
+    channelId: 'tamanina_space',
+    topicAr: secondaryTopic,
+    slot: 'secondary',
+    siblingTopicAr: primaryTopic,
+    pTamSeo: { youtube_tags: ['مراية الصبح', 'مقارنة النفس'], youtube_hashtags: ['#مراية_الصبح'] },
+  });
+  assert.equal(secSeo.youtube_tags.some((t) => t.includes('طابور')), false, `Primary tag bled into secondary: ${JSON.stringify(secSeo.youtube_tags)}`);
+  assert.equal(secSeo.youtube_hashtags.includes('#طابور_الحياة'), false, `Primary hashtag bled into secondary: ${JSON.stringify(secSeo.youtube_hashtags)}`);
+  assert.ok(secSeo.youtube_tags.includes('مراية الصبح'), 'Secondary slot MUST keep its own SEO tags');
+});
