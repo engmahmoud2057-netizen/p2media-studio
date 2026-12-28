@@ -4,6 +4,7 @@
  */
 
 import { cairoNow } from "../media/creator-core-policies.js";
+import { containsCredentialPattern } from "../security/credential-policy.js";
 
 export const DYNAMIC_ARABIC_SCOUT_QUERY_POOL = Object.freeze([
   'قصة قصيرة مؤثرة #shorts',
@@ -74,6 +75,98 @@ export function extractNormalizedArabicTokens(text = '') {
   return Array.from(new Set(tokens));
 }
 
+const SEO_SECRET_TOKEN_RE = /(?:^|[^A-Za-z0-9])(?:sk|ghp|hf|gsk|AIza|ya29)[-_A-Za-z0-9.]{12,}/i;
+
+function sanitizeSeoChip(raw, maxLen = 42) {
+  const clean = String(raw || '')
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/[\x00-\x1f<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || clean.length < 2 || clean.length > maxLen || containsCredentialPattern(clean) || SEO_SECRET_TOKEN_RE.test(clean)) return '';
+  return clean;
+}
+
+/**
+ * Pure domain extractor for competitor YouTube snippet tags & description hashtags (zero extra API quota).
+ */
+export function extractCompetitorSeoMetadata(snippet = {}) {
+  const tags = [];
+  const seenTags = new Set();
+  for (const raw of (Array.isArray(snippet?.tags) ? snippet.tags : [])) {
+    const t = sanitizeSeoChip(raw, 42);
+    const key = t.toLowerCase();
+    if (!t || seenTags.has(key)) continue;
+    seenTags.add(key);
+    tags.push(t);
+    if (tags.length >= 12) break;
+  }
+
+  const hashtags = [];
+  const seenHash = new Set();
+  const textBlob = `${String(snippet?.title || '')} ${String(snippet?.description || '')}`;
+  const matches = textBlob.match(/#[\p{L}\p{N}_]{2,34}/gu) || [];
+  for (const raw of matches) {
+    const h = sanitizeSeoChip(raw, 36);
+    const key = h.toLowerCase();
+    if (!h || seenHash.has(key)) continue;
+    seenHash.add(key);
+    hashtags.push(h);
+    if (hashtags.length >= 8) break;
+  }
+  return { competitor_tags: tags, competitor_hashtags: hashtags };
+}
+
+/**
+ * Pure domain aggregator combining observed competitor tags/hashtags/SEO lessons with live Egypt YouTube Autocomplete
+ * for Adam (AGT-08), Salma (AGT-03), Kareem (AGT-01), Marwan (AGT-02), and the Dawn Council.
+ */
+export function buildCompetitorSeoDigest(items = [], { liveAutocomplete = [] } = {}) {
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  const tags = [];
+  const seenTags = new Set();
+  const hashtags = [];
+  const seenHash = new Set();
+  const lessons = [];
+
+  for (const it of list) {
+    for (const raw of (Array.isArray(it.competitor_tags) ? it.competitor_tags : [])) {
+      const t = sanitizeSeoChip(raw, 42);
+      if (t && !seenTags.has(t.toLowerCase()) && tags.length < 12) {
+        seenTags.add(t.toLowerCase());
+        tags.push(t);
+      }
+    }
+    for (const raw of (Array.isArray(it.competitor_hashtags) ? it.competitor_hashtags : [])) {
+      const h = sanitizeSeoChip(raw, 36);
+      if (h && !seenHash.has(h.toLowerCase()) && hashtags.length < 8) {
+        seenHash.add(h.toLowerCase());
+        hashtags.push(h);
+      }
+    }
+    const lesson = sanitizeSeoChip(it.seo_and_title_secret_ar, 140);
+    if (lesson && lessons.length < 3) lessons.push(lesson);
+  }
+
+  const auto = [];
+  const seenAuto = new Set();
+  for (const raw of (Array.isArray(liveAutocomplete) ? liveAutocomplete : [])) {
+    const q = sanitizeSeoChip(raw, 56);
+    if (q && !seenAuto.has(q.toLowerCase()) && auto.length < 10) {
+      seenAuto.add(q.toLowerCase());
+      auto.push(q);
+    }
+  }
+
+  if (!tags.length && !hashtags.length && !lessons.length && !auto.length) return null;
+  return {
+    competitor_tags: tags,
+    competitor_hashtags: hashtags,
+    live_egypt_autocomplete: auto,
+    seo_lessons_ar: lessons,
+  };
+}
+
 /**
  * Fair-Budget Pure Formatter for Marwan (AGT-02) Competitor Brief (Zero-Truncation Guarantee).
  * Allocates a guaranteed per-video character budget BEFORE joining so Video #1 can NEVER starve
@@ -89,7 +182,7 @@ export function formatMarwanCompetitorBrief(items = [], { maxChars = 960 } = {})
 
   const clip = (raw, n) => {
     const clean = String(raw || '').replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim();
-    if (!clean) return '';
+    if (!clean || containsCredentialPattern(clean)) return '';
     return clean.length > n ? `${clean.slice(0, Math.max(1, n - 1)).trim()}…` : clean;
   };
 
@@ -98,22 +191,26 @@ export function formatMarwanCompetitorBrief(items = [], { maxChars = 960 } = {})
     const prefix = `${idx + 1}) [${it.id || 'CMP'} | ${ratio}]`;
     const bodyBudget = Math.max(80, perItemBudget - prefix.length - 1);
     const hasVoice = Boolean(it.voice_and_delivery_secret_ar || it.pacing_and_twist_ar);
-    const titleCap = Math.min(44, Math.floor(bodyBudget * (hasVoice ? 0.13 : 0.16)));
-    const hookCap = Math.min(100, Math.floor(bodyBudget * (hasVoice ? 0.20 : 0.27)));
-    const voiceCap = hasVoice ? Math.min(105, Math.floor(bodyBudget * 0.21)) : 0;
-    const designCap = Math.min(100, Math.floor(bodyBudget * (hasVoice ? 0.20 : 0.27)));
-    const angleCap = Math.min(105, Math.floor(bodyBudget * (hasVoice ? 0.21 : 0.28)));
+    const seoRaw = it.seo_and_title_secret_ar
+      || (Array.isArray(it.competitor_tags) && it.competitor_tags.length ? it.competitor_tags.slice(0, 3).join('، ') : '');
+    const hasSeo = Boolean(seoRaw);
+    const slotCount = 4 + (hasVoice ? 1 : 0) + (hasSeo ? 1 : 0);
+    const titleCap = Math.min(40, Math.floor(bodyBudget * (slotCount >= 6 ? 0.11 : 0.14)));
+    const fieldWeight = (1 - (slotCount >= 6 ? 0.13 : 0.16)) / Math.max(1, slotCount - 1);
+    const fieldCap = Math.min(96, Math.max(36, Math.floor(bodyBudget * fieldWeight)));
 
     const parts = [];
     const t = clip(it.title, titleCap);
     if (t) parts.push(`«${t}»`);
-    const hook = clip(it.hook_secret_ar || it.why_it_succeeded_summary_ar, hookCap);
+    const hook = clip(it.hook_secret_ar || it.why_it_succeeded_summary_ar, fieldCap);
     if (hook) parts.push(`هوك: ${hook}`);
-    const voice = hasVoice ? clip(it.voice_and_delivery_secret_ar || it.pacing_and_twist_ar, voiceCap) : '';
+    const voice = hasVoice ? clip(it.voice_and_delivery_secret_ar || it.pacing_and_twist_ar, fieldCap) : '';
     if (voice) parts.push(`صوت/إيقاع: ${voice}`);
-    const design = clip(it.recommended_modern_design_cue_ar || it.visual_and_design_secret_ar, designCap);
+    const design = clip(it.recommended_modern_design_cue_ar || it.visual_and_design_secret_ar, fieldCap);
     if (design) parts.push(`بصريات: ${design}`);
-    const angle = clip(it.original_tamanina_angle_ar, angleCap);
+    const seo = hasSeo ? clip(seoRaw, fieldCap) : '';
+    if (seo) parts.push(`SEO: ${seo}`);
+    const angle = clip(it.original_tamanina_angle_ar, fieldCap);
     if (angle) parts.push(`زاوية: ${angle}`);
 
     const line = `${prefix} ${parts.join(' | ')}`;

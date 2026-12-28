@@ -9,6 +9,8 @@ import {
   selectDailyScoutQueries,
   computeOutlierRank,
   extractNormalizedArabicTokens,
+  extractCompetitorSeoMetadata,
+  buildCompetitorSeoDigest,
   formatMarwanCompetitorBrief,
 } from "../../_domain/analytics/competitor-scout-policies.js";
 
@@ -79,14 +81,19 @@ export async function watchAndDissectBreakoutVideo(env, video, comments = [], { 
   if (!keys.length || !video?.video_id) return null;
   const marwanCraft = getEmployeeCraftBrief('AGT-02', { maxChars: 700 });
   const commentsSnippet = (Array.isArray(comments) ? comments : []).slice(0, 8).map((c, i) => `${i + 1}) ${String(c || '').slice(0, 120)}`).join('\n');
+  const seoMetaHint = [
+    Array.isArray(video.competitor_tags) && video.competitor_tags.length ? `وسوم المنافس (Tags): ${video.competitor_tags.slice(0, 8).join('، ')}` : '',
+    Array.isArray(video.competitor_hashtags) && video.competitor_hashtags.length ? `هاشتاجات المنافس: ${video.competitor_hashtags.slice(0, 6).join(' ')}` : '',
+  ].filter(Boolean).join(' | ');
   const prompt = [
     marwanCraft?.brief_ar || 'أنت مروان (AGT-02) خبير Growth Hacking وتشريح الفيديوهات الصاعدة.',
-    'مهمتك الآن: شاهد واسمع وحلّل هذا الفيديو الصاعد بعمق كخبير يوتيوب ونمو لتكشف «سر نجاحه الحقيقي» وتطرحه على مجلس الفجر وفارس مهندس الصوت (بدون أي نسخ أو تقليد حرفي — استخلص المعادلة النفسية والبصرية والصوتية في نبرة الإلقاء والوقفات وسرعة الكلام فقط، مع تجاهل أي موسيقى تماماً).',
+    'مهمتك الآن: شاهد واسمع وحلّل هذا الفيديو الصاعد بعمق كخبير يوتيوب ونمو لتكشف «سر نجاحه الحقيقي» وتطرحه على مجلس الفجر وفارس مهندس الصوت وآدم خبير الـ SEO (بدون أي نسخ أو تقليد حرفي — استخلص المعادلة النفسية والبصرية والصوتية في نبرة الإلقاء والوقفات وسرعة الكلام وصياغة العنوان والوسوم فقط، مع تجاهل أي موسيقى تماماً).',
     `بيانات الفيديو: العنوان: "${video.title}" | القناة: "${video.channel_title}" | المشاهدات: ${video.views} | المشتركون: ${video.subscribers} | معامل الانفجار (Outlier): ${video.outlier_ratio}x | التفاعل: ${video.engagement_pct}%`,
+    seoMetaHint || '',
     commentsSnippet ? `عينة من تعليقات الجمهور الحقيقية:\n${commentsSnippet}` : 'لا توجد تعليقات متاحة.',
     'أرجع JSON صالح فقط بهذه الحقول (كل قيمة عربية مختصرة ودقيقة 8-28 كلمة):',
-    '{"hook_secret_ar":"","visual_and_design_secret_ar":"","voice_and_delivery_secret_ar":"","pacing_and_twist_ar":"","psychological_trigger_ar":"","why_it_succeeded_summary_ar":"","original_tamanina_angle_ar":"","recommended_modern_design_cue_ar":""}',
-  ].join('\n');
+    '{"hook_secret_ar":"","visual_and_design_secret_ar":"","voice_and_delivery_secret_ar":"","seo_and_title_secret_ar":"","pacing_and_twist_ar":"","psychological_trigger_ar":"","why_it_succeeded_summary_ar":"","original_tamanina_angle_ar":"","recommended_modern_design_cue_ar":""}',
+  ].filter(Boolean).join('\n');
 
   const models = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash'];
   const ytUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(video.video_id)}`;
@@ -254,16 +261,21 @@ export async function runDailyCompetitorVideoScout(db, env, {
 
     // 3) Hydrate exact statistics + channel subscriber counts (2 units total!)
     const vData = await ytGet(`videos?part=snippet,statistics,contentDetails&id=${encodeURIComponent(idsList.join(','))}`, auth, fetchImpl);
-    const rawVideos = (vData?.items || []).map((v) => ({
-      video_id: v?.id,
-      channel_id: v?.snippet?.channelId || '',
-      channel_title: String(v?.snippet?.channelTitle || '').slice(0, 80),
-      title: String(v?.snippet?.title || '').slice(0, 140),
-      published_at: v?.snippet?.publishedAt || '',
-      views: Number(v?.statistics?.viewCount || 0),
-      likes: Number(v?.statistics?.likeCount || 0),
-      comments: Number(v?.statistics?.commentCount || 0),
-    })).filter((v) => v.video_id && v.views >= 10000);
+    const rawVideos = (vData?.items || []).map((v) => {
+      const seoMeta = extractCompetitorSeoMetadata(v?.snippet);
+      return {
+        video_id: v?.id,
+        channel_id: v?.snippet?.channelId || '',
+        channel_title: String(v?.snippet?.channelTitle || '').slice(0, 80),
+        title: String(v?.snippet?.title || '').slice(0, 140),
+        published_at: v?.snippet?.publishedAt || '',
+        views: Number(v?.statistics?.viewCount || 0),
+        likes: Number(v?.statistics?.likeCount || 0),
+        comments: Number(v?.statistics?.commentCount || 0),
+        competitor_tags: seoMeta.competitor_tags,
+        competitor_hashtags: seoMeta.competitor_hashtags,
+      };
+    }).filter((v) => v.video_id && v.views >= 10000);
 
     const chIds = [...new Set(rawVideos.map((v) => v.channel_id).filter(Boolean))].slice(0, 25);
     const chSubs = {};
@@ -336,6 +348,9 @@ export async function runDailyCompetitorVideoScout(db, env, {
         hook_secret_ar: analysis.hook_secret_ar,
         visual_and_design_secret_ar: analysis.visual_and_design_secret_ar,
         voice_and_delivery_secret_ar: analysis.voice_and_delivery_secret_ar || '',
+        seo_and_title_secret_ar: analysis.seo_and_title_secret_ar || '',
+        competitor_tags: Array.isArray(target.competitor_tags) ? target.competitor_tags : [],
+        competitor_hashtags: Array.isArray(target.competitor_hashtags) ? target.competitor_hashtags : [],
         pacing_and_twist_ar: analysis.pacing_and_twist_ar,
         psychological_trigger_ar: analysis.psychological_trigger_ar,
         why_it_succeeded_summary_ar: analysis.why_it_succeeded_summary_ar,
@@ -431,6 +446,9 @@ export async function loadLatestMarwanCompetitorBrief(db, { channelId = 'tamanin
         hook_secret_ar: p.hook_secret_ar || '',
         visual_and_design_secret_ar: p.visual_and_design_secret_ar || '',
         voice_and_delivery_secret_ar: p.voice_and_delivery_secret_ar || '',
+        seo_and_title_secret_ar: p.seo_and_title_secret_ar || '',
+        competitor_tags: Array.isArray(p.competitor_tags) ? p.competitor_tags : [],
+        competitor_hashtags: Array.isArray(p.competitor_hashtags) ? p.competitor_hashtags : [],
         pacing_and_twist_ar: p.pacing_and_twist_ar || '',
         why_it_succeeded_summary_ar: p.why_it_succeeded_summary_ar || '',
         original_tamanina_angle_ar: p.original_tamanina_angle_ar || '',
@@ -438,10 +456,11 @@ export async function loadLatestMarwanCompetitorBrief(db, { channelId = 'tamanin
       };
     });
     const text = formatMarwanCompetitorBrief(items, { maxChars });
+    const seoDigest = buildCompetitorSeoDigest(items);
     const latestScoutDate = String(
       (extractJsonSafe(rows[0]?.payload_json) || {}).scouted_on_cairo_date || rows[0]?.created_at || ''
     ).slice(0, 10);
-    return { items, signal_ids: items.map((i) => i.id), latest_scout_date: latestScoutDate, brief_ar: text };
+    return { items, signal_ids: items.map((i) => i.id), latest_scout_date: latestScoutDate, brief_ar: text, seo_digest: seoDigest };
   } catch {
     return null;
   }

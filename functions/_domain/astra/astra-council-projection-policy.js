@@ -5,7 +5,7 @@
  * plain-Arabic projections for the `/astra/` UI (zero raw prompts, zero secrets, zero unverified publish claims).
  */
 
-const SECRET_PATTERN = /AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_-]{15,}|1\/\/[0-9A-Za-z_-]{20,}|GOCSPX-[0-9A-Za-z_-]{10,}|ghp_[0-9A-Za-z]{20,}|hf_[0-9A-Za-z]{20,}|sk-[0-9A-Za-z]{20,}|gsk_[0-9A-Za-z]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api_key|client_secret|refresh_token|access_token|password)\s*[:=]\s*\S+/i;
+const SECRET_PATTERN = /AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_-]{15,}|1\/\/[0-9A-Za-z_-]{20,}|GOCSPX-[0-9A-Za-z_-]{10,}|ghp_[0-9A-Za-z]{20,}|hf_[0-9A-Za-z]{20,}|sk-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api_key|client_secret|refresh_token|access_token|password)\s*[:=]\s*\S+/i;
 
 const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
@@ -246,6 +246,16 @@ export function buildAstraCompetitorInsights({
       metric = `أهمية ${Math.round(score * 100) / 100}`;
     }
 
+    const safeTags = (Array.isArray(payload.competitor_tags) ? payload.competitor_tags : [])
+      .map((t) => safeText(t, 40)).filter(Boolean).slice(0, 4);
+    const safeHashtags = (Array.isArray(payload.competitor_hashtags) ? payload.competitor_hashtags : [])
+      .map((h) => safeText(h, 34)).filter(Boolean).slice(0, 3);
+    const seoText = [
+      safeText(payload.seo_and_title_secret_ar, 160),
+      safeTags.length ? `وسوم: ${safeTags.join('، ')}` : '',
+      safeHashtags.length ? safeHashtags.join(' ') : '',
+    ].filter(Boolean).join(' · ');
+
     const sourceKey = String(row?.source || '').trim();
     pushItem({
       kind: row?.radar_type === 'competitive_lab' ? 'تحليل المنافسين' : 'رادار السوق',
@@ -255,6 +265,7 @@ export function buildAstraCompetitorInsights({
       hook: safeText(payload.hook_secret_ar, 180) || null,
       voice: safeText(payload.voice_and_delivery_secret_ar || payload.pacing_and_twist_ar, 180) || null,
       visual: safeText(payload.recommended_modern_design_cue_ar || payload.visual_and_design_secret_ar, 180) || null,
+      seo: seoText || null,
       angle: safeText(payload.original_tamanina_angle_ar || payload.recommended_next_experiment_ar, 180) || null,
       youtube_url: validVid ? `https://www.youtube.com/watch?v=${validVid}` : null,
       metric,

@@ -53,6 +53,7 @@ import {
   syncYouTubeReportingJobsAndReports,
 } from "../../_audience-intelligence.js";
 import { loadIndividualEmployeeMemories } from "../../_autonomous-company.js";
+import { buildCompetitorSeoDigest } from "../../_domain/analytics/competitor-scout-policies.js";
 import {
   loadLatestMarwanCompetitorBrief,
   loadLatestSalmaSelfAuditBrief,
@@ -253,12 +254,23 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     const founderFollowup=isTelegramAdhocSlot && !recoveryReceiptId && env.P2MEDIA_RUNTIME_ENV==='production';
     const inputs = (scheduled || founderFollowup) ? await councilInputs(db,channelId,await fetchLiveArabicTrends(env,{channelId}).catch(()=>null))
       .catch(()=>null) : null;
-    let [marwanBrief, salmaSelfBrief] = (scheduled || founderFollowup)
+    let [marwanBrief, salmaSelfBrief, councilSeoProbe] = (scheduled || founderFollowup)
       ? await Promise.all([
-          loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1200 }).catch(() => null),
+          loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1280 }).catch(() => null),
           loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 750 }).catch(() => null),
+          env?.P2MEDIA_RUNTIME_ENV === 'production'
+            ? Promise.race([
+                researchLiveTagsAndHashtags(env, {
+                  topicAr: 'خواطر إنسانية طمأنينة راحة نفسية قصة قصيرة',
+                  channel: { id: channelId, name: channelId === 'tamanina_space' ? 'مساحة طمأنينة' : channelId },
+                  format: 'short',
+                  skipAiSeo: true,
+                }).catch(() => null),
+                new Promise((resolve) => setTimeout(() => resolve(null), 2200)),
+              ])
+            : Promise.resolve(null),
         ])
-      : [null, null];
+      : [null, null, null];
     const hasBackupGemini = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
     const marwanFreshToday = Boolean(marwanBrief?.latest_scout_date === cairo.date);
     const salmaFreshRecent = Boolean(salmaSelfBrief?.signal_ids?.length > 0);
@@ -297,6 +309,9 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       dominantCooldownKeywords: Array.from(DOMINANT_COOLDOWN_STEMS),
       marwanCompetitorBrief: marwanBrief?.brief_ar || '',
       marwanSignalIds: marwanBrief?.signal_ids || [],
+      youtubeSeoSignals: buildCompetitorSeoDigest(marwanBrief?.items || [], {
+        liveAutocomplete: councilSeoProbe?.live_autocomplete_samples || councilSeoProbe?.youtube_tags || [],
+      }),
       salmaSelfAuditBrief: salmaSelfBrief?.brief_ar || '',
       salmaSelfAuditSignalIds: salmaSelfBrief?.signal_ids || [],
     };

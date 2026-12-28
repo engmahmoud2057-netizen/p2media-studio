@@ -10,7 +10,9 @@ import {
   extractJsonSafe,
   fetchLiveArabicTrends,
   getCanonicalEmployee,
+  researchLiveTagsAndHashtags,
 } from "../../_creator-core.js";
+import { buildCompetitorSeoDigest } from "../../_domain/analytics/competitor-scout-policies.js";
 import { getEmployeeCraftBrief } from "../../_omega-employee-craft-library.js";
 import {
   loadLatestMarwanCompetitorBrief,
@@ -343,15 +345,30 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
   const wantsSynapse = ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-11', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
   const wantsForgeAndGaps = ['AGT-01', 'AGT-10', 'AGT-11', 'AGT-14', 'AGT-15'].includes(employeeId);
   const wantsCreativeProposals = ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
-  const wantsMarwanMarketBrief = ['AGT-01', 'AGT-02', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-08', 'AGT-13', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
+  const wantsMarwanMarketBrief = ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-08', 'AGT-13', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
+  const wantsSeoSignals = ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-08'].includes(employeeId);
 
   const craftBrief = getEmployeeCraftBrief(employeeId, { maxChars: 850 });
-  const [marwanMarketBrief, salmaSelfAuditBrief] = wantsMarwanMarketBrief
-    ? await Promise.all([
-        loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 1080 }).catch(() => null),
-        loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 600 }).catch(() => null),
-      ])
-    : [null, null];
+  const [marwanMarketBrief, salmaSelfAuditBrief, liveSeoProbe] = await Promise.all([
+    wantsMarwanMarketBrief ? loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 1120 }).catch(() => null) : Promise.resolve(null),
+    wantsMarwanMarketBrief ? loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 600 }).catch(() => null) : Promise.resolve(null),
+    (wantsSeoSignals && ['AGT-01', 'AGT-08'].includes(employeeId) && env?.P2MEDIA_RUNTIME_ENV === 'production')
+      ? Promise.race([
+          researchLiveTagsAndHashtags(env, {
+            topicAr: shared?.tomorrow_focus_from_eod || 'خواطر إنسانية طمأنينة راحة نفسية',
+            channel: { id: channelId, name: channelId === 'tamanina_space' ? 'مساحة طمأنينة' : channelId },
+            format: 'short',
+            skipAiSeo: true,
+          }).catch(() => null),
+          new Promise((resolve) => setTimeout(() => resolve(null), 2200)),
+        ])
+      : Promise.resolve(null),
+  ]);
+  const competitorAndYoutubeSeoSignals = wantsSeoSignals
+    ? buildCompetitorSeoDigest(marwanMarketBrief?.items || [], {
+        liveAutocomplete: liveSeoProbe?.live_autocomplete_samples || liveSeoProbe?.youtube_tags || [],
+      })
+    : null;
   const relevantRadar = wantsRadar ? (shared?.institutional_radar_signals || []).slice(0, employeeId === 'AGT-01' ? 4 : 3) : [];
   const relevantShorts = wantsShortsAndComments ? (shared?.shorts_intelligence_rows || []).slice(0, 4) : [];
   const relevantComments = wantsShortsAndComments ? (shared?.recent_audience_comments || []).slice(0, 4) : [];
@@ -384,6 +401,7 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
     role_focus: ROLE_FOCUS_MAP[employeeId] || ['operations'],
     craft_persona_and_books: craftBrief,
     marwan_viral_market_brief: marwanMarketBrief,
+    competitor_and_youtube_seo_signals: competitorAndYoutubeSeoSignals,
     salma_channel_self_audit_brief: salmaSelfAuditBrief,
     architecture_knowledge: archDigest,
     shared_channel_snapshot: shared ? {

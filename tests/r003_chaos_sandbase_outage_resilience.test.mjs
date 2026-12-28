@@ -578,3 +578,96 @@ test('Chaos #7: Marwan dissects voice & delivery style (zero music), delivers it
   const html = competitorsPanel({ competitors: cards }, esc, () => '');
   assert.ok(html.includes('الصوت والإيقاع:'), 'Astra competitor card must display الصوت والإيقاع:');
 });
+
+test('Chaos #8: Marwan extracts competitor SEO tags/hashtags & seo_and_title_secret_ar, delivers real SEO signals to Adam (AGT-08) & Salma (AGT-03), and displays SEO in /astra/', async () => {
+  // 1) watchAndDissectBreakoutVideo passes competitor tags/hashtags and requests seo_and_title_secret_ar
+  let sentPrompt = '';
+  const dissected = await watchAndDissectBreakoutVideo(
+    { GEMINI_API_KEY_BACKUP: 'FAKE_BACKUP_KEY_1' },
+    {
+      video_id: 'bSxo1C66qVs',
+      title: 'الزوجة ليست من دمك… لكن 💛 #shorts',
+      channel_title: 'Maverick Vibes',
+      views: 160403,
+      subscribers: 473,
+      outlier_ratio: 320.81,
+      engagement_pct: 1.62,
+      competitor_tags: ['المودة والرحمة', 'قصص واقعية', 'خواطر قصيرة'],
+      competitor_hashtags: ['#shorts', '#خواطر'],
+    },
+    ['كلام يلمس القلب'],
+    {
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        sentPrompt = body?.contents?.[0]?.parts?.find((p) => typeof p.text === 'string')?.text || '';
+        return Response.json({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  hook_secret_ar: 'صدمة عاطفية أول ثانيتين.',
+                  visual_and_design_secret_ar: 'خطوط مضيئة على خلفية داكنة.',
+                  voice_and_delivery_secret_ar: 'نبرة هادئة مع وقفة صمت.',
+                  seo_and_title_secret_ar: 'عنوان قصير بصيغة تناقض + كلمة بحث المودة وهاشتاج #shorts.',
+                  pacing_and_twist_ar: 'إيقاع متدرج ينكسر في المنتصف.',
+                  psychological_trigger_ar: 'الامتنان الأسري.',
+                  why_it_succeeded_summary_ar: 'دمج فكرة عميقة مع عنوان قصير وبصريات نظيفة.',
+                  original_tamanina_angle_ar: 'زاوية قرآنية عن المودة والرحمة بدون تقليد.',
+                  recommended_modern_design_cue_ar: 'خلفية داكنة دافئة مع خطوط مضيئة.',
+                }),
+              }],
+            },
+          }],
+        });
+      },
+    },
+  );
+  assert.ok(sentPrompt.includes('seo_and_title_secret_ar'), 'Marwan prompt must request seo_and_title_secret_ar');
+  assert.ok(sentPrompt.includes('المودة والرحمة'), 'Marwan prompt must include observed competitor tags');
+  assert.equal(dissected?.seo_and_title_secret_ar, 'عنوان قصير بصيغة تناقض + كلمة بحث المودة وهاشتاج #shorts.');
+
+  // 2) Adam (AGT-08) & Salma (AGT-03) receive structured competitor SEO digest + Marwan brief containing SEO cue
+  const db = createSqliteD1();
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await ensureForgeTables(db);
+
+  await db.prepare(
+    `INSERT INTO omega_forge_radar_signals (id, radar_type, channel_id, source, signal_kind, observed_vs_predicted, score, payload_json, created_at)
+     VALUES ('FRG-CMP-SEO1', 'competitive_lab', 'tamanina_space', 'marwan_daily_youtube_scout', 'viral_video_secret', 'OBSERVED', 103.25, ?, '2026-12-27T23:15:55.747Z')`
+  ).bind(JSON.stringify({
+    video_id: 'bSxo1C66qVs',
+    channel_title: 'Maverick Vibes',
+    title: 'الزوجة ليست من دمك… لكن 💛 #shorts',
+    views: 160403,
+    outlier_ratio: 320.81,
+    hook_secret_ar: 'صدمة عاطفية أول ثانيتين.',
+    voice_and_delivery_secret_ar: 'نبرة هادئة مع وقفة صمت.',
+    seo_and_title_secret_ar: 'عنوان قصير بصيغة تناقض مع كلمة بحث المودة.',
+    competitor_tags: ['المودة والرحمة', 'خواطر مصرية', 'sk-secret-token-123456789012345'],
+    competitor_hashtags: ['#shorts', '#طمأنينة'],
+    recommended_modern_design_cue_ar: 'خلفية داكنة دافئة.',
+    original_tamanina_angle_ar: 'المودة والرحمة بدون تقليد.',
+    why_it_succeeded_summary_ar: 'دمج فكرة عميقة مع عنوان قوي.',
+  })).run();
+
+  const adamCtx = await buildRoleSpecificEmployeeContext(db, {}, { channelId: 'tamanina_space', employeeId: 'AGT-08' });
+  assert.ok(adamCtx?.competitor_and_youtube_seo_signals, 'Adam (AGT-08) MUST receive competitor_and_youtube_seo_signals');
+  assert.ok(adamCtx.competitor_and_youtube_seo_signals.competitor_tags.includes('المودة والرحمة'));
+  assert.equal(adamCtx.competitor_and_youtube_seo_signals.competitor_tags.some((t) => t.includes('sk-secret')), false, 'Secret-like tags MUST be stripped');
+  assert.ok(adamCtx.competitor_and_youtube_seo_signals.competitor_hashtags.includes('#طمأنينة'));
+  assert.ok(adamCtx.marwan_viral_market_brief?.brief_ar?.includes('SEO:'), 'Marwan brief must include SEO cue');
+
+  const salmaCtx = await buildRoleSpecificEmployeeContext(db, {}, { channelId: 'tamanina_space', employeeId: 'AGT-03' });
+  assert.ok(salmaCtx?.competitor_and_youtube_seo_signals?.competitor_tags?.includes('المودة والرحمة'), 'Salma (AGT-03) MUST also receive competitor SEO signals for causal learning');
+
+  // 3) /astra/ competitor projection & UI display sanitized SEO signals cleanly
+  const rows = (await db.prepare(`SELECT * FROM omega_forge_radar_signals WHERE id='FRG-CMP-SEO1'`).all()).results;
+  const cards = buildAstraCompetitorInsights({ forgeRadar: rows });
+  assert.ok(cards[0].seo && cards[0].seo.includes('عنوان قصير بصيغة تناقض'), `Expected SEO field on Astra card, got: ${cards[0].seo}`);
+  assert.equal(cards[0].seo.includes('sk-secret'), false);
+
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  const html = competitorsPanel({ competitors: cards }, esc, () => '');
+  assert.ok(html.includes('الـ SEO والكلمات:'), 'Astra competitor card must display الـ SEO والكلمات:');
+});

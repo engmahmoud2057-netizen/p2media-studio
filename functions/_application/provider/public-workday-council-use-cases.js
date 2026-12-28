@@ -437,7 +437,10 @@ async function executePublicNumericTask(db, env = {}, {
           payload.craft_persona_and_books = String(roleContext.craft_persona_and_books.brief_ar).slice(0, 620);
         }
         if (roleContext.marwan_viral_market_brief?.brief_ar) {
-          payload.marwan_viral_market_brief = String(roleContext.marwan_viral_market_brief.brief_ar).slice(0, 1080);
+          payload.marwan_viral_market_brief = String(roleContext.marwan_viral_market_brief.brief_ar).slice(0, 1120);
+        }
+        if (roleContext.competitor_and_youtube_seo_signals) {
+          payload.seo_signals = roleContext.competitor_and_youtube_seo_signals;
         }
         if (roleContext.salma_channel_self_audit_brief?.brief_ar) {
           payload.salma_channel_self_audit_brief = String(roleContext.salma_channel_self_audit_brief.brief_ar).slice(0, 520);
@@ -446,7 +449,7 @@ async function executePublicNumericTask(db, env = {}, {
           payload.creative_proposals = roleContext.recent_creative_proposals.slice(0, 2);
         }
         const sanitized = sanitizeScopedReasoningContext(JSON.stringify(payload), { channelId });
-        const txt = String(sanitized.text || '').replace(/https?:\/\/\S+/gi, '').slice(0, 3900);
+        const txt = String(sanitized.text || '').replace(/https?:\/\/\S+/gi, '').slice(0, 4200);
         return txt ? `Institutional role context (internal verified cross-layer data, cite IDs if relevant, never invent): ${txt}` : '';
       } catch {
         return '';
@@ -529,6 +532,18 @@ async function executePublicNumericTask(db, env = {}, {
         const cleanMarwan = String(antiRepetitionContext.marwanCompetitorBrief).replace(/https?:\/\/\S+/gi, '').slice(0, 1300);
         if (cleanMarwan && !containsCredentialPattern(cleanMarwan)) {
           lines.push(cleanMarwan);
+        }
+      }
+      if (antiRepetitionContext.youtubeSeoSignals && typeof antiRepetitionContext.youtubeSeoSignals === 'object') {
+        const s = antiRepetitionContext.youtubeSeoSignals;
+        const seoParts = [
+          Array.isArray(s.live_egypt_autocomplete) && s.live_egypt_autocomplete.length ? `بحث يوتيوب مصر الحي: ${s.live_egypt_autocomplete.slice(0, 6).join('، ')}` : '',
+          Array.isArray(s.competitor_tags) && s.competitor_tags.length ? `وسوم منافسين صاعدين: ${s.competitor_tags.slice(0, 8).join('، ')}` : '',
+          Array.isArray(s.competitor_hashtags) && s.competitor_hashtags.length ? `هاشتاجات: ${s.competitor_hashtags.slice(0, 6).join(' ')}` : '',
+        ].filter(Boolean).join(' | ');
+        const cleanSeo = seoParts.replace(/https?:\/\/\S+/gi, '').slice(0, 420);
+        if (cleanSeo && !containsCredentialPattern(cleanSeo)) {
+          lines.push(`إشارات SEO وبحث يوتيوب مصر (للاستلهام الحر بدون حشو): ${cleanSeo}`);
         }
       }
       if (typeof antiRepetitionContext.salmaSelfAuditBrief === 'string' && antiRepetitionContext.salmaSelfAuditBrief.trim()) {
