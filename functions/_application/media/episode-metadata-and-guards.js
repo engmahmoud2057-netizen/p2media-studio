@@ -83,6 +83,12 @@ export function extractAgt08SeoPackage(completedTasks = [], {
   if (Array.isArray(pTamSeo?.youtube_hashtags)) rawHashtags.push(...pTamSeo.youtube_hashtags);
 
   for (const t of agt08Tasks) {
+    const structured = t?.data?.artifact?.structured || t?.artifact?.structured || null;
+    if (structured && (Array.isArray(structured.youtube_tags) || Array.isArray(structured.youtube_hashtags))) {
+      if (Array.isArray(structured.youtube_tags)) rawTags.push(...structured.youtube_tags);
+      if (Array.isArray(structured.youtube_hashtags)) rawHashtags.push(...structured.youtube_hashtags);
+      continue;
+    }
     const txt = String(t?.data?.artifact?.text_ar || t?.artifact?.text_ar || '');
     const tagBlock = txt.match(/\*{0,2}(?:تاغز|التاغز|الوسوم|وسوم|الكلمات المفتاحية|كلمات مفتاحية|Tags)\s*[:：]\*{0,2}\s*([^\n]+(?:\n(?![#*]{1,3}\s|\*{2})[^\n]+){0,2})/i);
     if (tagBlock && tagBlock[1]) {

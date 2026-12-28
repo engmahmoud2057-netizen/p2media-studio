@@ -1093,3 +1093,97 @@ test('Chaos #15: Cross-slot isolation blocks primary SEO tags/hashtags AND prima
   assert.equal(secSeo.youtube_hashtags.includes('#طابور_الحياة'), false, `Primary hashtag bled into secondary: ${JSON.stringify(secSeo.youtube_hashtags)}`);
   assert.ok(secSeo.youtube_tags.includes('مراية الصبح'), 'Secondary slot MUST keep its own SEO tags');
 });
+
+test('Chaos #16: Typed slot_id + Dual JSON Envelope (p2media.handoff.v1) eliminates Arabic prose regex ambiguity across AGT-07/AGT-08/AGT-05 while keeping clean summary_ar for humans', async () => {
+  const { parseTypedWorkdayEnvelope, TYPED_HANDOFF_SCHEMA_VERSION } = await import('../functions/_domain/workday/typed-handoff-envelope.js');
+  const { extractApprovedAgt08Title, extractAgt05DesignSpec, filterTasksForSlotTopic } = await import('../functions/_domain/media/episode-pure-policies.js');
+  const { extractAgt08SeoPackage } = await import('../functions/_application/media/episode-metadata-and-guards.js');
+  const { planVerdicts } = await import('../functions/_studio-remediation.js');
+
+  // 1) AGT-07 emits typed REVISE_CONTENT even if Arabic prose mentions "رفض" / "استبدال" -> NEVER triggers REJECT_IDEA or false replacement!
+  const rawAgt07 = JSON.stringify({
+    schema_version: TYPED_HANDOFF_SCHEMA_VERSION,
+    slot_id: 'primary',
+    verdict: 'REVISE_CONTENT',
+    revision_items: ['تعديل تعبير الوش على الغلاف'],
+    summary_ar: 'الفكرة سليمة تماماً — نرفض الفكرة السلبية على الغلاف ونستبدل التعبير الحزين بتعبير هادئ.',
+  });
+  const env07 = parseTypedWorkdayEnvelope(rawAgt07, { role: 'AGT-07' });
+  assert.ok(env07, 'AGT-07 dual envelope must parse cleanly');
+  assert.equal(env07.slot_id, 'primary');
+  assert.equal(env07.structured.verdict, 'REVISE_CONTENT');
+  assert.equal(env07.summary_ar.includes('schema_version'), false, 'Human summary_ar must never contain raw JSON keys');
+
+  const resolved07 = resolveEffectiveWorkdayTopic({
+    morningTopicAr: 'الطابور مش عقاب… ده توقيت',
+    normalizedTasks: [{
+      ordinal: 6,
+      role: 'AGT-07',
+      slot: env07.slot_id,
+      structured: env07.structured,
+      review: false,
+      text_ar: env07.summary_ar,
+    }],
+    slot: 'primary',
+    replacement: false,
+  });
+  assert.equal(resolved07.effective_replacement, false, 'Typed REVISE_CONTENT MUST NEVER trigger false topic replacement regardless of Arabic prose wording');
+
+  // 2) Typed slot_id='primary' REJECT_TOPIC rejects ONLY primary and leaves secondary APPROVE_SLOT untouched!
+  const rawRejectPrimary = JSON.stringify({
+    schema_version: TYPED_HANDOFF_SCHEMA_VERSION,
+    slot_id: 'primary',
+    verdict: 'REJECT_TOPIC',
+    revision_items: [],
+    summary_ar: 'الموضوع الأول مكرر.',
+  });
+  const envRej = parseTypedWorkdayEnvelope(rawRejectPrimary, { role: 'AGT-07' });
+  const verdicts = planVerdicts({}, [{
+    data: { ordinal: 6, owner_role_id: 'AGT-07', artifact: { employee_id: 'AGT-07', text_ar: envRej.summary_ar, slot_id: envRej.slot_id, structured: envRej.structured } },
+  }]);
+  assert.equal(verdicts.primary, 'REJECT_IDEA');
+  assert.equal(verdicts.secondary, 'APPROVE_SLOT', 'Primary typed REJECT_TOPIC must never bleed into secondary');
+
+  // 3) Typed AGT-08 + AGT-05 envelopes bind strictly to slot_id with ZERO regex extraction
+  const env08Pri = parseTypedWorkdayEnvelope(JSON.stringify({
+    schema_version: TYPED_HANDOFF_SCHEMA_VERSION,
+    slot_id: 'primary',
+    approved_title_ar: 'الطابور مش عقاب… ده توقيت',
+    youtube_tags: ['طابور الحياة', 'توقيت ربنا'],
+    youtube_hashtags: ['#طابور_الحياة'],
+    summary_ar: 'حزمة SEO كاملة للخانة الأولى.',
+  }), { role: 'AGT-08' });
+  const env05Sec = parseTypedWorkdayEnvelope(JSON.stringify({
+    schema_version: TYPED_HANDOFF_SCHEMA_VERSION,
+    slot_id: 'secondary',
+    palette: { bg: '#0F172A', accent: '#F59E0B', text: '#F8FAFC' },
+    text_position: 'top',
+    text_align: 'center',
+    show_ornament: false,
+    preferred_motion_mode: 'arabic_kinetic_typography',
+    thumbnail_hook_ar: 'شوف نفسك صح',
+    summary_ar: 'مواصفة غلاف مراية الصبح.',
+  }), { role: 'AGT-05' });
+
+  const typedTasks = [
+    { id: 'T1', data: { ordinal: 10, owner_role_id: 'AGT-08', artifact: { employee_id: 'AGT-08', text_ar: env08Pri.summary_ar, slot_id: env08Pri.slot_id, structured: env08Pri.structured } } },
+    { id: 'T2', data: { ordinal: 11, owner_role_id: 'AGT-05', artifact: { employee_id: 'AGT-05', text_ar: env05Sec.summary_ar, slot_id: env05Sec.slot_id, structured: env05Sec.structured } } },
+  ];
+
+  // Filter strictly by slot_id (even with identical/empty topics!)
+  assert.equal(filterTasksForSlotTopic(typedTasks, { slot: 'primary' }).map((t) => t.id).join(','), 'T1');
+  assert.equal(filterTasksForSlotTopic(typedTasks, { slot: 'secondary' }).map((t) => t.id).join(','), 'T2');
+  assert.equal(extractApprovedAgt08Title(filterTasksForSlotTopic(typedTasks, { slot: 'primary' }), null), 'الطابور مش عقاب… ده توقيت');
+  assert.equal(extractApprovedAgt08Title(filterTasksForSlotTopic(typedTasks, { slot: 'secondary' }), null), '');
+
+  const secArt = extractAgt05DesignSpec(typedTasks, { slot: 'secondary', slotTopicAr: 'مراية الصبح', siblingTopicAr: 'الطابور' });
+  assert.equal(secArt?.palette?.bg, '#0F172A');
+  assert.equal(secArt?.preferred_motion_mode, 'arabic_kinetic_typography');
+
+  const priSeo = extractAgt08SeoPackage(typedTasks, { channelId: 'tamanina_space', topicAr: 'الطابور', slot: 'primary', siblingTopicAr: 'مراية الصبح' });
+  assert.ok(priSeo.youtube_tags.includes('طابور الحياة'));
+  assert.ok(priSeo.youtube_hashtags.includes('#طابور_الحياة'));
+
+  // 4) Plain legacy Arabic prose returns null (100% backward-compatible!)
+  assert.equal(parseTypedWorkdayEnvelope('## مراجعة عادية بالعربي بدون JSON', { role: 'AGT-07' }), null);
+});

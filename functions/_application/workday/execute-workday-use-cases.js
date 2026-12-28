@@ -24,6 +24,10 @@ import {
   PUBLIC_WORKDAY_READ_TOOLS,
 } from "../../_omega-dual-intelligence.js";
 import { WORKDAY_TASK_CONTRACT } from "../../_r003-validation-contracts.js";
+import {
+  parseTypedWorkdayEnvelope,
+  normalizeWorkdaySlotId,
+} from "../../_domain/workday/typed-handoff-envelope.js";
 import { deliverInstitutionalTelegramReport } from "../../_omega-telegram-executive.js";
 import {
   safeText,
@@ -430,7 +434,8 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
             };
             if (item.tool !== undefined && item.tool !== null && item.tool !== '') norm.tool = item.tool;
             if (item.depends_on !== undefined && item.depends_on !== null) norm.depends_on = item.depends_on;
-            return routeAssignment({...norm,deliverable:item.deliverable,slot:item.slot});
+            const normSlot = normalizeWorkdaySlotId(item.slot);
+            return routeAssignment({...norm,deliverable:item.deliverable,slot:normSlot && normSlot !== 'global' ? normSlot : undefined});
           })
         : rawEntries;
       const valid=entries.length && entries.every((item,index)=>item && safeText(item.reason_ar,WORKDAY_TASK_CONTRACT.max_reason_chars) && (live
@@ -783,9 +788,13 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       if (optionalTask) return {ok:true,status:'PARTIAL',workday_id:workdayId,failed_optional_task:record.job.task_id,failure_subreason:failureSubreason};
       return fail(state === 'WORKER_OUTCOME_UNVERIFIED' ? state : status);
     }
-    const artifactTextAr = selectedEvidence && !analyzeRead
+    const rawArtifactTextAr = selectedEvidence && !analyzeRead
       ? 'قراءات مشاهدة عامة تراكمية: '+selectedEvidence.views.join('، ')+' · وقت القياس '+selectedEvidence.observed_at
       : sanitizedText.text;
+    const typedEnvelope = (!selectedEvidence || analyzeRead)
+      ? parseTypedWorkdayEnvelope(rawArtifactTextAr, { role: record.job.owner_role_id, fallbackSlot: record.job.slot })
+      : null;
+    const artifactTextAr = typedEnvelope ? typedEnvelope.summary_ar : rawArtifactTextAr;
     const artifactSha256 = await computeArtifactSha256Hex(artifactTextAr);
     artifact={
       ...(peerReadback.length ? {peer_readback:peerReadback} : {}),
@@ -793,6 +802,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       ...(Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,record.job.tool) && !observation ? {requested_read_status:'UNAVAILABLE'} : {}),
       ...(selectedEvidence ? {selected_read:selectedEvidence,tool_selection_receipt:toolSelectionReceipt} : {}),
       ...(sanitizedText.urls_redacted > 0 ? { urls_redacted: sanitizedText.urls_redacted } : {}),
+      ...(typedEnvelope ? { structured: typedEnvelope.structured, slot_id: typedEnvelope.slot_id } : {}),
       type:selectedEvidence && !analyzeRead?'PUBLIC_SOURCE_READ':live?'SPECIALIST_WORK_PRODUCT':'EDITORIAL_DRAFT',
       employee_id:record.job.owner_role_id,
       ...(!result?.workday_backup && workerRoleContext?.retrieved_knowledge_ids?.length ? { retrieved_knowledge_ids: workerRoleContext.retrieved_knowledge_ids } : {}),

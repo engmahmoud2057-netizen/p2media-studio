@@ -4,6 +4,8 @@
  * Pure zero-I/O, zero-import domain rules extracted from `functions/api/episodes.js`.
  */
 
+import { normalizeWorkdaySlotId } from '../workday/typed-handoff-envelope.js';
+
 export function truncateOnWordBoundary(text, maxLen = 48) {
   const s = String(text || '').trim();
   if (s.length <= maxLen) return s;
@@ -99,8 +101,12 @@ export function filterTasksForSlotTopic(tasks = [], { slot = '', slotTopicAr = '
   const siblingExclusive = siblingTokens.filter((tok) => !slotSet.has(tok));
   const slotExclusive = slotTokens.filter((tok) => !new Set(siblingTokens).has(tok));
   return list.filter((t) => {
-    const explicitSlot = String(t?.data?.slot || t?.slot || '').trim();
-    if (explicitSlot && normSlot) return explicitSlot === normSlot;
+    const rawExplicit = normalizeWorkdaySlotId(
+      t?.data?.slot || t?.slot || t?.data?.artifact?.slot_id || t?.artifact?.slot_id
+      || t?.data?.artifact?.structured?.slot_id || t?.artifact?.structured?.slot_id
+    );
+    if (rawExplicit && rawExplicit !== 'global' && normSlot) return rawExplicit === normSlot;
+    if (rawExplicit === 'global') return true;
     if (!slotTopicAr || !siblingExclusive.length) return true;
     const txt = String(t?.data?.artifact?.text_ar || t?.artifact?.text_ar || '');
     const headerSlice = txt.slice(0, 600);
@@ -123,6 +129,16 @@ export function extractApprovedAgt08Title(completedTasks = [], mtgSlot = null) {
     })
     .sort((a, b) => Number(b?.data?.ordinal || b?.ordinal || 0) - Number(a?.data?.ordinal || a?.ordinal || 0));
   for (const t of agt08Tasks) {
+    const structured = t?.data?.artifact?.structured || t?.artifact?.structured || null;
+    const explicitTaskSlot = normalizeWorkdaySlotId(t?.data?.slot || t?.slot || t?.data?.artifact?.slot_id || structured?.slot_id);
+    const typedTitle = String(structured?.approved_title_ar || '').trim();
+    if (typedTitle.length >= 6 && typedTitle.length <= 72) {
+      if (!explicitTaskSlot && slotTopicTokens.length >= 2) {
+        const titleTokens = new Set(_extractArabicTopicTokens(typedTitle));
+        if (!slotTopicTokens.some((tok) => titleTokens.has(tok))) continue;
+      }
+      return typedTitle;
+    }
     const txt = String(t?.data?.artifact?.text_ar || t?.artifact?.text_ar || '');
     const m = txt.match(/\*{0,2}(?:العنوان النهائي|العنوان المعتمد|العنوان المقترح)\s*[:：]\*{0,2}\s*[«"']?([^\n»"']{6,72})[»"']?/);
     if (m && m[1]) {
@@ -130,7 +146,6 @@ export function extractApprovedAgt08Title(completedTasks = [], mtgSlot = null) {
       if (cleaned.length >= 6 && cleaned.length <= 72) {
         // Prevent a primary-slot AGT-08 title from bleeding into a distinct secondary slot
         // when the task has no explicit slot tag and shares zero topic tokens with mtgSlot.topic_ar.
-        const explicitTaskSlot = t?.data?.slot || t?.slot || null;
         if (!explicitTaskSlot && slotTopicTokens.length >= 2) {
           const titleTokens = new Set(_extractArabicTopicTokens(cleaned));
           const hasOverlap = slotTopicTokens.some((tok) => titleTokens.has(tok));
@@ -163,6 +178,18 @@ export function extractAgt05DesignSpec(completedTasks = [], { slot = '', slotTop
   const sourceIds = [];
 
   for (const t of artTasks) {
+    const structured = t?.data?.artifact?.structured || t?.artifact?.structured || null;
+    if (structured && typeof structured === 'object') {
+      if (t?.id) sourceIds.push(t.id);
+      if (!bg && structured.palette?.bg) bg = structured.palette.bg;
+      if (!text && structured.palette?.text) text = structured.palette.text;
+      if (!accent && structured.palette?.accent) accent = structured.palette.accent;
+      if (!textPosition && structured.text_position) textPosition = structured.text_position;
+      if (!textAlign && structured.text_align) textAlign = structured.text_align;
+      if (showOrnament === null && typeof structured.show_ornament === 'boolean') showOrnament = structured.show_ornament;
+      if (!preferredMotionMode && structured.preferred_motion_mode) preferredMotionMode = structured.preferred_motion_mode;
+      continue;
+    }
     const txt = String(t?.data?.artifact?.text_ar || t?.artifact?.text_ar || '');
     if (!txt) continue;
     if (t?.id) sourceIds.push(t.id);

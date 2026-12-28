@@ -155,8 +155,8 @@ function normalizeStructuredToken(raw) {
   ) {
     return 'HARD_HOLD';
   }
-  if (s === 'REJECT_IDEA' || s === 'REJECT' || s === 'REJECTED') return 'REJECT_IDEA';
-  if (s === 'REVISION_REQUIRED' || s === 'REVISE' || s === 'NEEDS_REVISION' || s === 'CONDITIONAL_HOLD') return 'REVISE';
+  if (s === 'REJECT_IDEA' || s === 'REJECT_TOPIC' || s === 'REJECT' || s === 'REJECTED') return 'REJECT_IDEA';
+  if (s === 'REVISION_REQUIRED' || s === 'REVISE_CONTENT' || s === 'REVISE' || s === 'NEEDS_REVISION' || s === 'CONDITIONAL_HOLD') return 'REVISE';
   if (s === 'APPROVE_SLOT' || s === 'APPROVE' || s === 'APPROVED' || s === 'PASS') return 'APPROVE_SLOT';
   return null;
 }
@@ -166,7 +166,11 @@ function normalizeStructuredToken(raw) {
  * Handles structured JSON, fenced JSON, explicit `REJECT / HOLD` prose/markdown,
  * and Arabic gate blocks while neutralizing negated mentions ("مفيش HOLD_DAY").
  */
-export function classifyWorkdayVerdictSignal(rawText, { role = '', slot = null, isReview = false } = {}) {
+export function classifyWorkdayVerdictSignal(rawText, { role = '', slot = null, isReview = false, structured = null } = {}) {
+  const typedAction = structured?.verdict ? normalizeStructuredToken(structured.verdict) : null;
+  if (typedAction) {
+    return { action: typedAction, isGlobalHold: typedAction === 'HOLD_DAY' || typedAction === 'HARD_HOLD', hasStructuredSlotDecisions: false, slotDecisions: null, parsed: structured, reason: `TYPED_ENVELOPE:${structured.verdict}` };
+  }
   const text = String(rawText || '').trim();
   if (!text) {
     return { action: null, isGlobalHold: false, hasStructuredSlotDecisions: false, slotDecisions: null, parsed: null, reason: null };
@@ -512,7 +516,8 @@ export function normalizeWorkdayTasks(completedTasks = [], workdayHistory = [], 
     const ordinal = Number.isInteger(ordinalRaw) && ordinalRaw > 0 ? ordinalRaw : 0;
     const taskId = String(entry.id || data.task_id || '').trim() || null;
     const taskAr = String(data.task_ar || entry.task_ar || '').trim();
-    const slot = data.slot || entry.slot || null;
+    const rawSlot = String(data.slot || entry.slot || artifact?.slot_id || artifact?.structured?.slot_id || '').trim().toLowerCase();
+    const slot = (rawSlot === 'primary' || rawSlot === 'secondary') ? rawSlot : null;
     const isReview = Boolean(data.review === true || entry.review === true);
     rawList.push({
       id: taskId || (ordinal ? `ord-${ordinal}-${role}` : `${source}-${fallbackSeq}`),
@@ -521,6 +526,7 @@ export function normalizeWorkdayTasks(completedTasks = [], workdayHistory = [], 
       role,
       task_ar: taskAr,
       slot,
+      structured: artifact?.structured || null,
       review: isReview,
       text_ar: text,
       source,
@@ -666,10 +672,11 @@ export function resolveEffectiveWorkdayTopic({
       }
     }
     if (!rejectedMorningTask && cleanMorning) {
-      const verdict = classifyWorkdayVerdictSignal(t.text_ar, { role: t.role, slot, isReview: t.review });
+      const verdict = classifyWorkdayVerdictSignal(t.text_ar, { role: t.role, slot, isReview: t.review, structured: t.structured });
       const explicitlyRejectsSlot = verdict.action === 'REJECT_IDEA';
       const supersededByLaterCeoApproval = latestCeoApprovalOrdinal > 0 && Number(t.ordinal || 0) > 0 && Number(t.ordinal || 0) < latestCeoApprovalOrdinal;
       if (supersededByLaterCeoApproval && !explicitlyRejectsSlot) continue;
+      if (t.structured?.verdict && !explicitlyRejectsSlot) continue;
       if (verdict.action === 'REVISE' && !explicitlyRejectsSlot) continue;
       const mentionsMorning = topicTokenOverlap(cleanMorning, t.text_ar) >= 0.45;
       const withoutNegatedRefusal = String(t.text_ar || '').replace(/(?:مش|ليس|ليست|لا|بدون|غير|وليس)\s+(?:رفض(?:اً|ا)?|مرفوض(?:ة|اً)?)/giu, '');

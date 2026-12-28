@@ -248,12 +248,13 @@ export function planVerdicts(plan={},tasks=[]) {
       const role=a.owner_role_id||artifact?.employee_id;
       if (!['AGT-01','AGT-07','AGT-11'].includes(role)) continue;
       const text=artifact?.text_ar||'';
-      const sig = classifyWorkdayVerdictSignal(text, { role, slot, isReview: Boolean(a.review) });
+      const sig = classifyWorkdayVerdictSignal(text, { role, slot, isReview: Boolean(a.review), structured: artifact?.structured || null });
       const parsed = sig.parsed || {};
       if (sig.action === 'HOLD_DAY' || parsed.day_decision==='HOLD_DAY' || text.trim()==='HOLD_DAY') {
         return {primary:'HOLD_DAY',secondary:'HOLD_DAY'};
       }
-      const taskSlot = parsed.slot || a.slot || null;
+      const rawTaskSlot = parsed.slot || parsed.slot_id || artifact?.slot_id || a.slot || null;
+      const taskSlot = rawTaskSlot && rawTaskSlot !== 'global' ? rawTaskSlot : null;
       if (taskSlot && taskSlot!==slot) continue;
 
       if (sig.isGlobalHold) {
