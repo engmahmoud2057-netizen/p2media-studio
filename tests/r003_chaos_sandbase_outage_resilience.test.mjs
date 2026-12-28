@@ -1007,3 +1007,29 @@ print(json.dumps({
   assert.ok(parsed.q_queue.some((q) => q.includes('queue')), `Queue narration must map to queue query, got: ${JSON.stringify(parsed.q_queue)}`);
   assert.ok(parsed.q_mirror.some((q) => q.includes('mirror')), `Mirror narration must map to mirror query, got: ${JSON.stringify(parsed.q_mirror)}`);
 });
+
+test('Chaos #14: Primary-slot AGT-08 title lock NEVER bleeds into a distinct secondary slot (e.g. الطابور must not lock مراية الصبح)', async () => {
+  const { extractApprovedAgt08Title } = await import('../functions/_domain/media/episode-pure-policies.js');
+  const tasks = [{
+    id: 'OMG-TSK-11',
+    data: {
+      ordinal: 11,
+      owner_role_id: 'AGT-08',
+      artifact: {
+        employee_id: 'AGT-08',
+        text_ar: 'العنوان المعتمد: «الطابور مش عقاب… ده توقيت»\nالوصف...',
+      },
+    },
+  }];
+  // Primary slot shares topic tokens -> locks correctly
+  assert.equal(
+    extractApprovedAgt08Title(tasks, { topic_ar: 'الطابور اللي واقف فيه… مش عقاب، ده ترتيب ربنا' }),
+    'الطابور مش عقاب… ده توقيت',
+  );
+  // Secondary slot has a distinct topic -> primary title MUST NOT bleed into secondary!
+  assert.equal(
+    extractApprovedAgt08Title(tasks, { topic_ar: 'مراية الصبح… قبل ما تقارن نفسك بحد' }),
+    '',
+    'Unscoped primary AGT-08 title MUST NOT bleed onto distinct secondary slot topic',
+  );
+});

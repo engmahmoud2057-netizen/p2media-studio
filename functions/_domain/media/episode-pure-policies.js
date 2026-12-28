@@ -75,9 +75,25 @@ export function hasPassingStudioAvQa(qa) {
 }
 
 
+function _extractArabicTopicTokens(text) {
+  const stop = new Set(['في', 'من', 'على', 'عن', 'إلى', 'الى', 'مع', 'مش', 'ده', 'دي', 'اللي', 'ان', 'أن', 'ما', 'لا', 'لو', 'قبل', 'بعد', 'كل', 'بس', 'هو', 'هي', 'او', 'أو', 'كان', 'ليه', 'إزاي', 'ازاي', 'يوم', 'اليوم', 'ربنا', 'الله']);
+  return [...new Set(
+    String(text || '')
+      .normalize('NFD')
+      .replace(/[\p{M}ـ]/gu, '')
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .split(/[^\u0600-\u06FF0-9a-zA-Z]+/u)
+      .map((w) => w.replace(/^ال(?=.{3,})/, '').trim().toLowerCase())
+      .filter((w) => w.length >= 3 && !stop.has(w))
+  )];
+}
+
 export function extractApprovedAgt08Title(completedTasks = [], mtgSlot = null) {
   const explicitSlotTitle = String(mtgSlot?.approved_title_ar || '').trim();
   if (explicitSlotTitle.length >= 6 && explicitSlotTitle.length <= 72) return explicitSlotTitle;
+  const slotTopicTokens = _extractArabicTopicTokens(mtgSlot?.topic_ar || '');
   const agt08Tasks = (Array.isArray(completedTasks) ? completedTasks : [])
     .filter((t) => {
       const role = t?.data?.owner_role_id || t?.data?.artifact?.employee_id || t?.owner_role_id || '';
@@ -89,7 +105,17 @@ export function extractApprovedAgt08Title(completedTasks = [], mtgSlot = null) {
     const m = txt.match(/\*{0,2}(?:العنوان النهائي|العنوان المعتمد|العنوان المقترح)\s*[:：]\*{0,2}\s*[«"']?([^\n»"']{6,72})[»"']?/);
     if (m && m[1]) {
       const cleaned = m[1].replace(/^\*+|\*+$/g, '').trim();
-      if (cleaned.length >= 6 && cleaned.length <= 72) return cleaned;
+      if (cleaned.length >= 6 && cleaned.length <= 72) {
+        // Prevent a primary-slot AGT-08 title from bleeding into a distinct secondary slot
+        // when the task has no explicit slot tag and shares zero topic tokens with mtgSlot.topic_ar.
+        const explicitTaskSlot = t?.data?.slot || t?.slot || null;
+        if (!explicitTaskSlot && slotTopicTokens.length >= 2) {
+          const titleTokens = new Set(_extractArabicTopicTokens(cleaned));
+          const hasOverlap = slotTopicTokens.some((tok) => titleTokens.has(tok));
+          if (!hasOverlap) continue;
+        }
+        return cleaned;
+      }
     }
   }
   return '';

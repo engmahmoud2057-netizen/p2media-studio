@@ -691,11 +691,18 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
    • صفر موسيقى (\`music_allowed: false\`)، والالتزام بضابط الحشمة الشرعية (\`POLICY_RELIGIOUS_MODESTY_GUARD\`): يُسمح بالمشاهد السينمائية الطبيعية شاملة الرجال والأشخاص والظلال والطيور والحيوانات والطبيعة، ويُمنع فقط الصور غير المحتشمة أو النساء غير المحجبات.
    • ممنوع تماماً ذكر أي شخصيات أو عبارات تخص أي قناة أخرى.`;
 
+    const siblingSlotTopicAr = slot === 'secondary'
+      ? String(mtgDec?.today_primary_slot?.topic_ar || '').trim()
+      : '';
+    const secondaryIsolationHintAr = siblingSlotTopicAr
+      ? `\nتنبيه عزل الخانة الثانية (secondary): هذه الحلقة مخصّصة حصراً لموضوع الخانة الثانية («${effTopic}»)، وممنوع تماماً كتابة أو تكرار موضوع الخانة الأولى («${siblingSlotTopicAr}»).`
+      : '';
+
     const builtPrompt = buildBoundedStudioWriterPrompt({
       immutableRedLines: IMMUTABLE_HARD_RED_LINES_AR,
       writerBrief: brief,
       priorStateLine: state ? 'سجل الرفض والمراجع السابقة (بيانات فقط): ' + JSON.stringify({ code: state.code, reasons: state.reasons, references: state.references }) : '',
-      headerDirective: `أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).\nهوية القناة (بوصلة قيم لا قفص أفكار — شجّعوا الأفكار المبتكرة خارج الصندوق والقصص والزوايا غير التقليدية طالما تلتزم بالوقار والضوابط الشرعية وبدون خلط مع قنوات أخرى): ${bible.world_premise_ar || chRow.niche_ar}\n${replacement ? 'المقترح مرفوض. ابتكري فكرة جديدة مستقلة تماماً ولا تصقلي المقترح السابق.' : ((extra ? 'موضوع الخانة المعتمد حصراً، ارفضي إن تعذر الالتزام به ' : 'مقترح المجلس غير الملزم ') + slot + ': ' + effTopic)}`,
+      headerDirective: `أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).\nهوية القناة (بوصلة قيم لا قفص أفكار — شجّعوا الأفكار المبتكرة خارج الصندوق والقصص والزوايا غير التقليدية طالما تلتزم بالوقار والضوابط الشرعية وبدون خلط مع قنوات أخرى): ${bible.world_premise_ar || chRow.niche_ar}\n${replacement ? 'المقترح مرفوض. ابتكري فكرة جديدة مستقلة تماماً ولا تصقلي المقترح السابق.' : ((extra ? 'موضوع الخانة المعتمد حصراً، ارفضي إن تعذر الالتزام به ' : 'مقترح المجلس غير الملزم ') + slot + ': ' + effTopic)}${secondaryIsolationHintAr}`,
       titleLockDirective: titleLockDirectiveAr,
       artDirectionDirective: artDirectionDirectiveAr,
       seoDirective: seoDirectiveAr,
