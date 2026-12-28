@@ -2777,11 +2777,17 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         f'Return STRICT JSON ONLY: {{"score":0-100,"verdict":"PASS"|"NEEDS_POLISH"|"FAIL","lip_sync_ok":true/false,"pronunciation_ok":true/false,"captions_ok":true/false,"issues_ar":["..."],"summary_ar":"تقييم صريح وقاسي بالعربي"}}'
     )
     if qualified_model:
+        ep_title_qa = str(episode.get("title_ar") or "").strip()[:120]
+        ep_topic_qa = str((episode.get("script") or {}).get("topic_ar") or ep_title_qa).strip()[:140]
         qa_prompt = (
             f"Act as P2Media's final audiovisual quality reviewer. Review the complete attached {dur:.1f}s "
-            "short for مساحة طمأنينة. Watch and listen together. Inspect intelligibility, dropped or clipped audio, "
-            "pronunciation, timing, readable Arabic captions, safe margins, clean visual cuts, and synchronization "
-            "where someone visibly speaks. Human Quran recitation is not Egyptian dialogue; do not require lip sync "
+            f"short for مساحة طمأنينة (title: '{ep_title_qa}', topic: '{ep_topic_qa}'). "
+            "Watch and listen together. Inspect intelligibility, dropped or clipped audio, "
+            "pronunciation, timing, readable Arabic captions, safe margins, clean visual cuts, synchronization "
+            "where someone visibly speaks, AND visual-to-story relevance (flag jarring off-topic footage such as an "
+            "unrelated child, pet, or random seasonal clip that contradicts the spoken scene in issues_ar and set "
+            "verdict to NEEDS_POLISH or FAIL when visuals noticeably clash with the script). "
+            "Human Quran recitation is not Egyptian dialogue; do not require lip sync "
             "for voiceover or off-screen recitation. Do not infer licensing from the footage. Describe concrete "
             "problems and timestamps in issues_ar. Use NEEDS_POLISH or FAIL if any quality check fails. "
             "If you cannot see and hear the full clip, do not give PASS. "

@@ -961,3 +961,49 @@ test('Chaos #12: Backup Gemini HTTP 429 is per-model (falls through from 3.8-fla
   assert.ok(res403?.ok);
   assert.equal(seen403.filter((s) => s.startsWith('k1:')).length, 1, `HTTP 403 must retire k1 immediately, saw: ${JSON.stringify(seen403)}`);
 });
+
+test('Chaos #13: Zero forced winter visual pollution, unrequested child stock clips blocked pre-render (allowed on family topics), concrete Arabic scene queries mapped, and Layla QA audits visual-story match', async () => {
+  const fs = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+
+  // 1) Release writer prompt no longer injects forced seasonal winter mood and requires concrete visual stock queries
+  const releaseSrc = fs.readFileSync(new URL('../functions/_application/media/release-workday-episodes.js', import.meta.url), 'utf8');
+  assert.equal(releaseSrc.includes('توجيه بصري/مزاجي موسمي فقط'), false, 'Forced seasonal winter prompt injection MUST be removed');
+  assert.ok(releaseSrc.includes('دقة التطابق البصري مع النص'), 'Writer prompt must instruct concrete visual fidelity for stock_query_en/flux_prompt_en');
+
+  // 2) Layla AGT-11 QA prompt includes episode title/topic and audits visual-to-story relevance
+  const renderSrc = fs.readFileSync(new URL('../studio/render_episode.py', import.meta.url), 'utf8');
+  assert.ok(renderSrc.includes('visual-to-story relevance'), 'Layla AGT-11 QA prompt must audit visual-to-story relevance');
+  assert.ok(renderSrc.includes("title: '{ep_title_qa}'"), 'Layla AGT-11 QA prompt must pass episode title to verifier');
+
+  // 3) Python pre-render stock topic-relevance filter & concrete Arabic query mapper
+  const pyOut = execFileSync('python3', ['-c', `
+import json, sys
+sys.path.insert(0, 'forge/data_tools')
+sys.path.insert(0, 'studio')
+from cinematic_media_free import check_stock_topic_relevance
+from engine_b_stock_footage import generate_segment_search_queries
+
+# Unrequested child clip on a queue/waiting query MUST be blocked
+r_block = check_stock_topic_relevance('person waiting in queue line', 'happy child winter snow bokeh portrait', channel_id='tamanina_space')
+# Explicitly requested family/child query MUST still be allowed
+r_allow = check_stock_topic_relevance('father and child walking peaceful park', 'father holding child hand walking sunlit park', channel_id='tamanina_space')
+# Concrete Arabic story scenes map to literal English visual queries
+q_queue = generate_segment_search_queries('إنت مش آخر الطابور… إنت في مكانك', '')
+q_mirror = generate_segment_search_queries('قبل ما تبص في المراية الصبح', '')
+
+print(json.dumps({
+    'block_child': r_block['blocked'],
+    'block_code': r_block['code'],
+    'allow_family': r_allow['blocked'],
+    'q_queue': q_queue,
+    'q_mirror': q_mirror,
+}, ensure_ascii=False))
+`], { cwd: new URL('..', import.meta.url).pathname, encoding: 'utf8' });
+  const parsed = JSON.parse(pyOut.trim());
+  assert.equal(parsed.block_child, true, 'Unrequested child clip on non-family scene MUST be blocked before download');
+  assert.equal(parsed.block_code, 'OFF_TOPIC_STOCK_CLIP_REJECTED');
+  assert.equal(parsed.allow_family, false, 'Family/child queries MUST remain 100% allowed');
+  assert.ok(parsed.q_queue.some((q) => q.includes('queue')), `Queue narration must map to queue query, got: ${JSON.stringify(parsed.q_queue)}`);
+  assert.ok(parsed.q_mirror.some((q) => q.includes('mirror')), `Mirror narration must map to mirror query, got: ${JSON.stringify(parsed.q_mirror)}`);
+});

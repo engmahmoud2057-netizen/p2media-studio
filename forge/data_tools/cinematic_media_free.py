@@ -119,6 +119,18 @@ OFF_TOPIC_CONTEMPLATIVE_JARRING_RE = re.compile(
     re.IGNORECASE,
 )
 
+UNREQUESTED_CHILD_CLIP_RE = re.compile(
+    r"\b(?:baby|babies|toddler|toddlers|infant|infants|preschool|kindergarten|little\s+boy|little\s+girl|child|children|kid|kids)\b"
+    r"|(?<![\u0600-\u06FF])(?:ال)?(?:طفل|طفلة|أطفال|رضيع|صغير)(?![\u0600-\u06FF])",
+    re.IGNORECASE,
+)
+
+CHILD_QUERY_INTENT_RE = re.compile(
+    r"\b(?:baby|babies|toddler|infant|child|children|kid|kids|family|parent|parents|mother|father|son|daughter|school|boy|girl)\b"
+    r"|(?<![\u0600-\u06FF])(?:ال)?(?:طفل|طفلة|أطفال|عائلة|أسرة|أب|أم|ابن|ابنة|أبناء|تربية)(?![\u0600-\u06FF])",
+    re.IGNORECASE,
+)
+
 CONTEMPLATIVE_VISUAL_DOMAIN_RE = re.compile(
     r"\b(?:sky|star|stars|starry|moon|moonlight|sun|sunrise|sunset|dawn|dusk|twilight|cloud|clouds|rain|raindrop|raindrops|"
     r"water|ocean|sea|wave|waves|river|lake|waterfall|stream|mountain|mountains|valley|forest|tree|trees|leaf|leaves|flower|garden|"
@@ -178,6 +190,19 @@ def check_stock_topic_relevance(
             "matched_terms": sorted(set(off_matches)),
             "reason": f"Jarring off-topic subject on contemplative/Quran scene: {', '.join(sorted(set(off_matches)))}",
         }
+
+    # Reject unrequested baby/child clips when the scene query has no child/family/parenting intent
+    # (prevents vague queries like "person waiting winter bokeh" from picking unrelated child videos on Pixabay).
+    if not CHILD_QUERY_INTENT_RE.search(q_str):
+        child_matches = [m.group(0).strip().lower() for m in UNREQUESTED_CHILD_CLIP_RE.finditer(c_str) if m.group(0).strip()]
+        if child_matches:
+            return {
+                "relevant": False,
+                "blocked": True,
+                "code": "OFF_TOPIC_STOCK_CLIP_REJECTED",
+                "matched_terms": sorted(set(child_matches)),
+                "reason": f"Unrequested child/baby stock clip on non-family scene: {', '.join(sorted(set(child_matches)))}",
+            }
 
     # Verify semantic relevance when descriptive clip metadata is available (prevent unrelated tag spam)
     stop_words = {"the", "and", "for", "with", "from", "into", "over", "free", "video", "stock", "clip", "file", "pexels", "pixabay", "mp4", "jpg", "png", "https", "http", "www", "com", "videos"}

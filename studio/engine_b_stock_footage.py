@@ -109,6 +109,11 @@ def generate_segment_search_queries(narration_ar: str, topic_hint_en: str = "") 
         (["فرامل", "جنوط", "إطارات", "brake", "wheel", "rim", "tire"], "sports car wheel brake caliper"),
         (["سيارة", "عربية", "سيارات", "lamborghini", "ferrari", "porsche", "car"], "modern sports car highway cinema"),
         (["تكنولوجيا", "بطارية", "كهرباء", "electric", "ev", "tech"], "electric car futuristic technology"),
+        # Everyday concrete human-story scenes (map literal Arabic story objects cleanly before generic mood fallbacks)
+        (["طابور", "انتظار", "queue", "waiting line"], "people waiting in line queue street"),
+        (["مراية", "مرآة", "mirror"], "mirror reflection calm morning light"),
+        (["باب", "مفتاح", "door", "key"], "hand opening wooden door warm light"),
+        (["علبة", "صندوق", "ذكريات", "box", "keepsake"], "vintage wooden keepsake box warm light"),
         # Calm reflective nature & Islamic architecture (for «مساحة طمأنينة» & contemplative channels — POLICY_RELIGIOUS_MODESTY_GUARD + strict topic relevance)
         (["مسجد", "صلاة", "قرآن", "مئذنة", "mosque", "islamic", "quran"], "mosque architecture sunset peaceful light"),
         (["بحر", "موج", "شاطئ", "ماء", "sea", "ocean", "waves", "water"], "calm ocean waves golden sunrise peaceful"),
