@@ -106,6 +106,14 @@ export function eligibleStudioRevision(status, prior, slot, { allowPersistentTra
       && Number.isInteger(prior?.attempts) && prior.attempts>=0 && prior.attempts<maxTransientAttempts) {
     return true;
   }
+  // Allow bounded recovery of WRITER_CONTEXT_LIMIT (a prompt-budget rejection where 0 writer LLM calls ran
+  // and 0 episodes were created) so a deployed prompt-budget fix automatically unblocks stalled slots.
+  if (allowPersistentTransient && status === 'COMPLETED_REJECTED'
+      && prior?.slot === slot
+      && errCode === 'WRITER_CONTEXT_LIMIT'
+      && Number.isInteger(prior?.attempts) && prior.attempts >= 0 && prior.attempts < MAX_REVISIONS) {
+    return true;
+  }
   if (prior?.error?.terminal) return false;
   // Resume the saved third draft for review only. Never grant a fourth writer call.
   if (Number(prior?.attempts)>=MAX_REVISIONS) return status==='RETRYABLE_ERROR' && prior.slot===slot

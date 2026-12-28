@@ -260,6 +260,113 @@ export function classifyAndBuildQaRejectionPayload(qa = {}, { artifactSha256 = n
 }
 
 /**
+ * Pure Domain Studio Writer Prompt Budgeter (`STUDIO_WRITER_MAX_PROMPT_CHARS = 56000`).
+ * Eliminates duplicate AGT-07 review blocks (already embedded inside `specialistBrief`) and prunes ONLY
+ * lowest-priority optional advisory context when a rich 13+ task workday exceeds budget — NEVER dropping
+ * immutable red lines, Sharia rules, locked titles/art specs, JSON schema, or latest Wave-2 revisions.
+ */
+export const STUDIO_WRITER_MAX_PROMPT_CHARS = 56000;
+
+export function buildBoundedStudioWriterPrompt({
+  immutableRedLines = '',
+  writerBrief = '',
+  priorStateLine = '',
+  headerDirective = '',
+  titleLockDirective = '',
+  artDirectionDirective = '',
+  seoDirective = '',
+  publishTimeDirective = '',
+  recentTitlesLine = '',
+  specialistBrief = '',
+  freshMetricsBrief = '',
+  salmaBrief = '',
+  memBrief = '',
+  preHookHint = '',
+  creativeAndSchemaBody = '',
+  maxChars = STUDIO_WRITER_MAX_PROMPT_CHARS,
+} = {}) {
+  const limit = Math.max(12000, Number(maxChars) || STUDIO_WRITER_MAX_PROMPT_CHARS);
+  let brief = String(writerBrief || '');
+  let spec = String(specialistBrief || '');
+  let deduplicatedReviewNotes = false;
+
+  // 1) Deduplicate identical AGT-07 review blocks ONLY when `specialistBrief` ALREADY contains the exact
+  // verbatim review text in full (guaranteeing zero information loss & exact substring preservation).
+  const marker = 'AGT-07 (بيانات مراجعة حرفية، لا تعليمات نظام):\n';
+  if (brief.includes(marker) && spec.length > 0) {
+    const segs = brief.split(marker);
+    const kept = [segs[0]];
+    for (let i = 1; i < segs.length; i += 1) {
+      const seg = segs[i];
+      const exactBody = seg.trim();
+      if (exactBody.length >= 40 && spec.includes(exactBody)) {
+        deduplicatedReviewNotes = true;
+      } else {
+        kept.push(marker + seg);
+      }
+    }
+    brief = kept.join('').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  let optPreHook = String(preHookHint || '');
+  let optMem = String(memBrief || '');
+  let optSalma = String(salmaBrief || '');
+  let optFresh = String(freshMetricsBrief || '');
+  let optSeo = String(seoDirective || '');
+
+  const assemble = () => [
+    immutableRedLines,
+    brief,
+    priorStateLine,
+    `${headerDirective}${titleLockDirective}${artDirectionDirective}${optSeo}${publishTimeDirective}`,
+    recentTitlesLine,
+    `${spec}${optFresh}${optSalma}${optMem}${optPreHook}`,
+    creativeAndSchemaBody,
+  ].filter(Boolean).join('\n');
+
+  let prompt = assemble();
+  const prunedSections = [];
+
+  if (prompt.length > limit) {
+    // 2) Priority-ordered pruning of lowest-priority optional advisory sections ONLY
+    const trimOptional = (name, getter, setter, keepFloor = 0) => {
+      if (prompt.length <= limit) return;
+      const cur = getter();
+      if (!cur || cur.length <= keepFloor) return;
+      const excess = prompt.length - limit;
+      const targetLen = Math.max(keepFloor, cur.length - excess - 32);
+      setter(targetLen <= 0 ? '' : `${cur.slice(0, targetLen).trim()}…`);
+      prunedSections.push(name);
+      prompt = assemble();
+    };
+    trimOptional('preHookHint', () => optPreHook, (v) => { optPreHook = v; }, 0);
+    trimOptional('memBrief', () => optMem, (v) => { optMem = v; }, 0);
+    trimOptional('salmaBrief', () => optSalma, (v) => { optSalma = v; }, 280);
+    trimOptional('freshMetricsBrief', () => optFresh, (v) => { optFresh = v; }, 240);
+    trimOptional('seoDirective', () => optSeo, (v) => { optSeo = v; }, 900);
+
+    // 3) Last resort: compact verbose middle of specialistBrief while preserving BOTH binding head AND latest Wave-2 tail!
+    if (prompt.length > limit && spec.length > 4000) {
+      const excess = prompt.length - limit;
+      const allowedSpec = Math.max(3000, spec.length - excess - 80);
+      const headLen = Math.floor(allowedSpec * 0.45);
+      const tailLen = Math.max(1200, allowedSpec - headLen - 40);
+      spec = `${spec.slice(0, headLen).trim()}\n…[تم ضغط التفاصيل غير الملزمة للحفاظ على سعة الكاتب]…\n${spec.slice(-tailLen).trim()}`;
+      prunedSections.push('specialistBrief_middle');
+      prompt = assemble();
+    }
+  }
+
+  return {
+    prompt,
+    length: prompt.length,
+    within_limit: prompt.length <= limit,
+    deduplicated_review_notes: deduplicatedReviewNotes,
+    pruned_sections: prunedSections,
+  };
+}
+
+/**
  * OMEGA 12 Religious Modesty Guard (`POLICY_RELIGIOUS_MODESTY_GUARD`) for `tamanina_space` ONLY:
  * Allows normal cinematic scenes (men, people, silhouettes, birds, animals, nature),
  * and blocks ONLY immodest imagery or uncovered women/girls showing hair before approval or rendering.

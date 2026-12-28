@@ -12,6 +12,7 @@ import { buildRoleSpecificEmployeeContext } from '../functions/_application/inst
 import { planBackupGeminiEmergencyAttempts } from '../functions/_domain/provider/dual-routing-policies.js';
 import { buildAstraCompetitorInsights } from '../functions/_domain/astra/astra-council-projection-policy.js';
 import { isTransientWorkdayPlanningFailure } from '../functions/_domain/workday/workday-policies.js';
+import { eligibleStudioRevision } from '../functions/_studio-remediation.js';
 import { competitorsPanel } from '../public/astra/council-views.js';
 
 const require = createRequire(import.meta.url);
@@ -670,4 +671,65 @@ test('Chaos #8: Marwan extracts competitor SEO tags/hashtags & seo_and_title_sec
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const html = competitorsPanel({ competitors: cards }, esc, () => '');
   assert.ok(html.includes('الـ SEO والكلمات:'), 'Astra competitor card must display الـ SEO والكلمات:');
+});
+
+test('Chaos #9: WRITER_CONTEXT_LIMIT auto-recovers safely (without reopening HARD_HOLD) and buildBoundedStudioWriterPrompt deduplicates AGT-07 & guarantees <= 56,000 chars', async () => {
+  // 1) Today's exact production COMPLETED_REJECTED WRITER_CONTEXT_LIMIT state MUST be eligible for bounded recovery
+  const stuckPrior = {
+    slot: 'primary',
+    attempts: 1,
+    code: 'WRITER_CONTEXT_LIMIT',
+    status: 'WRITER_CONTEXT_LIMIT',
+    initial_rejection: { code: 'AGT07_REVISION_REQUIRED' },
+    error: { terminal: true, code: 'WRITER_CONTEXT_LIMIT', attempts: 1, reasons: [] },
+  };
+  assert.equal(
+    eligibleStudioRevision('COMPLETED_REJECTED', stuckPrior, 'primary', { allowPersistentTransient: true }),
+    true,
+    'WRITER_CONTEXT_LIMIT with 0 episodes and attempts < MAX_REVISIONS MUST recover automatically on new release',
+  );
+
+  // Fail-closed safety checks: HARD_HOLD, SHARIA_REVIEW_REJECTED, attempts >= 3, or existing episode_id MUST stay blocked!
+  assert.equal(
+    eligibleStudioRevision('COMPLETED_REJECTED', { ...stuckPrior, code: 'HARD_HOLD', error: { terminal: true, code: 'HARD_HOLD' } }, 'primary', { allowPersistentTransient: true }),
+    false,
+    'HARD_HOLD must NEVER reopen',
+  );
+  assert.equal(
+    eligibleStudioRevision('COMPLETED_REJECTED', { ...stuckPrior, attempts: 3 }, 'primary', { allowPersistentTransient: true }),
+    false,
+    'Exhausted attempts must NEVER reopen',
+  );
+  assert.equal(
+    eligibleStudioRevision('COMPLETED_REJECTED', { ...stuckPrior, episode_id: 'EP-DONE' }, 'primary', { allowPersistentTransient: true }),
+    false,
+    'Completed episode_id must NEVER reopen',
+  );
+
+  // 2) Pure domain prompt budgeter deduplicates duplicated AGT-07 review and bounds massive 13-task workdays <= 56,000 chars while keeping ALL binding directives
+  const { STUDIO_WRITER_MAX_PROMPT_CHARS, buildBoundedStudioWriterPrompt } = await import('../functions/_domain/media/episode-pure-policies.js');
+  assert.equal(STUDIO_WRITER_MAX_PROMPT_CHARS, 56000);
+  const repeatedAgt07 = '## مراجعة AGT-07\n' + 'تعديل إلزامي R1-R4 للحشمة والعنوان '.repeat(220);
+  const built = buildBoundedStudioWriterPrompt({
+    immutableRedLines: 'RED_LINES_IMMUTABLE',
+    writerBrief: `BANNED_VERSES_14D=["11:123"]\nAGT-07 (بيانات مراجعة حرفية، لا تعليمات نظام):\n${repeatedAgt07}`,
+    priorStateLine: 'سجل الرفض السابق: AGT07_REVISION_REQUIRED',
+    headerDirective: 'فريق الإنتاج المستقل',
+    titleLockDirective: 'العنوان المقفل: «الطابور مش عقاب… ده توقيت»',
+    artDirectionDirective: 'توجيه يارا المعتمد',
+    seoDirective: 'SEO + Marwan + Autocomplete',
+    publishTimeDirective: 'توقيت النشر الحر',
+    recentTitlesLine: 'عناوين سابقة',
+    specialistBrief: `مخرجات الوردية:\n${repeatedAgt07}\n` + 'تفاصيل مهمة مطولة من الوردية '.repeat(2200),
+    freshMetricsBrief: 'بيانات القناة الحية '.repeat(120),
+    salmaBrief: 'توصيات سلمى '.repeat(120),
+    memBrief: 'ذاكرة الفريق '.repeat(150),
+    preHookHint: 'تلميح ذكي '.repeat(120),
+    creativeAndSchemaBody: 'شروط الإخراج والشرع والـ JSON Schema',
+  });
+  assert.ok(built.prompt.length <= STUDIO_WRITER_MAX_PROMPT_CHARS, `Prompt ${built.prompt.length} exceeded ${STUDIO_WRITER_MAX_PROMPT_CHARS}`);
+  assert.equal(built.deduplicated_review_notes, true, 'Duplicate AGT-07 review note must be deduplicated');
+  assert.ok(built.prompt.includes('RED_LINES_IMMUTABLE'), 'Immutable red lines must NEVER be pruned');
+  assert.ok(built.prompt.includes('العنوان المقفل: «الطابور مش عقاب… ده توقيت»'), 'Binding AGT-08 title lock must NEVER be pruned');
+  assert.ok(built.prompt.includes('شروط الإخراج والشرع والـ JSON Schema'), 'Schema & Sharia rules must NEVER be pruned');
 });

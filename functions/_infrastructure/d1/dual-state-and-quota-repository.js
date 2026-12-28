@@ -154,7 +154,7 @@ export async function ensureDualIntelligenceTables(db) {
 /**
  * Strips secrets and blocks cross-channel context leakage before ANY provider call.
  */
-export function sanitizeScopedReasoningContext(rawText, { channelId = '', maxChars = 36000, exemptRequestField = false } = {}) {
+export function sanitizeScopedReasoningContext(rawText, { channelId = '', maxChars = 56000, exemptRequestField = false } = {}) {
   const input = String(rawText || '');
   let sanitized = input;
   let redactedCount = 0;

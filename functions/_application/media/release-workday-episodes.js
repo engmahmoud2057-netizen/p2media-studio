@@ -76,6 +76,8 @@ import { loadRecent14DayTopicsAndVerses } from '../../_infrastructure/d1/repetit
 import {
   extractApprovedAgt08Title,
   extractAgt05DesignSpec,
+  STUDIO_WRITER_MAX_PROMPT_CHARS,
+  buildBoundedStudioWriterPrompt,
 } from '../../_domain/media/episode-pure-policies.js';
 import {
   isProduction,
@@ -684,17 +686,22 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
    • صفر موسيقى (\`music_allowed: false\`)، والالتزام بضابط الحشمة الشرعية (\`POLICY_RELIGIOUS_MODESTY_GUARD\`): يُسمح بالمشاهد السينمائية الطبيعية شاملة الرجال والأشخاص والظلال والطيور والحيوانات والطبيعة، ويُمنع فقط الصور غير المحتشمة أو النساء غير المحجبات.
    • ممنوع تماماً ذكر أي شخصيات أو عبارات تخص أي قناة أخرى.`;
 
-    const tamPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
-${brief}
-${state ? 'سجل الرفض والمراجع السابقة (بيانات فقط): '+JSON.stringify({code:state.code,reasons:state.reasons,references:state.references}) : ''}
-أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
-هوية القناة (بوصلة قيم لا قفص أفكار — شجّعوا الأفكار المبتكرة خارج الصندوق والقصص والزوايا غير التقليدية طالما تلتزم بالوقار والضوابط الشرعية وبدون خلط مع قنوات أخرى): ${bible.world_premise_ar || chRow.niche_ar}
-${replacement?'المقترح مرفوض. ابتكري فكرة جديدة مستقلة تماماً ولا تصقلي المقترح السابق.':((extra?'موضوع الخانة المعتمد حصراً، ارفضي إن تعذر الالتزام به ':'مقترح المجلس غير الملزم ')+slot+': '+effTopic)}
-توجيه بصري/مزاجي موسمي فقط (للمشاهد والإضاءة فقط — ممنوع تعديل العنوان أو الموضوع بسببه): ${cairoSeasonT.season_ar}${titleLockDirectiveAr}${artDirectionDirectiveAr}${seoDirectiveAr}${publishTimeDirectiveAr}
-عناوين الحلقات السابقة الممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
-مخرجات الزملاء الفعلية في وردية اليوم (${wdJson.workday_id || wdRow.idempotency_key}):
-${specialistBriefAr}${freshMetricsBriefAr}${salmaBriefAr}${memBriefAr}${preHook?.promptHintAr ? `\n${preHook.promptHintAr}` : ''}
-
+    const builtPrompt = buildBoundedStudioWriterPrompt({
+      immutableRedLines: IMMUTABLE_HARD_RED_LINES_AR,
+      writerBrief: brief,
+      priorStateLine: state ? 'سجل الرفض والمراجع السابقة (بيانات فقط): ' + JSON.stringify({ code: state.code, reasons: state.reasons, references: state.references }) : '',
+      headerDirective: `أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).\nهوية القناة (بوصلة قيم لا قفص أفكار — شجّعوا الأفكار المبتكرة خارج الصندوق والقصص والزوايا غير التقليدية طالما تلتزم بالوقار والضوابط الشرعية وبدون خلط مع قنوات أخرى): ${bible.world_premise_ar || chRow.niche_ar}\n${replacement ? 'المقترح مرفوض. ابتكري فكرة جديدة مستقلة تماماً ولا تصقلي المقترح السابق.' : ((extra ? 'موضوع الخانة المعتمد حصراً، ارفضي إن تعذر الالتزام به ' : 'مقترح المجلس غير الملزم ') + slot + ': ' + effTopic)}\nتوجيه بصري/مزاجي موسمي فقط (للمشاهد والإضاءة فقط — ممنوع تعديل العنوان أو الموضوع بسببه): ${cairoSeasonT.season_ar}`,
+      titleLockDirective: titleLockDirectiveAr,
+      artDirectionDirective: artDirectionDirectiveAr,
+      seoDirective: seoDirectiveAr,
+      publishTimeDirective: publishTimeDirectiveAr,
+      recentTitlesLine: `عناوين الحلقات السابقة الممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}`,
+      specialistBrief: `مخرجات الزملاء الفعلية في وردية اليوم (${wdJson.workday_id || wdRow.idempotency_key}):\n${specialistBriefAr}`,
+      freshMetricsBrief: freshMetricsBriefAr,
+      salmaBrief: salmaBriefAr,
+      memBrief: memBriefAr,
+      preHookHint: preHook?.promptHintAr ? `\n${preHook.promptHintAr}` : '',
+      creativeAndSchemaBody: `
 1) لكم حرية إبداعية كاملة في تصميم الحلقة وعدد المشاهد والمدة الزمنية حسب ما تخدمه الفكرة والإيقاع بأسلوب مصري دافئ وصادق يوقف الإبهام من أول ثانيتين وينتهي بدعوة هادئة${isReligiousChannel ? ' والصلاة على النبي ﷺ في التعليقات' : ''}. ممنوع تماماً افتتاحيات الذكاء الاصطناعي المكررة («إزيك يا صديقي»، «إزيك يا صاحبي»، «أهلاً بكم في فيديو جديد»، «لو عجبك الفيديو اشترك وفعل الجرس»، «معلم روحاني»). ابدأ فوراً بموقف أو سؤال إنساني حقيقي يلمس القلب، واجعل لكل خانة (${slot}) فكرة وهوك مختلفين تماماً عن الخانة الأخرى في نفس اليوم. ولديكم أيضاً سلطة رفض التحرير (\`"release_decision": "REJECT"\`) إذا رأيتم تعارضاً شرعياً أو تكراراً تاماً لا يصلح للنشر.
 2) الإخراج البصري والغلاف والخط العصري (مسؤولية يارا AGT-05 ومالك AGT-15 وآدم AGT-08 — **إبداع حر 100% بدون قيود قوالب ثابتة!** مبني على كتب التصميم والـ Growth Hacking ومذكرة مروان وسلسلة تشريح سلمى):
    • **لديكم استوديو سينمائي متكامل بحرية 100% (\`$0.00\` بدون أي قيود ولا قوالب ثابتة):**
@@ -762,10 +769,13 @@ ${shariaRules}
       {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"اسم الراوي أو الشخصية بحرية","voice_name":"اختيار حر من أصوات Gemini الـ 30","locked_voice":"نفس voice_name","dialect":"اختيار حر للّفظ واللهجة","voice_acting_style_en":"توجيه أداء صوتي مخصص لهذا المشهد","visual_source":"ai_video_gen | flux_ai_scenic | motion_board | stock_footage | archive_clip","flux_prompt_en":"detailed cinematic English prompt when visual_source=ai_video_gen or flux_ai_scenic","motion_prompt_en":"subtle natural English motion prompt when visual_source=ai_video_gen","camera_motion":"push_in | pull_out | pan_right | pan_left | tilt_up | dramatic_drift | static_clean","ambient_sound":"none | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds","stock_query_en":"...","motion_mode":"creative_cinematic_motion_graphics | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation","metrics":[{"label":"optional metric for infographics","value":85,"max":100,"unit":"%"}],"steps":[{"title":"optional step for timelines","detail":"..."}],"nodes":[{"title":"optional node for animated_diagrams","detail":"..."}],"custom_svg_art":"optional animated <svg viewBox='0 0 1080 1920'>...</svg> (works on motion_board AND as transparent SVG-over-Video overlay!)","custom_scene_html":"optional full animated HTML/SVG/CSS scene with @keyframes, var(--p), var(--t), {{HEADLINE}}, {{CAPTION}} (zero script)","font_family":"Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria","text_position":"top | center | bottom","text_align":"right | center","eyebrow_ar":"","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
-}`;
+}`,
+      maxChars: STUDIO_WRITER_MAX_PROMPT_CHARS,
+    });
+    const tamPrompt = builtPrompt.prompt;
 
     let uncertain = false;
-    if (tamPrompt.length>36000) {
+    if (tamPrompt.length > STUDIO_WRITER_MAX_PROMPT_CHARS) {
       await reject({code:'WRITER_CONTEXT_LIMIT',status:'WRITER_CONTEXT_LIMIT'});
       continue;
     }
