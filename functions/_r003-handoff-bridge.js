@@ -646,6 +646,16 @@ export function resolveEffectiveWorkdayTopic({
   let overrideTopic = '';
   let overrideTask = null;
   let rejectedMorningTask = null;
+  let latestCeoApprovalOrdinal = 0;
+
+  for (const t of authorityTasks) {
+    if (t.role !== 'AGT-01' && !t.review) continue;
+    const v = classifyWorkdayVerdictSignal(t.text_ar, { role: t.role, slot, isReview: t.review });
+    if (v.hasStructuredSlotDecisions && v.slotDecisions?.[slot] === 'APPROVE_SLOT'
+        && !v.isGlobalHold && v.action !== 'HARD_HOLD' && v.action !== 'HOLD_DAY' && v.action !== 'REJECT_IDEA') {
+      latestCeoApprovalOrdinal = Math.max(latestCeoApprovalOrdinal, Number(t.ordinal || 0));
+    }
+  }
 
   for (const t of authorityTasks) {
     if (!overrideTopic) {
@@ -658,8 +668,12 @@ export function resolveEffectiveWorkdayTopic({
     if (!rejectedMorningTask && cleanMorning) {
       const verdict = classifyWorkdayVerdictSignal(t.text_ar, { role: t.role, slot, isReview: t.review });
       const explicitlyRejectsSlot = verdict.action === 'REJECT_IDEA';
+      const supersededByLaterCeoApproval = latestCeoApprovalOrdinal > 0 && Number(t.ordinal || 0) > 0 && Number(t.ordinal || 0) < latestCeoApprovalOrdinal;
+      if (supersededByLaterCeoApproval && !explicitlyRejectsSlot) continue;
+      if (verdict.action === 'REVISE' && !explicitlyRejectsSlot) continue;
       const mentionsMorning = topicTokenOverlap(cleanMorning, t.text_ar) >= 0.45;
-      const rejectsMorningPattern = mentionsMorning && /(?:نرفض|أرفض|ارفض|رفض|رفضوا|مرفوض|تجن[ّ]?ب|إلغاء|الغاء|استبعاد|استبدال|عدم\s+استخدام)/iu.test(t.text_ar);
+      const withoutNegatedRefusal = String(t.text_ar || '').replace(/(?:مش|ليس|ليست|لا|بدون|غير|وليس)\s+(?:رفض(?:اً|ا)?|مرفوض(?:ة|اً)?)/giu, '');
+      const rejectsMorningPattern = mentionsMorning && /(?:(?:نرفض|أرفض|ارفض|رفضوا)\s+(?:ال)?(?:فكرة|مقترح|موضوع|طرح|حلقة)|(?:ال)?(?:فكرة|مقترح|موضوع)\s+(?:مرفوض(?:ة)?|ملغ[ىي](?:ة)?)|(?:إلغاء|الغاء|استبعاد|استبدال|عدم\s+استخدام)\s+(?:ال)?(?:فكرة|مقترح|موضوع))/iu.test(withoutNegatedRefusal);
       if (explicitlyRejectsSlot || rejectsMorningPattern) {
         rejectedMorningTask = t;
       }

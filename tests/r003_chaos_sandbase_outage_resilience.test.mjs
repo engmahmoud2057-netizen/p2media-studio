@@ -13,6 +13,7 @@ import { planBackupGeminiEmergencyAttempts } from '../functions/_domain/provider
 import { buildAstraCompetitorInsights } from '../functions/_domain/astra/astra-council-projection-policy.js';
 import { isTransientWorkdayPlanningFailure } from '../functions/_domain/workday/workday-policies.js';
 import { eligibleStudioRevision } from '../functions/_studio-remediation.js';
+import { resolveEffectiveWorkdayTopic } from '../functions/_r003-handoff-bridge.js';
 import { competitorsPanel } from '../public/astra/council-views.js';
 
 const require = createRequire(import.meta.url);
@@ -732,4 +733,77 @@ test('Chaos #9: WRITER_CONTEXT_LIMIT auto-recovers safely (without reopening HAR
   assert.ok(built.prompt.includes('RED_LINES_IMMUTABLE'), 'Immutable red lines must NEVER be pruned');
   assert.ok(built.prompt.includes('العنوان المقفل: «الطابور مش عقاب… ده توقيت»'), 'Binding AGT-08 title lock must NEVER be pruned');
   assert.ok(built.prompt.includes('شروط الإخراج والشرع والـ JSON Schema'), 'Schema & Sharia rules must NEVER be pruned');
+});
+
+test('Chaos #10: Conditional AGT-07 revision ("مش رفض" / "استبدل الغلاف") with Kareem APPROVE_SLOT NEVER triggers false effective_replacement, while genuine REJECT_IDEA still replaces', () => {
+  const morningTopic = 'الطابور اللي واقف فيه… مش عقاب، ده ترتيب ربنا';
+  const hajarConditional = {
+    ordinal: 6,
+    role: 'AGT-07',
+    review: false,
+    slot: null,
+    text_ar: '## مراجعة التغليف — AGT-07\n**الحكم: AGT07_REVISION_REQUIRED — إقرار مشروط، مش رفض.** فكرة الطابور اللي واقف فيه مش عقاب ده ترتيب ربنا سليمة شرعياً، لكن استبدل «وش الاستسلام» بـ «وش هادئ» وتجنّب أي قراءة جبرية.',
+  };
+  const kareemApproved = {
+    ordinal: 7,
+    role: 'AGT-01',
+    review: true,
+    slot: null,
+    text_ar: JSON.stringify({
+      decision_ar: 'قرار المجلس: إقرار مشروط لفكرة الطابور مع تعديل الغلاف والسؤال الختامي فقط، ومنع العنوان C.',
+      follow_ups: [],
+      slot_decisions: { primary: 'APPROVE_SLOT', secondary: 'APPROVE_SLOT' },
+    }),
+  };
+
+  // 1) Today's exact false-positive incident MUST preserve the approved topic (effective_replacement === false)
+  const resolved = resolveEffectiveWorkdayTopic({
+    morningTopicAr: morningTopic,
+    normalizedTasks: [hajarConditional, kareemApproved],
+    slot: 'primary',
+    replacement: false,
+  });
+  assert.equal(resolved.effective_replacement, false, `Conditional revision + Kareem APPROVE_SLOT must NEVER trigger replacement, got: ${JSON.stringify(resolved)}`);
+  assert.equal(resolved.effective_topic_ar, morningTopic);
+
+  // 2) Even WITHOUT Kareem #7 yet, Hajar's "مش رفض" + "استبدل الغلاف" MUST NOT be misread as rejecting the whole topic!
+  const hajarOnly = resolveEffectiveWorkdayTopic({
+    morningTopicAr: morningTopic,
+    normalizedTasks: [hajarConditional],
+    slot: 'primary',
+    replacement: false,
+  });
+  assert.equal(hajarOnly.effective_replacement, false, 'Negated "مش رفض" + cover "استبدل" must NEVER reject the whole topic');
+
+  // 3) Genuine rejection (explicit REJECT_IDEA or explicit topic refusal) MUST STILL trigger effective_replacement === true!
+  const genuineRejectStructured = resolveEffectiveWorkdayTopic({
+    morningTopicAr: morningTopic,
+    normalizedTasks: [{
+      ordinal: 7,
+      role: 'AGT-01',
+      review: true,
+      slot: null,
+      text_ar: JSON.stringify({
+        decision_ar: 'رفض الفكرة الأساسية لتكرارها.',
+        slot_decisions: { primary: 'REJECT_IDEA', secondary: 'APPROVE_SLOT' },
+      }),
+    }],
+    slot: 'primary',
+    replacement: false,
+  });
+  assert.equal(genuineRejectStructured.effective_replacement, true, 'Genuine REJECT_IDEA must still trigger replacement');
+
+  const genuineRejectArabic = resolveEffectiveWorkdayTopic({
+    morningTopicAr: morningTopic,
+    normalizedTasks: [{
+      ordinal: 6,
+      role: 'AGT-07',
+      review: false,
+      slot: null,
+      text_ar: 'نرفض فكرة الطابور اللي واقف فيه مش عقاب ده ترتيب ربنا بالكامل — المقترح مرفوض ولا يصلح.',
+    }],
+    slot: 'primary',
+    replacement: false,
+  });
+  assert.equal(genuineRejectArabic.effective_replacement, true, 'Explicit Arabic topic refusal must still trigger replacement');
 });
