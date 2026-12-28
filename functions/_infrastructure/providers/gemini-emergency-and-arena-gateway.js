@@ -94,15 +94,28 @@ export async function callBackupGeminiEmergency(db, env, {
   });
 
   const exhaustedKeys = new Set();
+  const softRateLimitedKeys = new Set();
+  const attemptedKeyModels = new Set();
   let timedOut = false;
   let timeoutCount = 0;
 
+  // Two-phase failover:
+  //   Pass 1 (Key-First): HTTP 429 soft-retires the key immediately so we rotate cleanly to remaining keys (k2..).
+  //   Pass 2 (Per-Model Recovery): ONLY if Pass 1 exhausted all keys with HTTP 429 (e.g. 3.8-flash quota hit on
+  //   both k1 & k2 while 3.6-flash is healthy), try remaining untried sibling models on soft-rate-limited keys.
+  for (const pass of [1, 2]) {
+  if (pass === 2 && (timedOut || softRateLimitedKeys.size === 0)) break;
   for (const step of strategy.attempts) {
     if (timedOut) break;
     const kIdx = step.keyIndex;
     if (exhaustedKeys.has(kIdx) || kIdx >= backupKeys.length) continue;
+    if (pass === 1 && softRateLimitedKeys.has(kIdx)) continue;
+    if (pass === 2 && !softRateLimitedKeys.has(kIdx)) continue;
     const gKey = backupKeys[kIdx];
     const model = step.model;
+    const kmKey = `${kIdx}:${model}`;
+    if (attemptedKeyModels.has(kmKey)) continue;
+    attemptedKeyModels.add(kmKey);
     const elapsedMs = liveCtx ? (Date.now() - liveCtx.start) : 0;
     // In strict strong-provider mode (no Workers AI fallback), use up to 101.5s (leaving 2.5s for D1 trace);
     // otherwise preserve >=22s before protectedBackup's 84s Workers AI cutoff.
@@ -136,10 +149,16 @@ export async function callBackupGeminiEmergency(db, env, {
           body: buildBody(useThinkingFirst),
         },
       );
-      if (resp.status === 429 || resp.status === 403 || resp.status === 401) {
+      if (resp.status === 403 || resp.status === 401) {
         attemptNotes.push(`k${kIdx + 1}:${model}:HTTP_${resp.status}`);
-        // Key quota/auth exhausted -> immediately retire this backup project key and roll over to remaining keys!
+        // Auth/project forbidden -> retire this backup project key and roll over to remaining keys.
         exhaustedKeys.add(kIdx);
+        continue;
+      }
+      if (resp.status === 429) {
+        attemptNotes.push(`k${kIdx + 1}:${model}:HTTP_429`);
+        // Pass 1 rotates immediately to remaining keys; Pass 2 can still try untried sibling models (e.g. 3.6-flash).
+        softRateLimitedKeys.add(kIdx);
         continue;
       }
       if (resp.status === 400) {
@@ -254,6 +273,7 @@ export async function callBackupGeminiEmergency(db, env, {
       }
       continue;
     }
+  }
   }
   setDiag({
     attempts: attemptNotes.slice(0, 12),

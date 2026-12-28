@@ -904,3 +904,60 @@ test('Chaos #11: Founder exception workday release isolates idempotency key, pre
   const blockReason = await checkBeforeStudio(db, excEp, today);
   assert.equal(blockReason, null, `Founder exception episode with verified AGT-07 digest MUST pass checkBeforeStudio, got: ${blockReason}`);
 });
+
+test('Chaos #12: Backup Gemini HTTP 429 is per-model (falls through from 3.8-flash to healthy 3.6-flash on same key), while HTTP 403 still retires the whole key', async () => {
+  const { callBackupGeminiEmergency } = await import('../functions/_infrastructure/providers/gemini-emergency-and-arena-gateway.js');
+  const seen = [];
+  const res = await callBackupGeminiEmergency(null, {
+    GEMINI_API_KEY_BACKUP: 'FAKE_K1_KEY',
+    GEMINI_API_KEY_BACKUP_2: 'FAKE_K2_KEY',
+    P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+  }, {
+    capability: 'production_workday_episode_review',
+    employeeId: 'AGT-07',
+    prompt: 'راجع المسودة وأعد JSON فقط.',
+    jsonMode: true,
+    fetchImpl: async (url, init) => {
+      const m = /\/models\/([^:]+):generateContent/.exec(String(url))?.[1] || 'unknown';
+      const k = init?.headers?.['x-goog-api-key'] === 'FAKE_K1_KEY' ? 'k1' : 'k2';
+      seen.push(`${k}:${m}`);
+      if (m === 'gemini-3.8-flash' || m === 'gemini-3.7-flash') {
+        return new Response('quota exceeded for model', { status: 429 });
+      }
+      if (m === 'gemini-3.6-flash') {
+        return Response.json({
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ decision: 'APPROVE', revision_items: [], notes_ar: 'معتمد بعد الفحص.' }) }] } }],
+          usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 40 },
+        });
+      }
+      return new Response('unexpected', { status: 500 });
+    },
+  });
+  assert.ok(res?.ok, `Expected 429 on 3.8/3.7 to fall through to healthy 3.6-flash on k1, got: ${JSON.stringify(res)} (seen=${JSON.stringify(seen)})`);
+  assert.equal(res.model, 'gemini-3.6-flash');
+  assert.ok(seen.includes('k1:gemini-3.6-flash'), `Must try gemini-3.6-flash on k1 after 3.8/3.7 HTTP 429, saw: ${JSON.stringify(seen)}`);
+
+  // Verify HTTP 403 STILL immediately retires the whole key (never wastes calls on k1 after 403)
+  const seen403 = [];
+  const res403 = await callBackupGeminiEmergency(null, {
+    GEMINI_API_KEY_BACKUP: 'FAKE_DEAD_K1',
+    GEMINI_API_KEY_BACKUP_2: 'FAKE_ALIVE_K2',
+    P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+  }, {
+    capability: 'production_workday_episode_review',
+    employeeId: 'AGT-07',
+    prompt: 'test',
+    jsonMode: true,
+    fetchImpl: async (url, init) => {
+      const m = /\/models\/([^:]+):generateContent/.exec(String(url))?.[1] || 'unknown';
+      const k = init?.headers?.['x-goog-api-key'] === 'FAKE_DEAD_K1' ? 'k1' : 'k2';
+      seen403.push(`${k}:${m}`);
+      if (k === 'k1') return new Response('forbidden', { status: 403 });
+      return Response.json({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ decision: 'APPROVE', revision_items: [], notes_ar: 'تم.' }) }] } }],
+      });
+    },
+  });
+  assert.ok(res403?.ok);
+  assert.equal(seen403.filter((s) => s.startsWith('k1:')).length, 1, `HTTP 403 must retire k1 immediately, saw: ${JSON.stringify(seen403)}`);
+});
