@@ -515,7 +515,7 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
     const bible = extractJsonSafe(chRow.character_bible_json) || {};
 
     const [marwanEvBrief, salmaSelfEvBrief, evLiveAuto] = await Promise.all([
-      loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 600 }).catch(() => null),
+      loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 880 }).catch(() => null),
       loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 500 }).catch(() => null),
       Promise.race([
         researchLiveTagsAndHashtags(env, {

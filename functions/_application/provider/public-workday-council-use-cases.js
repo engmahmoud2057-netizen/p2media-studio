@@ -25,6 +25,10 @@ import {
 import { claimIdempotencyKey, createCorrelationId, writeOmegaAuditLog } from "../../_omega-foundation.js";
 import { containsCredentialPattern } from "../../_domain/security/credential-policy.js";
 import {
+  isTransientWorkdayPlanningFailure,
+  NON_RETRYABLE_WORKDAY_PLANNING_SQL_LIST,
+} from "../../_domain/workday/workday-policies.js";
+import {
   publicAlternates,
   alternateModel,
   isDbAvailable,
@@ -167,15 +171,18 @@ async function executePublicNumericTask(db, env = {}, {
       claim={claimed:true,correlation_id:resumed.correlation_id};
     }
   }
-  const resumablePlanningFailures = ['DUAL_PROVIDERS_UNAVAILABLE', 'SANDBASE_SHARED_FREE_POOL_COOLDOWN', 'GEMINI_COOLDOWN_ACTIVE', 'DUAL_BUDGET_RECONCILIATION_REQUIRED'];
+  const isTransientPlanningFail = isTransientWorkdayPlanningFailure(claim?.response);
   if (((resumeScheduledCouncil && isCouncil) || (resumeWorkdayPlanning && isWorkdayCouncil && liveWorkday))
       && !recovery && !arena && env.P2MEDIA_RUNTIME_ENV === 'production'
       && claim?.duplicate
-      && ['GEMINI_OUTCOME_UNCERTAIN', ...resumablePlanningFailures].includes(claim.response?.status)
-      && env.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER === 'true') {
-    if (resumablePlanningFailures.includes(claim.response?.status) && resumeWorkdayPlanning && isWorkdayCouncil && liveWorkday) {
+      && (claim.response?.status === 'GEMINI_OUTCOME_UNCERTAIN' || isTransientPlanningFail)
+      && (env.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER === 'true' || prodEmergencyResilience)) {
+    if (isTransientPlanningFail && resumeWorkdayPlanning && isWorkdayCouncil && liveWorkday) {
       const previous = claim.response;
-      const interrupted=previous?.error?.classification==='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED';
+      const interrupted = previous?.error?.classification === 'SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED';
+      const hadPriorSandBaseTimeout = interrupted
+        || Boolean(previous?.prior_timeout)
+        || previous?.prior_dual_unavailable?.error?.classification === 'SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED';
       if (interrupted) {
         // A second planner can only propose text. Its input is the same public
         // agenda, without a private role brief or any tools.
@@ -185,20 +192,29 @@ async function executePublicNumericTask(db, env = {}, {
           AND r.status='RECONCILED' AND r.units_actual=1 AND r.estimated_cost_usd=0
           AND t.execution_id=? AND json_extract(t.actual_model_and_provider_json,'$.provider_returned')=0`)
           .bind('shared-sandbase:'+idempotencyKey,channelId,claim.correlation_id,previous.trace_id||'').first();
-        if(!settled?.verified || !env.AI || !env.ARENA_DB || env.ARENA_DB===db)
+        if(!settled?.verified || !canExecuteCouncilBackup)
           return {ok:false,status:'WORKDAY_DEBIT_OR_BACKUP_UNVERIFIED',llm_calls:0};
       }
       const resumed = await db.prepare(`UPDATE omega_idempotency_keys
         SET status='IN_PROGRESS', response_json=json_object('prior_dual_unavailable',json(response_json)), updated_at=?
         WHERE idempotency_key=? AND channel_id=? AND scope=? AND correlation_id=? AND status='FAILED'
-          AND json_extract(response_json,'$.status') IN ('DUAL_PROVIDERS_UNAVAILABLE','SANDBASE_SHARED_FREE_POOL_COOLDOWN','GEMINI_COOLDOWN_ACTIVE','DUAL_BUDGET_RECONCILIATION_REQUIRED')
+          AND coalesce(json_extract(response_json,'$.status'),'') <> ''
+          AND json_extract(response_json,'$.status') NOT IN (${NON_RETRYABLE_WORKDAY_PLANNING_SQL_LIST})
+          AND coalesce(json_extract(response_json,'$.error.http_status'),0) <> 400
+          AND coalesce(json_extract(response_json,'$.error.classification'),'') NOT IN (${NON_RETRYABLE_WORKDAY_PLANNING_SQL_LIST})
           AND NOT EXISTS (SELECT 1 FROM omega_tasks WHERE channel_id=? AND correlation_id=?)
           AND EXISTS (SELECT 1 FROM omega_control_state WHERE id='global' AND kill_switch_active=0)
           AND EXISTS (SELECT 1 FROM creator_channels WHERE id=? AND auto_pilot_enabled=1)
         RETURNING correlation_id`)
         .bind(cairoNow().iso, auditKey, channelId, capability, claim.correlation_id, channelId, claim.correlation_id, channelId).first();
       if (resumed?.correlation_id) {
-        if(interrupted) timeoutPrior=previous;
+        if (hadPriorSandBaseTimeout) {
+          timeoutPrior = {
+            error: { classification: 'SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED' },
+            trace_id: previous?.trace_id || previous?.prior_timeout?.trace_id || previous?.prior_dual_unavailable?.trace_id || claim.correlation_id,
+            previous,
+          };
+        }
         resumedDualUnavailable = true;
         resumedPrimary = { correlationId: resumed.correlation_id, previous };
         claim = { claimed: true, correlation_id: resumed.correlation_id };
@@ -421,7 +437,7 @@ async function executePublicNumericTask(db, env = {}, {
           payload.craft_persona_and_books = String(roleContext.craft_persona_and_books.brief_ar).slice(0, 620);
         }
         if (roleContext.marwan_viral_market_brief?.brief_ar) {
-          payload.marwan_viral_market_brief = String(roleContext.marwan_viral_market_brief.brief_ar).slice(0, 560);
+          payload.marwan_viral_market_brief = String(roleContext.marwan_viral_market_brief.brief_ar).slice(0, 960);
         }
         if (roleContext.salma_channel_self_audit_brief?.brief_ar) {
           payload.salma_channel_self_audit_brief = String(roleContext.salma_channel_self_audit_brief.brief_ar).slice(0, 520);
@@ -430,7 +446,7 @@ async function executePublicNumericTask(db, env = {}, {
           payload.creative_proposals = roleContext.recent_creative_proposals.slice(0, 2);
         }
         const sanitized = sanitizeScopedReasoningContext(JSON.stringify(payload), { channelId });
-        const txt = String(sanitized.text || '').replace(/https?:\/\/\S+/gi, '').slice(0, 3400);
+        const txt = String(sanitized.text || '').replace(/https?:\/\/\S+/gi, '').slice(0, 3900);
         return txt ? `Institutional role context (internal verified cross-layer data, cite IDs if relevant, never invent): ${txt}` : '';
       } catch {
         return '';
@@ -510,7 +526,7 @@ async function executePublicNumericTask(db, env = {}, {
         lines.push(`Recent dominant keywords (historical memory only): ${safeKeywords.join('، ')}`);
       }
       if (typeof antiRepetitionContext.marwanCompetitorBrief === 'string' && antiRepetitionContext.marwanCompetitorBrief.trim()) {
-        const cleanMarwan = String(antiRepetitionContext.marwanCompetitorBrief).replace(/https?:\/\/\S+/gi, '').slice(0, 1100);
+        const cleanMarwan = String(antiRepetitionContext.marwanCompetitorBrief).replace(/https?:\/\/\S+/gi, '').slice(0, 1200);
         if (cleanMarwan && !containsCredentialPattern(cleanMarwan)) {
           lines.push(cleanMarwan);
         }
@@ -641,7 +657,7 @@ async function executePublicNumericTask(db, env = {}, {
             idempotencyKey: `emg:${isCouncil ? 'council' : 'workday'}:${claim.correlation_id}:${retryTag}`,
             maxTokens: isCouncil ? 4096 : 3072,
             jsonMode: emergencyJsonMode,
-            thinkingLevel: 'low',
+            thinkingLevel: (liveWorkday || strictStrongOnly) ? 'none' : 'low',
             fetchImpl,
             // Reserve >=26s for Google Gemini Backup so Paid never starves the independent backup provider!
             maxTimeoutMs: paidCapMs,
@@ -711,13 +727,16 @@ async function executePublicNumericTask(db, env = {}, {
   const geminiTransportUncertain = result?.status === 'GEMINI_OUTCOME_UNCERTAIN'
     && ['GEMINI_NETWORK_OR_TIMEOUT', 'GEMINI_RECEIPT_UNVERIFIED', 'GEMINI_ALL_MODELS_FAILED', 'GEMINI_OUTCOME_UNCERTAIN']
       .includes(result?.gemini_failure?.error_code || 'GEMINI_OUTCOME_UNCERTAIN');
-  const dualOutageOrCooldown = !result?.ok && [
-    'DUAL_PROVIDERS_UNAVAILABLE',
-    'SANDBASE_SHARED_FREE_POOL_COOLDOWN',
-    'GEMINI_COOLDOWN_ACTIVE',
-    'DEEPSEEK_TEXT_POOL_UNAVAILABLE',
-    'SANDBASE_SHARED_OPERATIONS_RESERVATION_NOT_ACQUIRED',
-  ].includes(result?.status);
+  const dualOutageOrCooldown = !result?.ok && (
+    [
+      'DUAL_PROVIDERS_UNAVAILABLE',
+      'SANDBASE_SHARED_FREE_POOL_COOLDOWN',
+      'GEMINI_COOLDOWN_ACTIVE',
+      'DEEPSEEK_TEXT_POOL_UNAVAILABLE',
+      'SANDBASE_SHARED_OPERATIONS_RESERVATION_NOT_ACQUIRED',
+    ].includes(result?.status)
+    || (result?.deepseek_failure?.status !== 400 && isTransientWorkdayPlanningFailure(result))
+  );
   if (!splitTurn && prodBackupEnabled && (liveWorkday || isCouncil && (resumeScheduledCouncil || followup)) && !result?.ok && !result?.backup_rejection
       && (workdayTimeout || geminiTransportUncertain || dualOutageOrCooldown || (isTransientText(result) && [429,503,504].includes(result.deepseek_failure?.status)))) {
     const reason = workdayTimeout

@@ -255,7 +255,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       .catch(()=>null) : null;
     let [marwanBrief, salmaSelfBrief] = (scheduled || founderFollowup)
       ? await Promise.all([
-          loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1100 }).catch(() => null),
+          loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1200 }).catch(() => null),
           loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 750 }).catch(() => null),
         ])
       : [null, null];
@@ -284,7 +284,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         new Promise((resolve) => setTimeout(resolve, 24000)),
       ]);
       [marwanBrief, salmaSelfBrief] = await Promise.all([
-        loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1100 }).catch(() => marwanBrief),
+        loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1200 }).catch(() => marwanBrief),
         loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 750 }).catch(() => salmaSelfBrief),
       ]);
     }

@@ -40,6 +40,7 @@ import {
   isApprovedProductionReceiptCost,
   workdayError,
   deferred,
+  NON_RETRYABLE_WORKDAY_PLANNING_SQL_LIST,
 } from "../../_domain/workday/workday-policies.js";
 import {
   liveGrantSql,
@@ -271,7 +272,10 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
             OR EXISTS (SELECT 1 FROM omega_idempotency_keys r
               WHERE r.idempotency_key='public-audience:public-workday:council:' || coalesce(json_extract(w.response_json,'$.planning_resume_id'),json_extract(w.response_json,'$.workday_id'))
                 AND r.channel_id=w.channel_id AND r.scope='live_workday_council' AND r.status='FAILED'
-                AND json_extract(r.response_json,'$.status') IN ('DUAL_PROVIDERS_UNAVAILABLE','SANDBASE_SHARED_FREE_POOL_COOLDOWN','GEMINI_COOLDOWN_ACTIVE','DUAL_BUDGET_RECONCILIATION_REQUIRED'))
+                AND coalesce(json_extract(r.response_json,'$.status'),'') <> ''
+                AND json_extract(r.response_json,'$.status') NOT IN (${NON_RETRYABLE_WORKDAY_PLANNING_SQL_LIST})
+                AND coalesce(json_extract(r.response_json,'$.error.http_status'),0) <> 400
+                AND coalesce(json_extract(r.response_json,'$.error.classification'),'') NOT IN (${NON_RETRYABLE_WORKDAY_PLANNING_SQL_LIST}))
           )
           AND EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
             JOIN omega_activation_state a ON a.id='global' WHERE c.id=w.channel_id

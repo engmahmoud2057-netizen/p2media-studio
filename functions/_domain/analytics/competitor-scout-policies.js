@@ -75,6 +75,52 @@ export function extractNormalizedArabicTokens(text = '') {
 }
 
 /**
+ * Fair-Budget Pure Formatter for Marwan (AGT-02) Competitor Brief (Zero-Truncation Guarantee).
+ * Allocates a guaranteed per-video character budget BEFORE joining so Video #1 can NEVER starve
+ * or silently chop off Video #2 (e.g. a 320.8x breakout outlier) inside workday/council/studio prompts.
+ */
+export function formatMarwanCompetitorBrief(items = [], { maxChars = 960 } = {}) {
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  if (!list.length) return '';
+  const limit = Math.max(240, Number(maxChars) || 960);
+  const header = 'مذكرة مروان (AGT-02) — أسرار فيديوهات صاعدة (للاستلهام الحر الاختياري بدون أي نسخ):';
+  const available = Math.max(120, limit - header.length - 1);
+  const perItemBudget = Math.max(110, Math.floor((available - list.length) / list.length));
+
+  const clip = (raw, n) => {
+    const clean = String(raw || '').replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    return clean.length > n ? `${clean.slice(0, Math.max(1, n - 1)).trim()}…` : clean;
+  };
+
+  const formattedLines = list.map((it, idx) => {
+    const ratio = Number.isFinite(Number(it.outlier_ratio)) ? `${Number(it.outlier_ratio)}x` : '?x';
+    const prefix = `${idx + 1}) [${it.id || 'CMP'} | ${ratio}]`;
+    const bodyBudget = Math.max(60, perItemBudget - prefix.length - 1);
+    const titleCap = Math.min(48, Math.floor(bodyBudget * 0.16));
+    const hookCap = Math.min(110, Math.floor(bodyBudget * 0.27));
+    const designCap = Math.min(110, Math.floor(bodyBudget * 0.27));
+    const angleCap = Math.min(115, Math.floor(bodyBudget * 0.28));
+
+    const parts = [];
+    const t = clip(it.title, titleCap);
+    if (t) parts.push(`«${t}»`);
+    const hook = clip(it.hook_secret_ar || it.why_it_succeeded_summary_ar, hookCap);
+    if (hook) parts.push(`هوك: ${hook}`);
+    const design = clip(it.recommended_modern_design_cue_ar || it.visual_and_design_secret_ar, designCap);
+    if (design) parts.push(`بصريات: ${design}`);
+    const angle = clip(it.original_tamanina_angle_ar, angleCap);
+    if (angle) parts.push(`زاوية: ${angle}`);
+
+    const line = `${prefix} ${parts.join(' | ')}`;
+    return line.length > perItemBudget ? `${line.slice(0, perItemBudget - 1).trim()}…` : line;
+  });
+
+  const full = [header, ...formattedLines].join('\n');
+  return full.length > limit ? `${full.slice(0, limit - 1).trim()}…` : full;
+}
+
+/**
  * Senior-Grade Scalable History Context for Khalid (AGT-14) — ZERO arbitrary 8 or 20 ceiling!
  * Always combines:
  *   1) Latest 15 distinct episodes strictly ordered NEWEST-FIRST (created_at DESC)

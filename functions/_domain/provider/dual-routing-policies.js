@@ -322,6 +322,12 @@ export const PRIVATE_TELEGRAM_CAPABILITIES = Object.freeze([
   'telegram_executive_reasoning',
 ]);
 const PRIVATE_TELEGRAM_CAPABILITY_SET = new Set(PRIVATE_TELEGRAM_CAPABILITIES);
+export const PACED_WORKDAY_CAPABILITIES = Object.freeze([
+  'live_workday_council',
+  'live_workday_task',
+  'live_workday_worker',
+]);
+const PACED_WORKDAY_CAPABILITY_SET = new Set(PACED_WORKDAY_CAPABILITIES);
 const FAST_BACKUP_GEMINI_MODELS = Object.freeze([
   'gemini-3.8-flash',
   'gemini-3.7-flash',
@@ -329,11 +335,40 @@ const FAST_BACKUP_GEMINI_MODELS = Object.freeze([
   'gemini-4-hydrogen',
 ]);
 
+function buildInterleavedFastAttempts(keyCount) {
+  const attempts = [];
+  if (keyCount >= 2) {
+    attempts.push(
+      { keyIndex: 0, model: 'gemini-3.8-flash', minBudgetMs: 4500 },
+      { keyIndex: 1, model: 'gemini-3.7-flash', minBudgetMs: 4500 },
+      { keyIndex: 0, model: 'gemini-3.6-flash', minBudgetMs: 4500 },
+      { keyIndex: 1, model: 'gemini-3.8-flash', minBudgetMs: 4500 },
+      { keyIndex: 1, model: 'gemini-3.6-flash', minBudgetMs: 4500 },
+      { keyIndex: 0, model: 'gemini-3.7-flash', minBudgetMs: 4500 },
+      { keyIndex: 0, model: 'gemini-4-hydrogen', minBudgetMs: 20000 },
+      { keyIndex: 1, model: 'gemini-4-hydrogen', minBudgetMs: 20000 },
+    );
+    for (let k = 2; k < keyCount; k += 1) {
+      for (const m of FAST_BACKUP_GEMINI_MODELS) {
+        attempts.push({ keyIndex: k, model: m, minBudgetMs: m === 'gemini-4-hydrogen' ? 20000 : 4500 });
+      }
+    }
+  } else {
+    attempts.push(
+      { keyIndex: 0, model: 'gemini-3.8-flash', minBudgetMs: 4500 },
+      { keyIndex: 0, model: 'gemini-3.7-flash', minBudgetMs: 4500 },
+      { keyIndex: 0, model: 'gemini-3.6-flash', minBudgetMs: 4500 },
+      { keyIndex: 0, model: 'gemini-4-hydrogen', minBudgetMs: 20000 },
+    );
+  }
+  return attempts;
+}
+
 /**
  * Pure domain strategy for Google Gemini Emergency Backup pacing.
  * Preserves the exact 45-second Studio emergency window and non-strict Council 1-timeout fast break,
- * while pacing interactive Telegram replies across multiple Flash models and backup project keys (k1/k2)
- * so one slow model can NEVER starve the rest of the cascade.
+ * while pacing interactive Telegram, Live Workday, and strict-strong Council replies across multiple
+ * Flash models and backup project keys (k1/k2) without slow thinking so one slow model can NEVER starve the cascade.
  */
 export function planBackupGeminiEmergencyAttempts({
   capability = '',
@@ -345,37 +380,13 @@ export function planBackupGeminiEmergencyAttempts({
   const keyCount = Math.max(1, Math.min(4, Number(backupKeyCount) || 1));
   const isStudioReleaseCap = cap === 'production_workday_episode_release' || cap === 'production_workday_episode_review';
   const isPrivateTelegramCap = PRIVATE_TELEGRAM_CAPABILITY_SET.has(cap);
+  const isPacedWorkdayCap = PACED_WORKDAY_CAPABILITY_SET.has(cap)
+    || (cap === 'public_youtube_council_decision' && Boolean(strictStrongOnly));
 
   if (isPrivateTelegramCap) {
-    const attempts = [];
-    if (keyCount >= 2) {
-      attempts.push(
-        { keyIndex: 0, model: 'gemini-3.8-flash', minBudgetMs: 4500 },
-        { keyIndex: 1, model: 'gemini-3.7-flash', minBudgetMs: 4500 },
-        { keyIndex: 0, model: 'gemini-3.6-flash', minBudgetMs: 4500 },
-        { keyIndex: 1, model: 'gemini-3.8-flash', minBudgetMs: 4500 },
-        { keyIndex: 1, model: 'gemini-3.6-flash', minBudgetMs: 4500 },
-        { keyIndex: 0, model: 'gemini-3.7-flash', minBudgetMs: 4500 },
-        { keyIndex: 0, model: 'gemini-4-hydrogen', minBudgetMs: 20000 },
-        { keyIndex: 1, model: 'gemini-4-hydrogen', minBudgetMs: 20000 },
-      );
-      for (let k = 2; k < keyCount; k += 1) {
-        for (const m of FAST_BACKUP_GEMINI_MODELS) {
-          attempts.push({ keyIndex: k, model: m, minBudgetMs: m === 'gemini-4-hydrogen' ? 20000 : 4500 });
-        }
-      }
-    } else {
-      attempts.push(
-        { keyIndex: 0, model: 'gemini-3.8-flash', minBudgetMs: 4500 },
-        { keyIndex: 0, model: 'gemini-3.7-flash', minBudgetMs: 4500 },
-        { keyIndex: 0, model: 'gemini-3.6-flash', minBudgetMs: 4500 },
-        { keyIndex: 0, model: 'gemini-4-hydrogen', minBudgetMs: 20000 },
-      );
-    }
-
     return {
       mode: 'interactive_telegram_paced',
-      attempts,
+      attempts: buildInterleavedFastAttempts(keyCount),
       maxTimeouts: strictStrongOnly ? 3 : 1,
       minRemAfterTimeoutMs: strictStrongOnly ? 8500 : 14000,
       computeAttemptTimeoutMs(remMs, model) {
@@ -394,7 +405,29 @@ export function planBackupGeminiEmergencyAttempts({
     };
   }
 
-  // Non-Telegram (Studio Release/Review + Council + Workday): preserve exact 45-second window & order!
+  if (isPacedWorkdayCap) {
+    return {
+      mode: 'workday_paced',
+      attempts: buildInterleavedFastAttempts(keyCount),
+      maxTimeouts: strictStrongOnly ? 3 : 1,
+      minRemAfterTimeoutMs: strictStrongOnly ? 9000 : 14000,
+      computeAttemptTimeoutMs(remMs, model) {
+        const safeRem = Math.max(4500, Number(remMs) || 4500);
+        if (model === 'gemini-4-hydrogen') return Math.min(28000, Math.max(10000, safeRem));
+        if (safeRem >= 45000) return 20000;
+        if (safeRem >= 22000) return Math.min(18000, Math.max(10000, Math.floor(safeRem / 2)));
+        if (safeRem >= 10000) return Math.max(8500, safeRem - 1500);
+        return safeRem;
+      },
+      shouldUseThinking(model) {
+        // Emergency backup Flash on workday & strict council ALWAYS omits slow thinkingConfig
+        // so k1/k2 3.8/3.7/3.6 finish fast instead of burning 45s on one stalled thinking call.
+        return model === 'gemini-4-hydrogen';
+      },
+    };
+  }
+
+  // Non-Telegram (Studio Release/Review + non-strict default Council): preserve exact 45-second window & order!
   const orderedModels = (isStudioReleaseCap || Number(budgetLeftMs) < 55000)
     ? [...FAST_BACKUP_GEMINI_MODELS]
     : [...BACKUP_GEMINI_EMERGENCY_MODELS];

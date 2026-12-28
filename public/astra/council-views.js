@@ -79,14 +79,22 @@ export function competitorsPanel(m, e, icon) {
     return `<section><div class="between"><h2>${icon('eye', 22)}المنافسون والترند — استفدنا منهم في إيه؟</h2></div>
       <p class="empty">لا توجد إشارات منافسين أو ترند مسجّلة لهذه القناة حالياً.</p></section>`;
   }
-  const cards = list.map((item) => `<div class="insight-card">
+  const cards = list.map((item) => {
+    const yt = safeYtLink(item.youtube_url);
+    return `<div class="insight-card">
     <div class="between">
       <span class="tag blue">${e(item.kind || 'رصد')}</span>
       <small>${e(item.owner || 'الفريق')}${item.metric ? ' · ' + e(item.metric) : ''}</small>
     </div>
     <h3>${e(item.title)}</h3>
+    ${item.channel ? `<small class="slot-label">قناة: ${e(item.channel)}</small>` : ''}
     <p class="meta">${e(item.takeaway)}</p>
-  </div>`).join('');
+    ${item.hook ? `<p class="meta"><b>الهوك:</b> ${e(item.hook)}</p>` : ''}
+    ${item.visual ? `<p class="meta"><b>البصريات:</b> ${e(item.visual)}</p>` : ''}
+    ${item.angle ? `<p class="why"><b>الاستفادة لطمأنينة:</b> ${e(item.angle)}</p>` : ''}
+    ${yt ? `<div><a class="ep-link" href="${e(yt)}" target="_blank" rel="noopener noreferrer">مشاهدة الفيديو</a></div>` : ''}
+  </div>`;
+  }).join('');
   return `<section>
     <div class="between"><h2>${icon('eye', 22)}المنافسون والترند — استفدنا منهم في إيه؟</h2><small>${list.length} إشارات موثّقة</small></div>
     <div class="insights-grid">${cards}</div>

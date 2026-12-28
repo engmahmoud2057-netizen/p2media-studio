@@ -203,7 +203,9 @@ export async function buildVerifiedOperationalContextForDecisions(db, env, {
           signal_kind: r.signal_kind,
           observed_vs_predicted: r.observed_vs_predicted,
           score: Number(r.score || 0),
-          topic: p.topic || p.channel_title || '',
+          topic: p.title || p.topic || p.channel_title || '',
+          ...(Number.isFinite(Number(p.outlier_ratio)) ? { outlier_ratio: Number(p.outlier_ratio) } : {}),
+          ...(p.hook_secret_ar ? { hook_cue_ar: String(p.hook_secret_ar).slice(0, 110) } : {}),
           created_at: r.created_at,
         };
       }),
@@ -346,7 +348,7 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
   const craftBrief = getEmployeeCraftBrief(employeeId, { maxChars: 850 });
   const [marwanMarketBrief, salmaSelfAuditBrief] = wantsMarwanMarketBrief
     ? await Promise.all([
-        loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 750 }).catch(() => null),
+        loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 960 }).catch(() => null),
         loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 600 }).catch(() => null),
       ])
     : [null, null];

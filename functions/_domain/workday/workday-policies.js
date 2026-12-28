@@ -294,5 +294,42 @@ export function workdayError(result, stage, fallback='WORKDAY_OUTCOME_UNVERIFIED
 
 export const deferred=id=>({ok:true,status:'WORKDAY_DEFERRED',workday_id:id,deferred:true});
 
+/**
+ * Class-Based Workday Planning Recovery Policy (Single Authoritative Owner — Denylist, NOT brittle Allowlist!).
+ * Any failed `live_workday_council` status is treated as transient & eligible for bounded CAS recovery
+ * EXCEPT explicit permanent/terminal failures (auth/config/400/quota/policy) and `GEMINI_OUTCOME_UNCERTAIN`
+ * (which retains its dedicated reservation-reconciled branch so uncertain debits are never bypassed).
+ */
+export const NON_RETRYABLE_WORKDAY_PLANNING_STATUSES = Object.freeze([
+  'SANDBASE_HTTP_400',
+  'PUBLIC_OPERATIONS_ROUTE_UNAVAILABLE',
+  'WORKDAY_DEBIT_OR_BACKUP_UNVERIFIED',
+  'PUBLIC_WORKDAY_TASK_UNVERIFIED',
+  'DAILY_QUOTA_EXHAUSTED',
+  'INVALID_OR_REVOKED_CREDENTIALS',
+  'KILL_SWITCH_ACTIVE',
+  'AUTO_PROTECTION_ACTIVE',
+  'CREDENTIAL_PATTERN_DETECTED',
+  'ARENA_ISOLATION_UNVERIFIED',
+]);
+const NON_RETRYABLE_WORKDAY_PLANNING_SET = new Set(NON_RETRYABLE_WORKDAY_PLANNING_STATUSES);
+
+export const NON_RETRYABLE_WORKDAY_PLANNING_SQL_LIST = [
+  ...NON_RETRYABLE_WORKDAY_PLANNING_STATUSES,
+  'GEMINI_OUTCOME_UNCERTAIN',
+].map((code) => `'${code}'`).join(',');
+
+export function isTransientWorkdayPlanningFailure(responseObj) {
+  if (!responseObj || typeof responseObj !== 'object') return false;
+  const status = String(responseObj.status || '').trim();
+  if (!status || status === 'GEMINI_OUTCOME_UNCERTAIN') return false;
+  if (NON_RETRYABLE_WORKDAY_PLANNING_SET.has(status)) return false;
+  const httpStatus = Number(responseObj.error?.http_status ?? responseObj.last_error?.http_status ?? 0);
+  if (httpStatus === 400) return false;
+  const classification = String(responseObj.error?.classification || responseObj.last_error?.provider_code || '').trim();
+  if (classification && NON_RETRYABLE_WORKDAY_PLANNING_SET.has(classification)) return false;
+  return true;
+}
+
 
 export { WORKDAY_TASK_CONTRACT };

@@ -1,0 +1,490 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { ensureCreatorTables, cairoNow } from '../functions/_creator-core.js';
+import { ensureOmegaTables } from '../functions/_omega-foundation.js';
+import { ensureLiveActivationTables } from '../functions/_omega-live-orchestrator.js';
+import { ensureDualIntelligenceTables, executePublicWorkdayStage } from '../functions/_omega-dual-intelligence.js';
+import { ensureForgeTables } from '../functions/_infrastructure/d1/forge-repository.js';
+import { queueVerifiedFounderPublicWorkday } from '../functions/_omega-public-workday.js';
+import { loadLatestMarwanCompetitorBrief } from '../functions/_omega-competitor-scout.js';
+import { buildRoleSpecificEmployeeContext } from '../functions/_application/institution/operational-context-and-adjudication.js';
+import { planBackupGeminiEmergencyAttempts } from '../functions/_domain/provider/dual-routing-policies.js';
+import { buildAstraCompetitorInsights } from '../functions/_domain/astra/astra-council-projection-policy.js';
+import { isTransientWorkdayPlanningFailure } from '../functions/_domain/workday/workday-policies.js';
+import { competitorsPanel } from '../public/astra/council-views.js';
+
+const require = createRequire(import.meta.url);
+const { DatabaseSync } = require('node:sqlite');
+
+function createSqliteD1() {
+  const raw = new DatabaseSync(':memory:');
+  const wrap = (sql, binds = []) => ({
+    bind: (...next) => wrap(sql, next),
+    async first() { return raw.prepare(sql).get(...binds) ?? null; },
+    async all() { return { results: raw.prepare(sql).all(...binds), success: true }; },
+    async run() {
+      const info = raw.prepare(sql).run(...binds);
+      return { success: true, meta: { changes: Number(info.changes || 0), last_row_id: Number(info.lastInsertRowid || 0) } };
+    },
+  });
+  return {
+    raw,
+    prepare: (sql) => wrap(sql),
+    async batch(stmts) {
+      const out = [];
+      for (const s of stmts) out.push(await s.run());
+      return out;
+    },
+    async exec(sql) { raw.exec(sql); },
+  };
+}
+
+async function seedBaseWorkdayFixture(db, {
+  sha = '057998469b174d5bc3fc38a47251e53d765aeaf0',
+  date = cairoNow().date,
+  innerStatus = 'COUNCIL_PROTECTED_BACKUP_UNVERIFIED',
+  innerError = null,
+  planningRetryCount = 1,
+  killSwitch = 0,
+  addTask = false,
+} = {}) {
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await ensureLiveActivationTables(db);
+  await ensureDualIntelligenceTables(db);
+  await ensureForgeTables(db);
+
+  const prevSha = '57a19a2209af28cb82b480e37b4a85b3076a2a4a';
+  const mtgId = `CMTG-PUB:tamanina_space:${date}`;
+  const stuckWdId = `WD-${sha.slice(0, 8)}-${date.replaceAll('-', '')}`;
+  const staleIso = new Date(Date.now() - 25 * 60 * 1000).toISOString();
+
+  await db.prepare(
+    `UPDATE creator_channels SET youtube_channel_id = 'UCoB5AoiEPpWCSI0IWZ9b3IA', auto_pilot_enabled = 1, updated_at = ?
+     WHERE id = 'tamanina_space'`
+  ).bind(staleIso).run();
+  await db.prepare(
+    `INSERT OR REPLACE INTO omega_control_state (id, omega_enabled, kill_switch_active, kill_epoch, updated_at)
+     VALUES ('global', 1, ?, 0, ?)`
+  ).bind(killSwitch, staleIso).run();
+  await db.prepare(
+    `INSERT OR REPLACE INTO omega_activation_state
+      (id, operating_mode, canary_channel_id, canary_episode_id, p0_blockers_cleared, auto_protection_active, founder_approval_ref, deployed_commit_sha, updated_at)
+     VALUES ('global', 'LIVE_ADAPTIVE', 'tamanina_space', 'EP-8B0E3E14', 1, 0, 'FOUNDER-REF', ?, ?)`
+  ).bind(prevSha, staleIso).run();
+  await db.prepare(
+    `INSERT OR REPLACE INTO omega_idempotency_keys
+      (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+     VALUES (?, 'founder_live_adaptive_risk', 'tamanina_space', 'OMG-RISK-1', 'FOUNDER_RISK_ACCEPTED', ?, ?, ?)`
+  ).bind(
+    `founder_live_adaptive_risk:${prevSha}`,
+    JSON.stringify({ commit_sha: prevSha, kill_epoch: 0, actor: 'founder_authenticated' }),
+    staleIso,
+    staleIso,
+  ).run();
+  await db.prepare(
+    `INSERT OR REPLACE INTO creator_meetings (id, channel_id, meeting_date, meeting_slot, chair_agent_id, live_stats_json, outliers_json, decision_json, model_used, created_at)
+     VALUES (?, 'tamanina_space', ?, '02:15_morning_briefing', 'AGT-01', '{}', '[]', ?, 'deepseek/deepseek-v4.1-flash', ?)`
+  ).bind(
+    mtgId,
+    date,
+    JSON.stringify({ studio_state: 'HOLD_FOR_PRODUCTION_RELEASE', production_plan_approved: false, model_generated: true }),
+    staleIso,
+  ).run();
+  await db.prepare(
+    `INSERT OR REPLACE INTO omega_idempotency_keys
+      (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+     VALUES (?, 'founder_live_workday', 'tamanina_space', 'OMG-WD-STUCK', 'COUNCIL_UNVERIFIED', ?, ?, ?)`
+  ).bind(
+    `founder-live-workday:tamanina_space:${date}`,
+    JSON.stringify({
+      workday_id: stuckWdId,
+      date,
+      commit_sha: sha,
+      scheduledMeeting: mtgId,
+      kill_epoch: 0,
+      youtube_channel_id: 'UCoB5AoiEPpWCSI0IWZ9b3IA',
+      receipt: null,
+      planning_retry_count: planningRetryCount,
+    }),
+    staleIso,
+    staleIso,
+  ).run();
+  await db.prepare(
+    `INSERT OR REPLACE INTO omega_idempotency_keys
+      (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+     VALUES (?, 'live_workday_council', 'tamanina_space', 'OMG-TRC-STUCK', 'FAILED', ?, ?, ?)`
+  ).bind(
+    `public-audience:public-workday:council:${stuckWdId}`,
+    JSON.stringify({
+      status: innerStatus,
+      trace_id: 'OMG-TRC-STUCK',
+      ...(innerError ? { error: innerError } : {}),
+    }),
+    staleIso,
+    staleIso,
+  ).run();
+
+  if (addTask) {
+    await db.prepare(
+      `INSERT INTO omega_tasks (id, channel_id, task_type, status, correlation_id, checkpoint_json, created_at, updated_at)
+       VALUES ('TSK-EXIST-1', 'tamanina_space', 'COUNCIL_ASSIGNMENT', 'COMPLETED', 'OMG-WD-STUCK', '{}', ?, ?)`
+    ).bind(staleIso, staleIso).run();
+  }
+
+  return { sha, date, mtgId, stuckWdId };
+}
+
+test('Chaos #1: Class-based workday planning recovery unlocks COUNCIL_PROTECTED_BACKUP_UNVERIFIED & any transient failure, while failing closed on permanent errors', async () => {
+  const transientCodes = [
+    'COUNCIL_PROTECTED_BACKUP_UNVERIFIED',
+    'DEEPSEEK_TEXT_POOL_UNAVAILABLE',
+    'FUTURE_UNKNOWN_PROVIDER_GATEWAY_502',
+  ];
+
+  for (const code of transientCodes) {
+    const db = createSqliteD1();
+    const { sha, date, mtgId, stuckWdId } = await seedBaseWorkdayFixture(db, { innerStatus: code, planningRetryCount: 1 });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/dispatches')) return new Response(null, { status: 204 });
+      return new Response('unexpected', { status: 500 });
+    };
+    try {
+      const env = {
+        DB: db,
+        P2MEDIA_RUNTIME_ENV: 'production',
+        CF_PAGES_COMMIT_SHA: sha,
+        GITHUB_DISPATCH_TOKEN: 'ghp_test_token',
+        GITHUB_WORKFLOW_REF: 'main',
+        P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH: 'true',
+        P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: 'gemini-3-flash-preview',
+      };
+      const res = await queueVerifiedFounderPublicWorkday(env, {
+        updateId: Number(date.replaceAll('-', '')),
+        commitSha: sha,
+        scheduledMeeting: mtgId,
+      });
+      assert.equal(res.ok, true, `Expected transient code ${code} to unlock workday, got: ${JSON.stringify(res)}`);
+      assert.equal(res.resumed, true);
+
+      const row = await db.prepare(`SELECT status, response_json FROM omega_idempotency_keys WHERE idempotency_key = ?`)
+        .bind(`founder-live-workday:tamanina_space:${date}`).first();
+      assert.equal(row.status, 'QUEUED');
+      const parsed = JSON.parse(row.response_json);
+      assert.equal(parsed.planning_resume_id, stuckWdId);
+      assert.equal(parsed.planning_retry_count, 2);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }
+
+  // Negative fail-closed cases: permanent errors, retry cap >= 4, kill switch, or already-created tasks MUST NEVER re-open!
+  const blockedFixtures = [
+    { label: 'SANDBASE_HTTP_400 status', opts: { innerStatus: 'SANDBASE_HTTP_400' } },
+    { label: 'http_status 400 error', opts: { innerStatus: 'PROVIDER_UNVERIFIED', innerError: { http_status: 400, classification: 'SANDBASE_HTTP_400' } } },
+    { label: 'DAILY_QUOTA_EXHAUSTED', opts: { innerStatus: 'DAILY_QUOTA_EXHAUSTED' } },
+    { label: 'retry cap exhausted (4/4)', opts: { innerStatus: 'COUNCIL_PROTECTED_BACKUP_UNVERIFIED', planningRetryCount: 4 } },
+    { label: 'kill_switch_active=1', opts: { innerStatus: 'COUNCIL_PROTECTED_BACKUP_UNVERIFIED', killSwitch: 1 } },
+    { label: 'existing omega_tasks', opts: { innerStatus: 'COUNCIL_PROTECTED_BACKUP_UNVERIFIED', addTask: true } },
+  ];
+
+  for (const { label, opts } of blockedFixtures) {
+    const db = createSqliteD1();
+    const { sha, date, mtgId } = await seedBaseWorkdayFixture(db, opts);
+    const env = {
+      DB: db,
+      P2MEDIA_RUNTIME_ENV: 'production',
+      CF_PAGES_COMMIT_SHA: sha,
+      GITHUB_DISPATCH_TOKEN: 'ghp_test_token',
+      GITHUB_WORKFLOW_REF: 'main',
+      P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH: 'true',
+      P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: 'gemini-3-flash-preview',
+    };
+    const res = await queueVerifiedFounderPublicWorkday(env, {
+      updateId: Number(date.replaceAll('-', '')),
+      commitSha: sha,
+      scheduledMeeting: mtgId,
+    });
+    assert.equal(res.ok, false, `Expected fail-closed block for [${label}], got: ${JSON.stringify(res)}`);
+  }
+});
+
+test('Chaos #2: Under 100% SandBase 503 outage, inner live_workday_council re-claims COUNCIL_PROTECTED_BACKUP_UNVERIFIED and succeeds via fast k2 Gemini Backup (no thinking, 0 Workers AI, 0 secret leaks)', async () => {
+  const db = createSqliteD1();
+  const { sha, date, stuckWdId } = await seedBaseWorkdayFixture(db, {
+    innerStatus: 'COUNCIL_PROTECTED_BACKUP_UNVERIFIED',
+    planningRetryCount: 1,
+  });
+  const newWdId = `WD-99887766-${date.replaceAll('-', '')}`;
+
+  const seenRequests = [];
+  let workersAiCalled = false;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    const apiKey = init.headers?.['x-goog-api-key'] || init.headers?.authorization || '';
+    seenRequests.push({ url: u, body, apiKey });
+
+    // Simulate 100% SandBase 503 outage (both free and paid!)
+    if (u.includes('api.sandbase.ai')) {
+      return new Response('upstream 503 outage', { status: 503 });
+    }
+    // Primary studio-free Gemini fails too
+    if (apiKey === 'FAKE_PRIMARY_GEMINI_KEY') {
+      return new Response('quota exceeded', { status: 429 });
+    }
+    // Backup key 1 on 3.8-flash returns 503 -> must rotate immediately to k2:gemini-3.7-flash WITHOUT thinking!
+    if (apiKey === 'FAKE_BACKUP_KEY_1' && u.includes('gemini-3.8-flash')) {
+      return new Response('temporary 503', { status: 503 });
+    }
+    if (apiKey === 'FAKE_BACKUP_KEY_2' && u.includes('gemini-3.7-flash')) {
+      return Response.json({
+        responseId: 'gem-chaos-k2-37-ok',
+        candidates: [{
+          finishReason: 'STOP',
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                tasks: [
+                  { owner_role_id: 'AGT-04', ordinal: 1, task_ar: 'كتابة هوك وسكربت حلقة الطابور بأسلوب مصري طبيعي' },
+                  { owner_role_id: 'AGT-05', ordinal: 2, task_ar: 'تصميم غلاف عالي التباين بدون ذوات أرواح مولدة بالذكاء الاصطناعي', depends_on: [1] },
+                ],
+              }),
+            }],
+          },
+        }],
+        usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 80, totalTokenCount: 200 },
+      });
+    }
+    return new Response('unexpected mock hit: ' + u, { status: 500 });
+  };
+
+  try {
+    const env = {
+      DB: db,
+      P2MEDIA_RUNTIME_ENV: 'production',
+      CF_PAGES_COMMIT_SHA: sha,
+      P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY: 'true',
+      P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+      P2MEDIA_GEMINI_VISION_ONLY: 'true',
+      P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: 'gemini-3-flash-preview',
+      P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED: 'true',
+      P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+      P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
+      P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true',
+      P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+      SANDBASE_API_KEY: 'FAKE_SANDBASE_SECRET_KEY',
+      GEMINI_API_KEY: 'FAKE_PRIMARY_GEMINI_KEY',
+      GEMINI_API_KEY_BACKUP: 'FAKE_BACKUP_KEY_1',
+      GEMINI_API_KEY_BACKUP_2: 'FAKE_BACKUP_KEY_2',
+      ARENA_DB: { prepare: () => ({ first: async () => null, all: async () => ({ results: [] }) }) },
+      AI: { run: async () => { workersAiCalled = true; return { response: '{}' }; } },
+    };
+
+    const res = await executePublicWorkdayStage(db, env, {
+      stage: 'council',
+      workdayId: newWdId,
+      planningResumeId: stuckWdId,
+      date,
+      publicSubscribers: 53,
+      publicVideoCount: 35,
+      liveWorkday: true,
+      agenda: [{ topic_ar: 'الطابور اللي واقف فيه… مش عقاب، ده ترتيب ربنا', owner_role_id: 'AGT-16' }],
+    });
+
+    assert.equal(res.ok, true, `Expected live_workday_council failover recovery to succeed, got: ${JSON.stringify(res)}`);
+    assert.equal(res.provider, 'google_gemini_backup_free');
+    assert.equal(res.model, 'gemini-3.7-flash');
+    assert.equal(res.provider_response?.usage?.cost_usd, 0);
+    assert.equal(workersAiCalled, false, 'Strict strong-provider mode must NEVER invoke Workers AI');
+
+    // Verify Backup Gemini Flash calls NEVER sent slow thinkingConfig!
+    const backupFlashCalls = seenRequests.filter((r) => r.url.includes('generativelanguage.googleapis.com') && r.url.includes('flash') && (r.apiKey === 'FAKE_BACKUP_KEY_1' || r.apiKey === 'FAKE_BACKUP_KEY_2'));
+    assert.ok(backupFlashCalls.length >= 2, `Expected k1 + k2 backup Flash attempts, saw ${backupFlashCalls.length}`);
+    for (const call of backupFlashCalls) {
+      assert.equal(call.body?.generationConfig?.thinkingConfig, undefined, 'Workday Backup Flash must NOT send slow thinkingConfig');
+    }
+
+    // Verify Paid SandBase probe NEVER sent slow thinkingLevel='low' on live_workday_council!
+    const paidCalls = seenRequests.filter((r) => r.url.includes('api.sandbase.ai') && r.body?.model === 'deepseek/deepseek-v4.1-flash');
+    for (const pc of paidCalls) {
+      assert.notEqual(pc.body?.reasoning?.effort, 'low', 'Paid workday probe must NOT use slow thinking');
+    }
+
+    // Zero secret leakage
+    const serialized = JSON.stringify(res);
+    for (const secret of ['FAKE_SANDBASE_SECRET_KEY', 'FAKE_BACKUP_KEY_1', 'FAKE_BACKUP_KEY_2', 'FAKE_PRIMARY_GEMINI_KEY']) {
+      assert.equal(serialized.includes(secret), false, `Must NEVER leak ${secret}`);
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Chaos #3: Backup Gemini pacing gives live_workday_council fast k1/k2 Flash cascade while preserving Studio 45s window', () => {
+  const wdPlan = planBackupGeminiEmergencyAttempts({
+    capability: 'live_workday_council',
+    budgetLeftMs: 75000,
+    strictStrongOnly: true,
+    backupKeyCount: 2,
+  });
+  assert.equal(wdPlan.attempts[0].keyIndex, 0);
+  assert.equal(wdPlan.attempts[0].model, 'gemini-3.8-flash');
+  assert.equal(wdPlan.attempts[1].keyIndex, 1);
+  assert.equal(wdPlan.attempts[1].model, 'gemini-3.7-flash');
+  assert.equal(wdPlan.shouldUseThinking('gemini-3.8-flash', 75000), false);
+  assert.equal(wdPlan.shouldUseThinking('gemini-3.7-flash', 75000), false);
+  assert.ok(wdPlan.computeAttemptTimeoutMs(75000, 'gemini-3.8-flash') <= 20000, 'Flash workday attempt must stay bounded <=20s');
+  assert.equal(wdPlan.maxTimeouts, 3);
+
+  // Studio 45s window MUST remain untouched
+  const studioPlan = planBackupGeminiEmergencyAttempts({
+    capability: 'production_workday_episode_release',
+    budgetLeftMs: 60000,
+    strictStrongOnly: true,
+    backupKeyCount: 2,
+  });
+  assert.equal(studioPlan.computeAttemptTimeoutMs(60000, 'gemini-3.8-flash'), 45000);
+});
+
+test('Chaos #4: Marwan competitor brief gives fair per-video budget so Video #2 (Maverick Vibes 320.8x) is NEVER truncated out before reaching Yara/Nour', async () => {
+  const db = createSqliteD1();
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await ensureForgeTables(db);
+
+  const v1 = {
+    scout_agent_id: 'AGT-02',
+    video_id: 'bSxo1C66qVs',
+    channel_title: 'Maverick Vibes ',
+    title: 'الزوجة ليست من دمك… لكن 💛 #shorts',
+    views: 160403,
+    subscribers: 473,
+    outlier_ratio: 320.81,
+    viewing_mode: 'FULL_YOUTUBE_VIDEO_MULTIMODAL',
+    hook_secret_ar: 'صدمة عاطفية في أول ثانيتين بعبارة الزوجة ليست من دمك تثير الفضول وتدفع المشاهد للبقاء لاكتشاف التناقض.',
+    visual_and_design_secret_ar: 'رسوم بيانية متوهجة على خلفية داكنة تحول المفاهيم المجردة لروابط بصرية واضحة.',
+    why_it_succeeded_summary_ar: 'دمج الفكرة الفلسفية العميقة مع التمثيل البصري المبسط والتحول العاطفي الذكي خلق معادلة مشاركة عالية جداً.',
+    original_tamanina_angle_ar: 'تقديم قصص أو مفاهيم قرآنية عن المودة والرحمة بأسلوب التحول البصري والمفاجأة العاطفية الهادئة بدون تقليد.',
+    recommended_modern_design_cue_ar: 'استخدام خلفيات داكنة دافئة مع خطوط مضيئة متحركة وخط عربي واضح يبرز الكلمات المفتاحية.',
+    scouted_on_cairo_date: '2026-12-28',
+  };
+  const v2 = {
+    scout_agent_id: 'AGT-02',
+    video_id: 'q3EZD6LMhcw',
+    channel_title: 'قصص وحكايات',
+    title: 'إذا طابت النفس… لا تعود كما كانت 🚪 | خاطرة مؤثرة #shorts',
+    views: 80325,
+    subscribers: 1080,
+    outlier_ratio: 74.38,
+    viewing_mode: 'FULL_YOUTUBE_VIDEO_MULTIMODAL',
+    hook_secret_ar: 'افتتاحية بصرية حاسمة بمنشار يقطع لوح خشب مع عبارة إذا طابت النفس تخلق فضولاً فورياً حول نقطة اللاعودة.',
+    visual_and_design_secret_ar: 'استخدام استعارات بصرية مادية متسلسلة تترجم الألم النفسي المجرد إلى صور ملموسة.',
+    why_it_succeeded_summary_ar: 'معادلة تجمع بين استعارة بصرية نظيفة وصوت رخيم ونص يصف الرحيل الصامت بدقة.',
+    original_tamanina_angle_ar: 'تحويل الفكرة إلى زاوية طمأنينة: كيف تحمي قلبك بوضع حدود رحيمة قبل أن تنطفئ.',
+    recommended_modern_design_cue_ar: 'استخدام موشن جرافيك هادئ بألوان دافئة وخط عربي واضح مع انتقالات بصرية ناعمة.',
+    scouted_on_cairo_date: '2026-12-28',
+  };
+
+  await db.prepare(
+    `INSERT INTO omega_forge_radar_signals (id, radar_type, channel_id, source, signal_kind, observed_vs_predicted, score, payload_json, created_at)
+     VALUES ('FRG-CMP-7363B7AF', 'competitive_lab', 'tamanina_space', 'marwan_daily_youtube_scout', 'viral_video_secret', 'OBSERVED', 103.25, ?, '2026-12-27T23:15:55.747Z')`
+  ).bind(JSON.stringify(v1)).run();
+  await db.prepare(
+    `INSERT INTO omega_forge_radar_signals (id, radar_type, channel_id, source, signal_kind, observed_vs_predicted, score, payload_json, created_at)
+     VALUES ('FRG-CMP-7D26202F', 'competitive_lab', 'tamanina_space', 'marwan_daily_youtube_scout', 'viral_video_secret', 'OBSERVED', 107.04, ?, '2026-12-27T23:45:55.546Z')`
+  ).bind(JSON.stringify(v2)).run();
+
+  const brief = await loadLatestMarwanCompetitorBrief(db, { channelId: 'tamanina_space', limit: 2, maxChars: 920 });
+  assert.ok(brief?.brief_ar, 'Expected non-empty Marwan brief');
+  assert.ok(brief.brief_ar.includes('FRG-CMP-7D26202F'), 'Brief must include newest video FRG-CMP-7D26202F');
+  assert.ok(brief.brief_ar.includes('FRG-CMP-7363B7AF'), 'Brief must NOT truncate Video #2 FRG-CMP-7363B7AF (320.81x)!');
+  assert.ok(brief.brief_ar.includes('320.81x') || brief.brief_ar.includes('320.8x'), 'Brief must preserve 320.8x outlier ratio of Video #2');
+  assert.ok(brief.brief_ar.includes('خلفيات داكنة') || brief.brief_ar.includes('متوهجة'), 'Brief must preserve visual cue of Video #2');
+  assert.ok(brief.brief_ar.includes('المودة والرحمة'), 'Brief must preserve original Tamanina angle of Video #2');
+  assert.ok(brief.brief_ar.length <= 920, `Brief length ${brief.brief_ar.length} exceeded maxChars 920`);
+
+  const yaraCtx = await buildRoleSpecificEmployeeContext(db, {}, { channelId: 'tamanina_space', employeeId: 'AGT-05' });
+  assert.ok(yaraCtx?.marwan_viral_market_brief?.brief_ar?.includes('FRG-CMP-7363B7AF'), 'Yara (AGT-05) role context must include Video #2 FRG-CMP-7363B7AF intact!');
+});
+
+test('Chaos #5: /astra/ Competitor insights display real Arabic video titles, 320.8x metrics, secrets, and safe YouTube links (never raw viral_video_secret)', () => {
+  const rows = [
+    {
+      id: 'FRG-CMP-7363B7AF',
+      radar_type: 'competitive_lab',
+      source: 'marwan_daily_youtube_scout',
+      signal_kind: 'viral_video_secret',
+      observed_vs_predicted: 'OBSERVED',
+      score: 103.25,
+      created_at: '2026-12-27T23:15:55.747Z',
+      payload_json: JSON.stringify({
+        video_id: 'bSxo1C66qVs',
+        channel_title: 'Maverick Vibes',
+        title: 'الزوجة ليست من دمك… لكن 💛 #shorts',
+        views: 160403,
+        subscribers: 473,
+        outlier_ratio: 320.81,
+        hook_secret_ar: 'صدمة عاطفية في أول ثانيتين تثير الفضول.',
+        recommended_modern_design_cue_ar: 'خلفيات داكنة دافئة مع خطوط مضيئة متحركة.',
+        why_it_succeeded_summary_ar: 'دمج الفكرة الفلسفية مع التمثيل البصري المبسط.',
+        original_tamanina_angle_ar: 'تقديم مفاهيم قرآنية عن المودة والرحمة بدون تقليد.',
+      }),
+    },
+    {
+      id: 'FRG-CMP-MALICIOUS',
+      radar_type: 'competitive_lab',
+      source: 'marwan_daily_youtube_scout',
+      signal_kind: 'viral_video_secret',
+      observed_vs_predicted: 'OBSERVED',
+      score: 50,
+      created_at: '2026-12-27T22:00:00Z',
+      payload_json: JSON.stringify({
+        video_id: 'javascript:alert(1)',
+        title: '<script>alert(1)</script> فيديو اختبار',
+        why_it_succeeded_summary_ar: 'api_key=sk-1234567890123456789012345',
+      }),
+    },
+  ];
+
+  const items = buildAstraCompetitorInsights({ forgeRadar: rows });
+  assert.equal(items.length, 2);
+  const first = items[0];
+  assert.equal(first.title, 'الزوجة ليست من دمك… لكن 💛 #shorts');
+  assert.notEqual(first.title, 'viral_video_secret');
+  assert.ok(first.metric.includes('320.8×'), `Expected 320.8× in metric, got: ${first.metric}`);
+  assert.ok(first.metric.includes('160,403'), `Expected 160,403 in metric, got: ${first.metric}`);
+  assert.equal(first.youtube_url, 'https://www.youtube.com/watch?v=bSxo1C66qVs');
+  assert.ok(first.hook.includes('صدمة عاطفية'));
+  assert.ok(first.visual.includes('خلفيات داكنة'));
+  assert.ok(first.angle.includes('المودة والرحمة'));
+  assert.equal(first.owner, 'مروان (AGT-02)');
+
+  // Malicious row sanitized
+  const bad = items[1];
+  assert.equal(bad.youtube_url, null, 'Invalid video_id must NEVER produce a link');
+  assert.equal(bad.takeaway.includes('sk-12345'), false, 'Secret pattern must be stripped');
+
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  const html = competitorsPanel({ competitors: items }, esc, () => '');
+  assert.ok(html.includes('https://www.youtube.com/watch?v=bSxo1C66qVs'));
+  assert.ok(html.includes('الهوك:'));
+  assert.ok(html.includes('البصريات:'));
+  assert.ok(html.includes('الاستفادة لطمأنينة:'));
+  assert.equal(html.includes('<script>'), false, 'HTML must be strictly XSS-escaped');
+  assert.equal(html.includes('javascript:'), false, 'Must NEVER render javascript: links');
+});
+
+test('Chaos #6: Pure domain isTransientWorkdayPlanningFailure classifies transient vs permanent failures deterministically', () => {
+  assert.equal(isTransientWorkdayPlanningFailure({ status: 'COUNCIL_PROTECTED_BACKUP_UNVERIFIED' }), true);
+  assert.equal(isTransientWorkdayPlanningFailure({ status: 'DEEPSEEK_TEXT_POOL_UNAVAILABLE' }), true);
+  assert.equal(isTransientWorkdayPlanningFailure({ status: 'FUTURE_UNKNOWN_502_CODE' }), true);
+  assert.equal(isTransientWorkdayPlanningFailure({ status: 'GEMINI_OUTCOME_UNCERTAIN' }), false, 'Must preserve dedicated settled-reservation branch');
+  assert.equal(isTransientWorkdayPlanningFailure({ status: 'SANDBASE_HTTP_400' }), false);
+  assert.equal(isTransientWorkdayPlanningFailure({ status: 'DAILY_QUOTA_EXHAUSTED' }), false);
+  assert.equal(isTransientWorkdayPlanningFailure({ status: 'DUAL_PROVIDERS_UNAVAILABLE', error: { http_status: 400 } }), false);
+  assert.equal(isTransientWorkdayPlanningFailure(null), false);
+});

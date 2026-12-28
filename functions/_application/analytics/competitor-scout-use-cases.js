@@ -9,6 +9,7 @@ import {
   selectDailyScoutQueries,
   computeOutlierRank,
   extractNormalizedArabicTokens,
+  formatMarwanCompetitorBrief,
 } from "../../_domain/analytics/competitor-scout-policies.js";
 
 async function getYouTubeAuthHeadersOrKey(db, env, channelId, fetchImpl) {
@@ -433,14 +434,7 @@ export async function loadLatestMarwanCompetitorBrief(db, { channelId = 'tamanin
         recommended_modern_design_cue_ar: p.recommended_modern_design_cue_ar || '',
       };
     });
-    const lines = [
-      'مذكرة مروان (AGT-02 — خبير صيد ومشاهدة الفيديوهات الصاعدة) — أسرار نجاح مرصودة من السوق اليوم (للاستلهام الحر بدون أي نسخ):',
-      ...items.map((it, idx) =>
-        `${idx + 1}) [${it.id} | ${it.outlier_ratio || '?'}x | ${it.viewing_mode || 'VIEWED'}] سر النجاح: ${it.why_it_succeeded_summary_ar} | الهوك: ${it.hook_secret_ar} | التصميم: ${it.recommended_modern_design_cue_ar || it.visual_and_design_secret_ar} | زاوية أصلية مقترحة: ${it.original_tamanina_angle_ar}`
-      ),
-    ];
-    let text = lines.join('\n');
-    if (text.length > maxChars) text = `${text.slice(0, maxChars - 1)}…`;
+    const text = formatMarwanCompetitorBrief(items, { maxChars });
     const latestScoutDate = String(
       (extractJsonSafe(rows[0]?.payload_json) || {}).scouted_on_cairo_date || rows[0]?.created_at || ''
     ).slice(0, 10);

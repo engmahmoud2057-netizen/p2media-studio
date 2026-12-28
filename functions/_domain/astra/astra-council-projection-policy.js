@@ -204,17 +204,60 @@ export function buildAstraCompetitorInsights({
     });
   }
 
+  const FORGE_SOURCE_LABELS = Object.freeze({
+    marwan_daily_youtube_scout: 'مروان (AGT-02)',
+    youtube_rss_and_outlier_lab: 'مروان (AGT-02)',
+    salma_channel_self_audit: 'سلمى (AGT-03)',
+  });
+  const seenVideos = new Set();
+
   for (const row of (Array.isArray(forgeRadar) ? forgeRadar : [])) {
     const payload = safeJson(row?.payload_json) || {};
-    const title = safeText(payload.title_ar || payload.topic_ar || payload.gap_ar || payload.pattern_ar || row?.signal_kind, 120);
-    const takeaway = safeText(payload.takeaway_ar || payload.lesson_ar || payload.summary_ar || payload.recommendation_ar || row?.observed_vs_predicted, 200);
+    const rawVid = String(payload.video_id || '').trim();
+    const validVid = YOUTUBE_ID_RE.test(rawVid) ? rawVid : null;
+    if (validVid && seenVideos.has(validVid)) continue;
+
+    const title = safeText(
+      payload.title || payload.title_ar || payload.topic_ar || payload.gap_ar || payload.pattern_ar || row?.signal_kind,
+      120,
+    );
+    const takeaway = safeText(
+      payload.why_it_succeeded_summary_ar
+      || payload.winner_visual_hook_secret_ar
+      || payload.takeaway_ar
+      || payload.lesson_ar
+      || payload.summary_ar
+      || payload.recommendation_ar
+      || row?.observed_vs_predicted,
+      220,
+    );
     if (!title) continue;
+    if (validVid) seenVideos.add(validVid);
+
+    const views = safeNum(payload.views);
+    const ratio = safeNum(payload.outlier_ratio);
+    const score = safeNum(row?.score);
+    let metric = null;
+    if (ratio !== null && ratio > 0 && views !== null && views > 0) {
+      metric = `${Number(ratio).toFixed(1)}× · ${Math.round(views).toLocaleString('en-US')} مشاهدة`;
+    } else if (views !== null && views > 0) {
+      metric = `${Math.round(views).toLocaleString('en-US')} مشاهدة`;
+    } else if (score !== null && score > 0) {
+      metric = `أهمية ${Math.round(score * 100) / 100}`;
+    }
+
+    const sourceKey = String(row?.source || '').trim();
     pushItem({
       kind: row?.radar_type === 'competitive_lab' ? 'تحليل المنافسين' : 'رادار السوق',
       title,
+      channel: safeText(payload.channel_title, 60) || null,
       takeaway: takeaway || 'ملاحظة مرصودة من مقارنة المنافسين.',
-      metric: safeNum(row?.score) !== null && Number(row.score) > 0 ? `أهمية ${Math.round(Number(row.score) * 100) / 100}` : null,
-      owner: safeText(row?.source, 40) || 'مروان',
+      hook: safeText(payload.hook_secret_ar, 180) || null,
+      visual: safeText(payload.recommended_modern_design_cue_ar || payload.visual_and_design_secret_ar, 180) || null,
+      angle: safeText(payload.original_tamanina_angle_ar || payload.recommended_next_experiment_ar, 180) || null,
+      youtube_url: validVid ? `https://www.youtube.com/watch?v=${validVid}` : null,
+      metric,
+      owner: FORGE_SOURCE_LABELS[sourceKey] || safeText(sourceKey, 40) || 'مروان',
       created_at: safeText(row?.created_at, 32) || null,
     });
   }

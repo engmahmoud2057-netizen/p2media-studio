@@ -661,7 +661,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
         }).catch(() => null),
         new Promise((resolve) => setTimeout(() => resolve(null), 3500)),
       ]),
-      loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 650 }).catch(() => null),
+      loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 920 }).catch(() => null),
       loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 550 }).catch(() => null),
     ]);
     const liveAutocompleteTags = Array.isArray(liveYtAutocomplete?.youtube_tags) ? liveYtAutocomplete.youtube_tags.slice(0, 10) : [];
