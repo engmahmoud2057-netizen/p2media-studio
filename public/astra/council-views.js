@@ -167,3 +167,83 @@ export function providerHealthPanel(m, e, icon) {
     </div>
   </section>`;
 }
+
+function renderMeterBar(label, pct, subtext, tone, e) {
+  const hasVal = Number.isFinite(pct);
+  const clamped = hasVal ? Math.max(0, Math.min(100, Math.round(pct))) : 0;
+  return `<div class="intel-meter">
+    <div class="between"><b>${e(label)}</b><strong dir="ltr">${hasVal ? `${clamped}%` : '—'}</strong></div>
+    <div class="meter-track" role="progressbar" aria-valuenow="${clamped}" aria-valuemin="0" aria-valuemax="100" aria-label="${e(label)}">
+      <span class="meter-fill ${e(tone || 'blue')}" style="width:${clamped}%"></span>
+    </div>
+    ${subtext ? `<small>${e(subtext)}</small>` : ''}
+  </div>`;
+}
+
+export function intelligencePanel(m, e, icon, { compact = false } = {}) {
+  const intel = m?.intelligence;
+  if (!intel) return '';
+  const mt = intel.metrics || {};
+  const or = intel.or_readiness || {};
+  const layers = intel.layers_summary || {};
+  const lessons = Array.isArray(intel.top_lessons) ? intel.top_lessons : [];
+
+  const sensorsSub = `${mt.pure_human_comments ?? 0} تعليق بشري صافي${mt.self_comments_filtered ? ` (عزل ${mt.self_comments_filtered} ذاتي)` : ''}`;
+  const viralitySub = mt.avg_stayed_to_watch_pct != null || mt.avg_completion_pct != null
+    ? `البقاء ${mt.avg_stayed_to_watch_pct ?? '—'}% (هدف 70%) · الإكمال ${mt.avg_completion_pct ?? '—'}% (هدف 85%)`
+    : 'بانتظار قياس Shorts Feed من يوتيوب';
+  const learningSub = `${mt.validated_experiences ?? 0} مثبتة · ${mt.candidate_experiences ?? 0} قيد التجربة · ${mt.active_memories ?? 0} درس ذاكرة`;
+
+  const metersHtml = `<div class="intel-grid">
+    ${renderMeterBar('نضج الحواس والبيانات', intel.sensors_pct, sensorsSub, intel.sensors_pct >= 75 ? 'green' : 'blue', e)}
+    ${renderMeterBar('الاقتراب من الفيروسية', intel.virality_pct, viralitySub, (intel.virality_pct ?? 0) >= 70 ? 'green' : 'blue', e)}
+    ${renderMeterBar('تحويل التجارب لخبرات مثبتة', intel.learning_pct, learningSub, intel.learning_pct >= 50 ? 'green' : 'blue', e)}
+  </div>`;
+
+  const orHtml = `<div class="or-box">
+    <div class="between">
+      <b>جاهزية بحوث العمليات (Operations Research)</b>
+      <span class="tag ${or.ready ? 'green' : 'blue'}" dir="ltr">${e(or.progress_pct ?? 0)}%</span>
+    </div>
+    <div class="meter-track" role="progressbar" aria-valuenow="${Math.max(0, Math.min(100, Number(or.progress_pct || 0)))}" aria-valuemin="0" aria-valuemax="100" aria-label="جاهزية بحوث العمليات">
+      <span class="meter-fill ${or.ready ? 'green' : 'blue'}" style="width:${Math.max(0, Math.min(100, Number(or.progress_pct || 0)))}%"></span>
+    </div>
+    <p class="meta">${e(or.status_ar || '')}</p>
+    ${!compact && or.next_unlock_ar ? `<small>${e(or.next_unlock_ar)}</small>` : ''}
+  </div>`;
+
+  const quotesHtml = !compact && (intel.khalid_quote_ar || intel.salma_quote_ar)
+    ? `<div class="slots-grid">
+        ${intel.khalid_quote_ar ? `<div class="slot-card"><small class="slot-label">عين خالد الناقدة (AGT-14)</small><p class="meta">${e(intel.khalid_quote_ar)}</p></div>` : ''}
+        ${intel.salma_quote_ar ? `<div class="slot-card"><small class="slot-label">بوصلة سلمى الرقمية (AGT-03)</small><p class="meta">${e(intel.salma_quote_ar)}</p></div>` : ''}
+      </div>`
+    : '';
+
+  const lessonsHtml = !compact && lessons.length
+    ? `<div class="sub-block">
+        <h3>أهم الدروس المستفادة ببساطة</h3>
+        ${lessons.map((l) => `<div class="row intel-lesson">
+          <span class="text"><b>${e(l.title)}</b><small>${e(l.owner || 'الفريق')}${l.times_applied ? ' · طُبّق ' + e(l.times_applied) + '×' : ''}</small></span>
+          <small class="tag ${e(l.tone || 'blue')}">${e(l.status_label)}</small>
+        </div>`).join('')}
+      </div>`
+    : '';
+
+  const layerChips = `<div class="chips">
+    <span class="chip green">النضج الإجمالي: <bdi dir="ltr">${e(intel.maturity_pct ?? 0)}%</bdi></span>
+    ${layers.label_ar ? `<span class="chip">${e(layers.label_ar)}</span>` : ''}
+    <span class="chip">توقع النمو (30 يوم): <bdi dir="ltr">+35% – 55%</bdi></span>
+  </div>`;
+
+  return `<section class="intel-panel">
+    <div class="between">
+      <h2>${icon('star', 22)}تطور الذكاء المؤسسي</h2>
+      ${compact ? `<button data-page="learn">التفاصيل والدروس ${icon('left', 15)}</button>` : `<small>قياس حي من D1 بـ $0.00</small>`}
+    </div>
+    ${layerChips}
+    ${metersHtml}
+    ${orHtml}
+    ${quotesHtml}
+    ${lessonsHtml}
+  </section>`;
+}

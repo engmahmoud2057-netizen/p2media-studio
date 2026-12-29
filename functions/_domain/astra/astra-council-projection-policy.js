@@ -5,6 +5,8 @@
  * plain-Arabic projections for the `/astra/` UI (zero raw prompts, zero secrets, zero unverified publish claims).
  */
 
+import { buildKnownSelfViewerAnonIds, computeStayedToWatchPct } from '../analytics/audience-policies.js';
+
 const SECRET_PATTERN = /AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_-]{15,}|1\/\/[0-9A-Za-z_-]{20,}|GOCSPX-[0-9A-Za-z_-]{10,}|ghp_[0-9A-Za-z]{20,}|hf_[0-9A-Za-z]{20,}|sk-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api_key|client_secret|refresh_token|access_token|password)\s*[:=]\s*\S+/i;
 
 const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -439,5 +441,192 @@ export function buildAstraProviderHealth({ healthRows = [], emergencySpend = nul
     gemini: mapStatus(gem),
     emergency_spent_usd: spent !== null ? Math.round(spent * 1000) / 1000 : null,
     emergency_cap_usd: cap,
+  };
+}
+
+/**
+ * Builds the Executive Institutional Intelligence, Virality Proximity, Plain-Arabic Lessons &
+ * Operations Research (OR) Readiness projection for `/astra/`.
+ * 100% pure zero-I/O, strictly preserves `null` when metrics are unavailable, never fabricates percentages.
+ */
+export function buildAstraIntelligenceOverview({
+  channelId = '',
+  channelHandle = '',
+  channelName = '',
+  shortsRows = [],
+  commentsRows = [],
+  synapseRows = [],
+  synapseStatusCounts = {},
+  playbooksCount = 0,
+  memoryRows = [],
+  memoriesCount = 0,
+  discoveriesCount = 0,
+  measuredEpisodesCount = 0,
+  radarRows = [],
+  employeeNames = {},
+} = {}) {
+  const shorts = Array.isArray(shortsRows) ? shortsRows : [];
+  const comments = Array.isArray(commentsRows) ? commentsRows : [];
+  const synapse = Array.isArray(synapseRows) ? synapseRows : [];
+  const memories = Array.isArray(memoryRows) ? memoryRows : [];
+  const radars = Array.isArray(radarRows) ? radarRows : [];
+
+  const selfAnonSet = new Set(buildKnownSelfViewerAnonIds({
+    channelId,
+    channelHandle,
+    channelName,
+  }));
+  let pureHumanComments = 0;
+  let selfCommentsFiltered = 0;
+  for (const c of comments) {
+    if (selfAnonSet.has(String(c?.viewer_anon_id || ''))) selfCommentsFiltered += 1;
+    else if (String(c?.comment_text || '').trim()) pureHumanComments += 1;
+  }
+
+  const stayedVals = [];
+  const completionVals = [];
+  for (const s of shorts) {
+    const v = safeNum(s?.views);
+    if (v !== null && v > 0) {
+      const st = computeStayedToWatchPct(s.views, s.engaged_views);
+      if (st !== null) stayedVals.push(st);
+      const avp = safeNum(s?.avg_pct_viewed);
+      if (avp !== null && avp > 0) completionVals.push(avp);
+    }
+  }
+  const avgStayed = stayedVals.length
+    ? Math.round((stayedVals.reduce((a, b) => a + b, 0) / stayedVals.length) * 10) / 10
+    : null;
+  const avgCompletion = completionVals.length
+    ? Math.round((completionVals.reduce((a, b) => a + b, 0) / completionVals.length) * 10) / 10
+    : null;
+
+  const hasMarwan = radars.some((r) => r?.source === 'marwan_daily_youtube_scout');
+  const salmaSelfRow = radars.find((r) => r?.source === 'salma_channel_self_audit') || null;
+  const khalidRetroRow = radars.find((r) => r?.source === 'khalid_channel_retro_audit') || null;
+  const salmaPayload = safeJson(salmaSelfRow?.payload_json);
+  const khalidPayload = safeJson(khalidRetroRow?.payload_json);
+
+  const sensorsActive = [hasMarwan, Boolean(salmaSelfRow), Boolean(khalidRetroRow), pureHumanComments > 0].filter(Boolean).length;
+  const sensorsPct = Math.round((sensorsActive / 4) * 100);
+
+  // Virality proximity: Stayed-to-Watch vs 70% target (55% weight) + Completion vs 85% target (45% weight)
+  let viralityPct = null;
+  if (avgStayed !== null && avgCompletion !== null) {
+    const stayedScore = Math.min(100, (avgStayed / 70) * 100);
+    const compScore = Math.min(100, (avgCompletion / 85) * 100);
+    viralityPct = Math.round(stayedScore * 0.55 + compScore * 0.45);
+  } else if (avgStayed !== null) {
+    viralityPct = Math.round(Math.min(100, (avgStayed / 70) * 100));
+  } else if (avgCompletion !== null) {
+    viralityPct = Math.round(Math.min(100, (avgCompletion / 85) * 100));
+  }
+
+  const validatedExp = Number(synapseStatusCounts?.VALIDATED || 0);
+  const candidateExp = Number(synapseStatusCounts?.CANDIDATE || 0);
+  const pbCount = Math.max(0, Number(playbooksCount || 0));
+  const memCount = Math.max(0, Number(memoriesCount || memories.length || 0));
+  const discCount = Math.max(0, Number(discoveriesCount || 0));
+
+  // Learning maturity: 50% validated experiences (target 20), 25% playbooks (target 4), 25% active memories (target 40)
+  const learningPct = Math.round(
+    Math.min(100, (validatedExp / 20) * 100) * 0.5
+    + Math.min(100, (pbCount / 4) * 100) * 0.25
+    + Math.min(100, (memCount / 40) * 100) * 0.25
+  );
+
+  const maturityPct = Math.round(
+    sensorsPct * 0.35
+    + (viralityPct ?? 0) * 0.35
+    + learningPct * 0.30
+  );
+
+  const measuredEps = Math.max(0, Number(measuredEpisodesCount || shorts.length || 0));
+  const orTarget = 50;
+  const orProgressPct = Math.min(100, Math.round((measuredEps / orTarget) * 100));
+  const orReady = measuredEps >= orTarget;
+
+  const topLessons = [];
+  const seenTitles = new Set();
+  const pushLesson = (titleRaw, { statusLabel, tone, ownerId, timesApplied = 0 }) => {
+    const title = safeText(titleRaw, 145);
+    if (!title || seenTitles.has(title)) return;
+    seenTitles.add(title);
+    topLessons.push({
+      title,
+      status_label: statusLabel,
+      tone,
+      owner: ownerName(ownerId, employeeNames),
+      times_applied: Math.max(0, Number(timesApplied || 0)),
+    });
+  };
+
+  for (const s of synapse) {
+    if (String(s?.status || '').toUpperCase() === 'VALIDATED') {
+      pushLesson(s.compressed_summary_ar || s.successful_solution_ar || s.problem_context_ar, {
+        statusLabel: 'مثبت بالأرقام',
+        tone: 'green',
+        ownerId: s.source_agent_id,
+        timesApplied: s.times_applied || 1,
+      });
+    }
+  }
+  for (const m of memories) {
+    if (topLessons.length >= 5) break;
+    pushLesson(m.lesson_ar, {
+      statusLabel: Number(m.times_applied || 0) >= 2 ? 'مطبّق باستمرار' : 'قيد الاختبار',
+      tone: Number(m.times_applied || 0) >= 2 ? 'green' : 'blue',
+      ownerId: m.employee_id,
+      timesApplied: m.times_applied || 0,
+    });
+  }
+  for (const s of synapse) {
+    if (topLessons.length >= 5) break;
+    if (String(s?.status || '').toUpperCase() !== 'VALIDATED') {
+      pushLesson(s.compressed_summary_ar || s.problem_context_ar, {
+        statusLabel: 'قيد الاختبار',
+        tone: 'blue',
+        ownerId: s.source_agent_id,
+        timesApplied: s.times_applied || 0,
+      });
+    }
+  }
+
+  return {
+    maturity_pct: maturityPct,
+    sensors_pct: sensorsPct,
+    virality_pct: viralityPct,
+    learning_pct: learningPct,
+    metrics: {
+      avg_stayed_to_watch_pct: avgStayed,
+      avg_completion_pct: avgCompletion,
+      shorts_measured: shorts.length,
+      pure_human_comments: pureHumanComments,
+      self_comments_filtered: selfCommentsFiltered,
+      validated_experiences: validatedExp,
+      candidate_experiences: candidateExp,
+      playbooks_count: pbCount,
+      active_memories: memCount,
+      discoveries_count: discCount,
+    },
+    layers_summary: {
+      active_daily: 8,
+      maturing: 4,
+      total: 12,
+      label_ar: '8 من 12 طبقة تعمل يومياً · 4 طبقات في مرحلة التراكم',
+    },
+    or_readiness: {
+      ready: orReady,
+      measured_episodes: measuredEps,
+      target_episodes: orTarget,
+      progress_pct: orProgressPct,
+      status_ar: orReady
+        ? 'جاهز لتفعيل بحوث العمليات (Multi-Armed Bandit وجدولة الكوتا)'
+        : `قيد تجميع البيانات (${measuredEps}/${orTarget} حلقة ناضجة قبل تفعيل بحوث العمليات)`,
+      next_unlock_ar: 'تفعيل توزيع المحاور والمحركات رياضياً (Thompson Sampling) وجدولة الكوتا المجانية بأعلى عائد.',
+    },
+    top_lessons: topLessons.slice(0, 5),
+    khalid_quote_ar: safeText(khalidPayload?.pacing_and_hook_diagnosis_ar || khalidPayload?.bold_challenge_for_next_council_ar, 180) || null,
+    salma_quote_ar: safeText(salmaPayload?.channel_proven_win_formula_ar || salmaPayload?.winner_visual_hook_secret_ar, 180) || null,
   };
 }

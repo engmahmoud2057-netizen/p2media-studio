@@ -47,5 +47,17 @@ export function preview(id,generation) {
       episodes:paused?[]:[
         {id:'EP-DEMO-1',title:'حين يهدأ قلبك قبل أن تتغيّر الظروف',format:'شورت',status_label:'جاهزة للرندر',tone:'blue',ypp_score:98,youtube_url:null,created_at:'2026-12-28'}
       ],
-      health:paused?null:{sandbase:{label:'سليم',tone:'green'},gemini:{label:'سليم',tone:'green'},emergency_spent_usd:0,emergency_cap_usd:0.20}}};
+      health:paused?null:{sandbase:{label:'سليم',tone:'green'},gemini:{label:'سليم',tone:'green'},emergency_spent_usd:0,emergency_cap_usd:0.20},
+      intelligence:paused?null:{
+        maturity_pct:64,sensors_pct:100,virality_pct:58,learning_pct:35,
+        metrics:{avg_stayed_to_watch_pct:41.2,avg_completion_pct:51.4,shorts_measured:12,pure_human_comments:19,self_comments_filtered:14,validated_experiences:3,candidate_experiences:24,playbooks_count:1,active_memories:28,discoveries_count:6},
+        layers_summary:{active_daily:8,maturing:4,total:12,label_ar:'8 من 12 طبقة تعمل يومياً · 4 طبقات في مرحلة التراكم'},
+        or_readiness:{ready:false,measured_episodes:14,target_episodes:50,progress_pct:28,status_ar:'قيد تجميع البيانات (14/50 حلقة ناضجة قبل تفعيل بحوث العمليات)',next_unlock_ar:'تفعيل توزيع المحاور والمحركات رياضياً (Thompson Sampling) وجدولة الكوتا المجانية بأعلى عائد.'},
+        top_lessons:[
+          {title:'افتتاحية التناقض في أول ثانية ترفع البقاء في Shorts Feed.',status_label:'مثبت بالأرقام',tone:'green',owner:'نور',times_applied:4},
+          {title:'توظيف الصلاة على النبي ﷺ بذكاء داخل القصة يحفظ ذروة الإكمال.',status_label:'قيد الاختبار',tone:'blue',owner:'فارس',times_applied:2}
+        ],
+        khalid_quote_ar:'أول ثانيتين في آخر حلقاتنا محتاجة صدمة فضول أسرع وإيقاع مشدود.',
+        salma_quote_ar:'القصص اليومية الملموسة حققت أعلى إكمال مقارنة بالأسئلة التقليدية البطيئة.'
+      }}};
 }

@@ -22,6 +22,7 @@ import {
   buildAstraStudyNotes,
   buildAstraRecentEpisodes,
   buildAstraProviderHealth,
+  buildAstraIntelligenceOverview,
 } from '../functions/_domain/astra/astra-council-projection-policy.js';
 import {
   councilPanel,
@@ -29,6 +30,7 @@ import {
   studyNotesPanel,
   recentEpisodesPanel,
   providerHealthPanel,
+  intelligencePanel,
 } from '../public/astra/council-views.js';
 import { controls } from '../public/astra/renderers.js';
 
@@ -234,4 +236,75 @@ test('Stage9 #4: UI renderers escape XSS completely, preserve single <summary> o
   assert.match(ctrlHtml, /القناة والطوارئ/);
   assert.match(ctrlHtml, /class="row danger" data-act="emergency_kill_switch"/);
   assert.equal((ctrlHtml.match(/<summary>/g) || []).length, 1);
+});
+
+test('Stage9 #5: Executive Intelligence & OR Readiness Overview computes honest %, plain Arabic lessons, Khalid/Salma quotes, and XSS-safe panel', () => {
+  const overview = buildAstraIntelligenceOverview({
+    channelId: 'tamanina_space',
+    channelHandle: '@tamen94',
+    channelName: 'مساحة طمأنينة',
+    shortsRows: [
+      { video_id: 'v1', views: 1000, engaged_views: 500, avg_pct_viewed: 60 },
+      { video_id: 'v2', views: 1000, engaged_views: 300, avg_pct_viewed: 40 },
+    ],
+    commentsRows: [
+      { viewer_anon_id: 'viewer_73b33c', comment_text: 'تعليق القناة الذاتي' },
+      { viewer_anon_id: 'viewer_human1', comment_text: 'والله الفيديو طمن قلبي' },
+    ],
+    synapseRows: [
+      { id: 'S1', source_agent_id: 'AGT-04', status: 'VALIDATED', compressed_summary_ar: 'الهوك التناقضي في أول ثانية يرفع البقاء', times_applied: 4 },
+      { id: 'S2', source_agent_id: 'AGT-05', status: 'CANDIDATE', problem_context_ar: 'اختبار تباين الغلاف على الموبايل', times_applied: 1 },
+    ],
+    synapseStatusCounts: { VALIDATED: 1, CANDIDATE: 77 },
+    playbooksCount: 0,
+    memoryRows: [
+      { id: 'M1', employee_id: 'AGT-06', lesson_ar: 'تدوير عائلة الصوت يمنع الملل', times_applied: 3 },
+    ],
+    memoriesCount: 53,
+    discoveriesCount: 9,
+    measuredEpisodesCount: 14,
+    radarRows: [
+      { id: 'FRG-CMP-1', source: 'marwan_daily_youtube_scout', payload_json: JSON.stringify({ title: 'منافس' }) },
+      { id: 'FRG-SLF-1', source: 'salma_channel_self_audit', payload_json: JSON.stringify({ channel_proven_win_formula_ar: 'تباين بصري دافئ مع خط عريض واضح' }) },
+      { id: 'FRG-KHL-1', source: 'khalid_channel_retro_audit', payload_json: JSON.stringify({ pacing_and_hook_diagnosis_ar: 'أول ثانيتين هادئة زيادة ومحتاجة صدمة فضول' }) },
+    ],
+    employeeNames: { 'AGT-04': 'نور', 'AGT-05': 'يارا', 'AGT-06': 'فارس' },
+  });
+
+  assert.equal(overview.sensors_pct, 100, 'All 4 sensors active (Marwan + Salma + Khalid + pure human comment)');
+  assert.equal(overview.metrics.avg_stayed_to_watch_pct, 40);
+  assert.equal(overview.metrics.avg_completion_pct, 50);
+  assert.equal(overview.metrics.pure_human_comments, 1);
+  assert.equal(overview.metrics.self_comments_filtered, 1);
+  assert.equal(overview.metrics.validated_experiences, 1);
+  assert.equal(overview.metrics.candidate_experiences, 77);
+  assert.equal(overview.or_readiness.ready, false);
+  assert.equal(overview.or_readiness.measured_episodes, 14);
+  assert.equal(overview.or_readiness.target_episodes, 50);
+  assert.equal(overview.or_readiness.progress_pct, 28);
+  assert.equal(overview.layers_summary.active_daily, 8);
+  assert.equal(overview.layers_summary.total, 12);
+  assert.ok(overview.top_lessons.length >= 2);
+  assert.equal(overview.top_lessons[0].status_label, 'مثبت بالأرقام');
+  assert.equal(overview.top_lessons[0].tone, 'green');
+  assert.ok(overview.khalid_quote_ar.includes('صدمة فضول'));
+  assert.ok(overview.salma_quote_ar.includes('تباين بصري'));
+
+  // XSS escaping & zero <summary> tag check on both compact & full modes
+  const xss = '<script>alert(1)</script>';
+  const xssModel = {
+    intelligence: {
+      ...overview,
+      khalid_quote_ar: xss,
+      salma_quote_ar: xss,
+      top_lessons: [{ title: xss, status_label: xss, tone: 'green', owner: xss, times_applied: 2 }],
+    },
+  };
+  const htmlCompact = intelligencePanel(xssModel, escapeHtml, stubIcon, { compact: true });
+  const htmlFull = intelligencePanel(xssModel, escapeHtml, stubIcon, { compact: false });
+  assert.ok(htmlCompact.includes('تطور الذكاء المؤسسي'));
+  assert.ok(htmlFull.includes('بحوث العمليات'));
+  assert.equal(htmlFull.includes('<script>'), false);
+  assert.equal(htmlFull.includes('<summary>'), false);
+  assert.equal(htmlCompact.includes('<summary>'), false);
 });

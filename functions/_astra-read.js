@@ -5,6 +5,7 @@ import {
   buildAstraStudyNotes,
   buildAstraRecentEpisodes,
   buildAstraProviderHealth,
+  buildAstraIntelligenceOverview,
 } from './_domain/astra/astra-council-projection-policy.js';
 
 // Optional read projection. No bootstrap, no raw prompts, private notes or task artifacts.
@@ -44,6 +45,12 @@ export async function astraRead(db, channel, latestEpisode) {
     forgeRadar,
     healthRows,
     emergencySpendRow,
+    shortsIntelRows,
+    recentCommentsRows,
+    synapseStatusRows,
+    playbooksCountRow,
+    publishedEpisodesCountRow,
+    auditRadarRows,
   ] = await Promise.all([
     rows(`SELECT snapshot_date, views_28d, subscribers, watch_hours_28d, avg_pct_viewed, created_at
       FROM creator_analytics_snapshots WHERE channel_id=? AND source='youtube_analytics_v2_live'
@@ -97,6 +104,19 @@ export async function astraRead(db, channel, latestEpisode) {
       FROM omega_emergency_spend_ledger
       WHERE day_utc = date('now') AND channel_id = ?
         AND status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED','UNKNOWN_OUTCOME')`, id),
+    rows(`SELECT video_id, views, engaged_views, avg_pct_viewed
+      FROM yt_shorts_intelligence WHERE channel_id=? AND window_label='rolling_28d'
+      ORDER BY views DESC LIMIT 30`, id),
+    rows(`SELECT viewer_anon_id, comment_text
+      FROM yt_recent_comments WHERE channel_id=? ORDER BY fetched_at DESC LIMIT 60`, id),
+    rows(`SELECT status, COUNT(*) AS cnt
+      FROM omega_synapse_experiences WHERE channel_scope=? GROUP BY status`, id),
+    first(`SELECT COUNT(*) AS cnt FROM omega_synapse_playbooks WHERE channel_id=?`, id),
+    first(`SELECT COUNT(*) AS cnt FROM creator_episodes WHERE channel_id=? AND publish_status='published_youtube_verified'`, id),
+    rows(`SELECT id, source, payload_json, created_at
+      FROM omega_forge_radar_signals
+      WHERE channel_id=? AND source IN ('marwan_daily_youtube_scout','salma_channel_self_audit','khalid_channel_retro_audit')
+      ORDER BY created_at DESC LIMIT 6`, id),
   ]);
 
   let routes = [];
@@ -141,6 +161,25 @@ export async function astraRead(db, channel, latestEpisode) {
     healthRows: healthRows || [],
     emergencySpend: emergencySpendRow,
   });
+  const synapseStatusCounts = Object.fromEntries(
+    (synapseStatusRows || []).map((r) => [String(r?.status || '').toUpperCase(), Number(r?.cnt || 0)])
+  );
+  const intelligence = buildAstraIntelligenceOverview({
+    channelId: id,
+    channelHandle: channel.handle || '',
+    channelName: channel.name || '',
+    shortsRows: shortsIntelRows || [],
+    commentsRows: recentCommentsRows || [],
+    synapseRows: synapseRows || [],
+    synapseStatusCounts,
+    playbooksCount: playbooksCountRow?.cnt || 0,
+    memoryRows: indivMemories || [],
+    memoriesCount: memoriesCountRow?.cnt || 0,
+    discoveriesCount: discoveriesCountRow?.cnt || 0,
+    measuredEpisodesCount: publishedEpisodesCountRow?.cnt || 0,
+    radarRows: auditRadarRows || forgeRadar || [],
+    employeeNames,
+  });
 
   return {
     routes,
@@ -157,5 +196,6 @@ export async function astraRead(db, channel, latestEpisode) {
     study,
     episodes,
     health,
+    intelligence,
   };
 }
