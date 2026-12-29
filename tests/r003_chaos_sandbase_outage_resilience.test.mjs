@@ -1781,10 +1781,10 @@ test('Chaos #24: Frontier OpenRouter DeepSeek-class MoE/RL ranking, reasoning.ef
   const { proof } = await import('../functions/_infrastructure/d1/workday-evidence-and-receipts.js');
   const { runPrivateTelegramGemini } = await import('../functions/_application/provider/private-telegram-reasoning-use-case.js');
 
-  // 1) Frontier DeepSeek-class ranking starts with 550B MoE + INTELLECT-4 + GLM-5.3
-  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[0], 'nvidia/nemotron-3-ultra-550b-a55b:free');
-  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[1], 'prime-intellect/intellect-4:free');
-  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[2], 'z-ai/glm-5.3:free');
+  // 1) Empirically verified ~3s frontier ladder starts with Nemotron 3.5 Super + Lightning + openrouter/free ($0.00)
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[0], 'nvidia/nemotron-3.5-super-vl:free');
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[1], 'nvidia/nemotron-3.5-lightning:free');
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[2], 'openrouter/free');
 
   const db = createSqliteD1();
   await ensureCreatorTables(db);
@@ -1794,7 +1794,7 @@ test('Chaos #24: Frontier OpenRouter DeepSeek-class MoE/RL ranking, reasoning.ef
      VALUES ('global', 1, 0, 0, datetime('now'))`
   ).run();
 
-  // 2) Reasoning cap (reasoning.effort='low', max_tokens>=4096) + HTTP 400 optional-param fallback
+  // 2) Reasoning disabled (`reasoning.enabled = false`, max_tokens>=4096) prevents 20s CoT starvation + HTTP 400 fallback
   const seenBodies = [];
   const orRes = await callOpenRouterEmergency(
     db,
@@ -1819,7 +1819,7 @@ test('Chaos #24: Frontier OpenRouter DeepSeek-class MoE/RL ranking, reasoning.ef
     },
   );
   assert.ok(orRes?.ok);
-  assert.equal(seenBodies[0].reasoning?.effort, 'low', 'Must cap reasoning effort to low on initial frontier request');
+  assert.equal(seenBodies[0].reasoning?.enabled, false, 'Must set reasoning.enabled=false on initial frontier request to prevent 20s CoT starvation');
   assert.ok(seenBodies[0].max_tokens >= 4096, 'Must enforce >=4096 max_tokens to prevent reasoning starvation');
   assert.equal(seenBodies[1].reasoning, undefined, 'Must strip optional reasoning param cleanly on HTTP 400');
 

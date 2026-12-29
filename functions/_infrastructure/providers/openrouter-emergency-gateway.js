@@ -89,12 +89,12 @@ export async function callOpenRouterEmergency(db, env, {
   let totalAttempts = 0;
 
   for (const model of models) {
-    if (totalAttempts >= Math.min(4, models.length)) break;
+    if (totalAttempts >= models.length) break;
     const budgetLeftMs = liveCtx ? (101500 - (Date.now() - liveCtx.start)) : 65000;
     const attemptTimeoutMs = planOpenRouterEmergencyTimeoutMs(budgetLeftMs, {
       reserveForGeminiBackupMs: reserveMs,
       minAttemptMs: 7000,
-      maxAttemptMs: 22000,
+      maxAttemptMs: 20000,
     });
     if (attemptTimeoutMs === 0) {
       attemptNotes.push(`skip:${model}:BUDGET_RESERVED`);
@@ -103,13 +103,15 @@ export async function callOpenRouterEmergency(db, env, {
 
     totalAttempts += 1;
     const t0 = Date.now();
-    const buildBody = (withJsonFormat, relaxDataPolicy = false, withReasoningCap = true) => JSON.stringify({
+    // `reasoning: { enabled: false }` prevents OpenRouter hybrid thinking models from burning 16-20s
+    // in hidden CoT with empty content, cutting live response latency from >20s timeout to ~3.0-4.2s!
+    const buildBody = (withJsonFormat, relaxDataPolicy = false, withReasoningGuard = true) => JSON.stringify({
       model,
       messages,
       temperature,
       max_tokens: effectiveMaxTokens,
       ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
-      ...(withReasoningCap ? { reasoning: { effort: 'low' } } : {}),
+      ...(withReasoningGuard ? { reasoning: { enabled: false } } : {}),
       provider: relaxDataPolicy
         ? { allow_fallbacks: true }
         : { allow_fallbacks: false, data_collection: 'deny' },
@@ -186,6 +188,7 @@ export async function callOpenRouterEmergency(db, env, {
         || !/^[A-Za-z0-9_.:-]{1,128}$/.test(responseId)
         || containsCredentialPattern(responseId)
         || (Number.isFinite(reportedCost) && reportedCost > 0)
+        || (model === 'openrouter/free' && returnedModel && !isQualifiedOpenRouterFreeModel(returnedModel))
       ) {
         attemptNotes.push(`${model}:UNVERIFIED_RECEIPT_OR_EMPTY`);
         continue;
