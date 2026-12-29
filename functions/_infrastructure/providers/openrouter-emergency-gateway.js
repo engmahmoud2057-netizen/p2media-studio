@@ -16,8 +16,9 @@
  *   5. Never leaks credentials or accepts `response_id === apiKey`.
  */
 
-import { requestContext } from "../../_studio-transport.js";
+import { requestContext, recordAuthorizedTransportReceipt } from "../../_studio-transport.js";
 import { containsCredentialPattern } from "../../_domain/security/credential-policy.js";
+import { extractJsonSafe } from "../../_domain/media/creator-core-policies.js";
 import {
   DEEPSEEK_OPENROUTER_CHAT_URL,
   OPENROUTER_FREE_EMERGENCY_MODELS,
@@ -176,8 +177,16 @@ export async function callOpenRouterEmergency(db, env, {
       }
 
       const data = await resp.json().catch(() => null);
+      const finishReason = String(data?.choices?.[0]?.finish_reason || 'stop').trim();
+      if (/^(?:length|MAX_TOKENS|content_filter)$/i.test(finishReason)) {
+        attemptNotes.push(`${model}:FINISH_${finishReason}`);
+        continue;
+      }
       const rawContent = data?.choices?.[0]?.message?.content;
-      const textRaw = typeof rawContent === 'string' ? rawContent.trim() : '';
+      const textTrimmed = typeof rawContent === 'string' ? rawContent.trim() : '';
+      const textRaw = jsonMode
+        ? textTrimmed.replace(/^```(?:json|JSON)?\s*/i, '').replace(/\s*```$/i, '').trim()
+        : textTrimmed;
       const responseId = String(data?.id || '').trim();
       const returnedModel = String(data?.model || model).trim();
       const reportedCost = Number(data?.usage?.cost ?? 0);
@@ -204,6 +213,10 @@ export async function callOpenRouterEmergency(db, env, {
         attemptNotes.push(`${model}:FOREIGN_SCRIPT_LEAKAGE`);
         continue;
       }
+      if (jsonMode && !extractJsonSafe(finalText)) {
+        attemptNotes.push(`${model}:INVALID_JSON`);
+        continue;
+      }
       if (typeof validateTextFn === 'function' && !validateTextFn(finalText)) {
         attemptNotes.push(`${model}:SCHEMA_VALIDATION_REJECTED`);
         continue;
@@ -214,6 +227,16 @@ export async function callOpenRouterEmergency(db, env, {
       const completionTokens = Number(data?.usage?.completion_tokens || 0);
       const totalTokens = Number(data?.usage?.total_tokens || (promptTokens + completionTokens));
 
+      await recordAuthorizedTransportReceipt({
+        provider: 'openrouter_deepseek_free',
+        model,
+        status: resp.status,
+        elapsedMs: latencyMs,
+        error: null,
+        cost: 'REPORTED_ZERO',
+        quota: 'ACCEPTED',
+      });
+
       setDiag({ attempts: attemptNotes, succeeded_model: model, channel_id: channelId, employee_id: employeeId, capability });
       return {
         ok: true,
@@ -222,12 +245,16 @@ export async function callOpenRouterEmergency(db, env, {
         model,
         returned_model: returnedModel,
         latency_ms: latencyMs,
+        cost_usd: 0,
         provider_response: {
           provider: 'openrouter_deepseek_free',
           model,
           response_id: responseId,
+          finish_reason: 'STOP',
           provider_returned: true,
           usage: {
+            input_tokens: promptTokens,
+            output_tokens: completionTokens,
             prompt_tokens: promptTokens,
             completion_tokens: completionTokens,
             total_tokens: totalTokens,

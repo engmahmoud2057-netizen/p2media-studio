@@ -2014,3 +2014,190 @@ test('Chaos #24: Frontier OpenRouter DeepSeek-class MoE/RL ranking, reasoning.ef
   assert.match(capturedRecoveryPrompt, /active_locks_count/, 'Recovery prompt must pass structured tool data, not only summary_ar');
   assert.match(capturedRecoveryPrompt, /today_workday_status/);
 });
+
+test('Chaos #25: SandBase Cairo-vs-UTC circuit-breaker fix (no 2h15m false cooldown), live Worker Telegram reasoning_effort=low (no 24s high-effort timeout), and Studio/Workday OpenRouter JSON/receipt parity', async () => {
+  const {
+    parseCairoOrIsoTimestampMs,
+    shouldSkipDegradedSandBaseFreeForTelegram,
+  } = await import('../functions/_domain/provider/dual-routing-policies.js');
+  const { recordSandBaseTransientFailure } = await import('../functions/_infrastructure/d1/dual-state-and-quota-repository.js');
+  const { runPrivateTelegramGemini } = await import('../functions/_application/provider/private-telegram-reasoning-use-case.js');
+  const { callOpenRouterEmergency } = await import('../functions/_infrastructure/providers/openrouter-emergency-gateway.js');
+  const { measuredRequest } = await import('../functions/_studio-transport.js');
+
+  // 1) Pure timestamp normalization: Cairo local string without offset ("2026-12-29T12:47:22") === UTC "2026-12-29T10:47:22Z"
+  const utcEpoch = Date.parse('2026-12-29T10:47:22Z');
+  assert.equal(parseCairoOrIsoTimestampMs('2026-12-29T12:47:22'), utcEpoch);
+  assert.equal(parseCairoOrIsoTimestampMs('2026-12-29 12:47:22'), utcEpoch);
+  assert.equal(parseCairoOrIsoTimestampMs('2026-12-29T10:47:22.000Z'), utcEpoch);
+
+  // shouldSkipDegradedSandBaseFreeForTelegram accurately detects fresh vs stale Cairo-timestamped DEGRADED state on UTC workers!
+  assert.equal(
+    shouldSkipDegradedSandBaseFreeForTelegram({
+      remMs: 52000,
+      dsHealth: { status: 'DEGRADED', consecutive_failures: 3, updated_at: '2026-12-29T12:45:00' },
+      hasBackup: true,
+      nowMs: utcEpoch, // 2m22s later in UTC
+    }).skip,
+    true,
+  );
+  assert.equal(
+    shouldSkipDegradedSandBaseFreeForTelegram({
+      remMs: 52000,
+      dsHealth: { status: 'DEGRADED', consecutive_failures: 3, updated_at: '2026-12-29T12:15:00' },
+      hasBackup: true,
+      nowMs: utcEpoch, // 32m22s later in UTC -> stale, must NOT skip!
+    }).skip,
+    false,
+  );
+
+  // 2) recordSandBaseTransientFailure resets counter when prior Cairo failure was >15m ago (fixes -2h UTC skew!) and uses fast 180s cooldown
+  const db = createSqliteD1();
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await db.prepare(
+    `INSERT OR REPLACE INTO omega_control_state (id, omega_enabled, kill_switch_active, kill_epoch, updated_at)
+     VALUES ('global', 1, 0, 0, datetime('now'))`
+  ).run();
+  await db.prepare(`CREATE TABLE IF NOT EXISTS omega_provider_health (
+    provider TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'HEALTHY', cooldown_until TEXT,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0, last_error_code TEXT, last_error TEXT,
+    last_success_at TEXT, updated_at TEXT NOT NULL
+  )`).run();
+  // Seed 3 failures from 45 minutes ago in Cairo local format (previously treated as -1h15m in the future on UTC Workers!)
+  const fortyFiveMinAgoCairo = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).format(new Date(Date.now() - 45 * 60 * 1000)).replace(' ', 'T');
+  await db.prepare(
+    `INSERT OR REPLACE INTO omega_provider_health (provider, status, consecutive_failures, last_error_code, updated_at)
+     VALUES ('sandbase', 'DEGRADED', 3, 'SANDBASE_HTTP_503', ?)`
+  ).bind(fortyFiveMinAgoCairo).run();
+
+  const afterStale = await recordSandBaseTransientFailure(db, {
+    errorCode: 'SANDBASE_HTTP_503',
+    reason: 'http_503',
+    threshold: 4,
+  });
+  assert.equal(afterStale.consecutive_failures, 1, 'Stale >15m Cairo failure must reset counter to 1 instead of tripping 4th failure cooldown');
+  assert.equal(afterStale.cooldown_active, false);
+
+  const tripped = await recordSandBaseTransientFailure(db, {
+    errorCode: 'SANDBASE_HTTP_503',
+    reason: 'http_503',
+    threshold: 2,
+  });
+  assert.equal(tripped.cooldown_active, true);
+  const cdDurationSec = Math.round((Date.parse(tripped.cooldown_until) - Date.now()) / 1000);
+  assert.ok(cdDurationSec >= 120 && cdDurationSec <= 240, `Expected fast ~180s transient 503 cooldown, got ${cdDurationSec}s`);
+  await db.prepare(`DELETE FROM omega_provider_health`).run();
+
+  // 3) Live Worker HTTP Telegram turn (`measuredRequest` active + failover configured) sends `reasoning_effort: 'low'` to SandBase :free!
+  const capturedSbPayloads = [];
+  const liveTgEnv = {
+    DB: db,
+    P2MEDIA_RUNTIME_ENV: 'production',
+    P2MEDIA_PREVIEW_ISOLATED: 'false',
+    P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_GEMINI_VISION_ONLY: 'true',
+    P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
+    P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true',
+    P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
+    P2MEDIA_SANDBASE_SILVER_VERIFIED: 'true',
+    SANDBASE_API_KEY: 'sb-fake-free-live-key-000000',
+    OPENROUTER_API_KEY: 'sk-or-v1-fake-backup-key-000000',
+  };
+  const liveTgRes = await measuredRequest(liveTgEnv, () =>
+    runPrivateTelegramGemini(liveTgEnv, 'يا سلمى حللي أداء الشورتس', {
+      channelId: 'tamanina_space',
+      employeeId: 'AGT-03',
+      correlationId: 'OMG-TG-LOW-EFFORT-LIVE',
+      thinking: 'medium',
+      fetchImpl: async (url, init) => {
+        const u = String(url);
+        if (u.includes('sandbase.ai/v1/models')) {
+          return Response.json({
+            id: 'deepseek/deepseek-v4.1-flash:free',
+            name: 'deepseek/deepseek-v4.1-flash:free',
+            enabled: true,
+            model_card: { prompt_token_price: '0', completion_token_price: '0' },
+            data: [{ id: 'deepseek/deepseek-v4.1-flash:free', enabled: true, pricing: { prompt: '0', completion: '0', request: '0' } }],
+          });
+        }
+        if (u.includes('sandbase.ai/v1/account/history')) {
+          return Response.json({ items: [{ id: 'sb-live-fast-low-1', model: 'deepseek/deepseek-v4.1-flash:free', status: 'completed', user_cost: '0' }] });
+        }
+        if (u.includes('sandbase.ai/v1/chat/completions')) {
+          capturedSbPayloads.push(JSON.parse(init.body));
+          return Response.json({
+            id: 'sb-live-fast-low-1',
+            model: 'deepseek/deepseek-v4.1-flash:free',
+            choices: [{ message: { content: '{"intent":"DIRECT_ANSWER","answer":"معاك سلمى (AGT-03): استجابة سريعة من ديب سيك"}' } }],
+            usage: { prompt_tokens: 150, completion_tokens: 40, total_tokens: 190, cost: 0 },
+          });
+        }
+        throw new Error(`Unexpected URL: ${u}`);
+      },
+    }),
+  );
+  assert.equal(liveTgRes.executionKind, 'QUALIFIED_FALLBACK');
+  assert.equal(liveTgRes.metadata.provider, 'sandbase_deepseek_free');
+  assert.equal(capturedSbPayloads[0]?.reasoning_effort, 'low', 'Live Worker Telegram turn with failover MUST send reasoning_effort=low so 24s cap never aborts synthesis');
+
+  // 4) Studio/Workday OpenRouter parity: rejects truncated/non-JSON output on jsonMode=true, strips ```json fences, and writes studio_transport_receipts!
+  await db.prepare(`CREATE TABLE IF NOT EXISTS studio_transport_receipts (
+    id TEXT PRIMARY KEY, request_id TEXT, position INTEGER, provider TEXT, model TEXT,
+    http_status INTEGER, elapsed_ms INTEGER, error_code TEXT, cost_status TEXT, quota_status TEXT
+  )`).run();
+  let studioOrAttempt = 0;
+  const studioOrRes = await measuredRequest({ DB: db, P2MEDIA_RUNTIME_ENV: 'production' }, () =>
+    callOpenRouterEmergency(
+      db,
+      { P2MEDIA_RUNTIME_ENV: 'production', OPENROUTER_API_KEY: 'sk-or-v1-fake-studio-parity-000000' },
+      {
+        prompt: 'اكتب JSON حلقة الاستوديو',
+        capability: 'production_workday_episode_release',
+        jsonMode: true,
+        fetchImpl: async (_url, init) => {
+          const b = JSON.parse(init.body);
+          studioOrAttempt += 1;
+          if (studioOrAttempt === 1) {
+            return Response.json({
+              id: 'gen-or-truncated-1',
+              model: b.model,
+              choices: [{ finish_reason: 'length', message: { content: '{"title_ar":"مقطوع' } }],
+              usage: { prompt_tokens: 100, completion_tokens: 4096, total_tokens: 4196, cost: 0 },
+            });
+          }
+          if (studioOrAttempt === 2) {
+            return Response.json({
+              id: 'gen-or-notjson-2',
+              model: b.model,
+              choices: [{ finish_reason: 'stop', message: { content: 'هذا نص عادي ليس JSON' } }],
+              usage: { prompt_tokens: 100, completion_tokens: 30, total_tokens: 130, cost: 0 },
+            });
+          }
+          return Response.json({
+            id: 'gen-or-fenced-valid-3',
+            model: b.model,
+            choices: [{ finish_reason: 'stop', message: { content: '```json\n{"title_ar":"حلقة سليمة","scenes":[]}\n```' } }],
+            usage: { prompt_tokens: 100, completion_tokens: 45, total_tokens: 145, cost: 0 },
+          });
+        },
+      },
+    ),
+  );
+  assert.ok(studioOrRes?.ok);
+  assert.equal(studioOrAttempt, 3, 'Must rotate past finish_reason=length and non-JSON text until valid JSON model responds');
+  assert.equal(studioOrRes.text, '{"title_ar":"حلقة سليمة","scenes":[]}');
+  assert.equal(studioOrRes.cost_usd, 0);
+  assert.equal(studioOrRes.provider_response.finish_reason, 'STOP');
+  const receiptRow = await db.prepare(
+    `SELECT provider, cost_status, quota_status FROM studio_transport_receipts WHERE provider = 'openrouter_deepseek_free'`
+  ).first();
+  assert.equal(receiptRow?.cost_status, 'REPORTED_ZERO', 'Studio transport ledger must record REPORTED_ZERO receipt for OpenRouter failover');
+});

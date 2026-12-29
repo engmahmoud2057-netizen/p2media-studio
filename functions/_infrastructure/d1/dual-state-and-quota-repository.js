@@ -34,6 +34,7 @@ import {
   resolveSandBaseDailyFreeLimit,
   utcDateKey,
   extractPriorCouncilTimeoutInfo,
+  parseCairoOrIsoTimestampMs,
 } from "../../_domain/provider/dual-routing-policies.js";
 import { parseQualifiedGeminiModels } from "../providers/provider-runtime-helpers.js";
 
@@ -382,17 +383,18 @@ export async function recordSandBaseTransientFailure(db, {
   reason = 'sandbase_transient_failure',
   threshold = 4,
   windowSeconds = 900,
-  cooldownSeconds = 900,
+  cooldownSeconds = 180,
+  nowMs = Date.now(),
 } = {}) {
   if (!isDbAvailable(db)) return { provider: 'sandbase', status: 'HEALTHY', cooldown_active: false };
   await ensureDualIntelligenceTables(db);
-  const nowMs = Date.now();
   const nowIso = cairoNow().iso;
-  const untilIso = new Date(nowMs + Math.max(60, Number(cooldownSeconds || 900)) * 1000).toISOString();
+  const untilIso = new Date(nowMs + Math.max(60, Number(cooldownSeconds || 180)) * 1000).toISOString();
   const row = await db.prepare('SELECT status, consecutive_failures, cooldown_until, updated_at FROM omega_provider_health WHERE provider = ?')
     .bind('sandbase').first().catch(() => null);
-  const prevMs = row?.updated_at ? Date.parse(String(row.updated_at)) : NaN;
-  const withinWindow = Number.isFinite(prevMs) && (nowMs - prevMs) <= Math.max(60, Number(windowSeconds || 900)) * 1000;
+  const prevMs = parseCairoOrIsoTimestampMs(row?.updated_at);
+  const elapsedMs = nowMs - prevMs;
+  const withinWindow = Number.isFinite(prevMs) && elapsedMs >= -60000 && elapsedMs <= Math.max(60, Number(windowSeconds || 900)) * 1000;
   const existingCdMs = row?.cooldown_until ? Date.parse(String(row.cooldown_until)) : NaN;
   const existingCdActive = row?.status === 'COOLDOWN' && Number.isFinite(existingCdMs) && existingCdMs > nowMs;
   const nextFailures = withinWindow ? (Number(row?.consecutive_failures || 0) + 1) : 1;

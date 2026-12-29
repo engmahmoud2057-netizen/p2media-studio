@@ -453,6 +453,18 @@ export function planBackupGeminiEmergencyAttempts({
 }
 
 /**
+ * Parses timestamps stored either as UTC/offset ISO (`...Z`, `...+02:00`) or Cairo-local
+ * `cairoNow().iso` (`YYYY-MM-DDTHH:MM:SS` without offset) into exact UTC epoch milliseconds.
+ * Prevents the -2h (-7,200,000ms) Cairo-vs-UTC skew on Cloudflare Workers (UTC runtime).
+ */
+export function parseCairoOrIsoTimestampMs(rawTs) {
+  const s = String(rawTs || '').trim();
+  if (!s) return NaN;
+  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(s) ? s : `${s.replace(' ', 'T')}+02:00`;
+  return Date.parse(normalized);
+}
+
+/**
  * Pure domain decision for SandBase Free on interactive Telegram turns.
  * Prevents wasting 24s on a recently degraded SandBase Free pool after heavy live tools,
  * while still allowing fast 12s self-healing probes on fresh requests (>=62s remaining).
@@ -472,7 +484,7 @@ export function shouldSkipDegradedSandBaseFreeForTelegram({
   }
   const status = String(dsHealth?.status || '').trim().toUpperCase();
   const failures = Number(dsHealth?.consecutive_failures || 0);
-  const updatedMs = dsHealth?.updated_at ? Date.parse(String(dsHealth.updated_at)) : NaN;
+  const updatedMs = parseCairoOrIsoTimestampMs(dsHealth?.updated_at);
   const isRecent = !Number.isFinite(updatedMs) || ((nowMs - updatedMs) <= degradedWindowMs && (nowMs - updatedMs) >= -60000);
   const isRecentlyDegraded = status === 'DEGRADED' && failures >= 2 && isRecent;
   if (!isRecentlyDegraded) return { skip: false, reason: null, timeoutCapMs: null };

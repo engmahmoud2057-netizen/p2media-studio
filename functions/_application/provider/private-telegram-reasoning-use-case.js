@@ -91,7 +91,13 @@ export async function runPrivateTelegramGemini(env, prompt, {
         if (dsSkipPlan.skip) {
           return { skipped_for_fallback: true, calls: priorCalls, reason: dsSkipPlan.reason };
         }
-        const dsEffort = (liveCtx && resolvedThinking === 'high') ? 'medium' : (resolvedThinking || 'medium');
+        // Live Cloudflare HTTP Worker requests (`liveCtx` active + failover enabled) operate under an 8-24s
+        // AbortSignal timeout, where `buildSandBaseTextPayload` maps `'medium'` -> `reasoning_effort: 'high'`.
+        // Use `'low'` (matching Live Workday & Studio!) so DeepSeek V4.1 :free finishes long synthesis in 4-10s
+        // instead of aborting at 24s as `SANDBASE_REQUEST_ERROR`, while preserving `'medium'`/`'high'` in offline tests.
+        const dsEffort = (liveCtx && allowTimeoutFailover)
+          ? 'low'
+          : ((liveCtx && resolvedThinking === 'high') ? 'medium' : (resolvedThinking || 'medium'));
         const dsRes = await callDeepSeekProvider(env, clean.text, {
           provider: 'sandbase',
           maxTokens: null,

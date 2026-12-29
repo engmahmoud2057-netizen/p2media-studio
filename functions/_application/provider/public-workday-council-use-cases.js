@@ -129,16 +129,19 @@ async function executePublicNumericTask(db, env = {}, {
   // its debited quota, never repeat the original provider request or a tool call.
   let timeoutPrior=null;
   const hasBackupGeminiKeys = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
+  const hasSandBaseOpenRouterBackup = resolveDeepSeekProvider(env) === 'sandbase' && Boolean(String(env?.OPENROUTER_API_KEY || '').trim());
   const strictStrongOnly = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
   const prodEmergencyResilience = env.P2MEDIA_RUNTIME_ENV === 'production' && (
     env.P2MEDIA_GEMINI_VISION_ONLY === 'true'
     || hasBackupGeminiKeys
+    || hasSandBaseOpenRouterBackup
     || String(env.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase() === 'true'
     || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
   );
   const canExecuteCouncilBackup = Boolean(
     (!strictStrongOnly && env.AI && env.ARENA_DB && env.ARENA_DB !== db)
     || hasBackupGeminiKeys
+    || hasSandBaseOpenRouterBackup
     || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
   );
   let councilRound=0;
@@ -612,6 +615,7 @@ async function executePublicNumericTask(db, env = {}, {
       env.P2MEDIA_RUNTIME_ENV === 'production' &&
       resolveDeepSeekProvider(env) === 'sandbase' &&
       (hasBackupGeminiKeys
+        || hasSandBaseOpenRouterBackup
         || String(env.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase() === 'true'
         || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true')
     )

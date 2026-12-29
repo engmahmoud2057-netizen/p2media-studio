@@ -743,7 +743,8 @@ export async function callDeepSeekProvider(env, prompt, {
       && String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
       && Boolean(String(env.SANDBASE_API_KEY || '').trim());
     const hasGeminiBackupKey = Boolean(String(env.GEMINI_API_KEY_BACKUP || env.GEMINI_API_KEY_BACKUP_2 || '').trim());
-    const hasAnyProdBackup = hasWorkersAiBackup || hasPaidEmergencyBackup || hasGeminiBackupKey;
+    const hasOpenRouterBackupKey = activeProviderKey === 'sandbase' && Boolean(String(env.OPENROUTER_API_KEY || '').trim());
+    const hasAnyProdBackup = hasWorkersAiBackup || hasPaidEmergencyBackup || hasGeminiBackupKey || hasOpenRouterBackupKey;
     // Never leave SandBase :free unbounded past 55s on Studio release/review (Dec 27 15:32 regression):
     // always cap it cleanly so Paid / Google Gemini Backup can run before Cloudflare's 104s wall!
     const reserveForStudioRelease = Boolean(ctx && hasAnyProdBackup && isStudioReleaseCap && !arena);
@@ -754,7 +755,8 @@ export async function callDeepSeekProvider(env, prompt, {
       && (env.P2MEDIA_GEMINI_VISION_ONLY==='true'
           || String(env.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase()==='true'
           || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase()==='true'
-          || hasGeminiBackupKey);
+          || hasGeminiBackupKey
+          || hasOpenRouterBackupKey);
     const privateTgBaseMs = ctx ? Math.min(24000, Math.max(8000, ctx.start + 66000 - Date.now())) : 24000;
     const privateTgCapMs = (Number.isFinite(Number(privateTimeoutCapMs)) && Number(privateTimeoutCapMs) >= 6000)
       ? Math.min(privateTgBaseMs, Number(privateTimeoutCapMs))
