@@ -18,6 +18,7 @@ import {
   renderSafeTelegramHtml,
   stripTelegramMarkupToPlain,
   checkpointDigest,
+  FOUNDER_PRIVATE_REPLY_TTL_MS,
 } from "../../_domain/telegram/telegram-policies.js";
 
 export async function fetchLiveGitHubStudioRuns() {
@@ -120,7 +121,7 @@ export async function createPreFlightCheckpoint(env, ctx) {
     ...ctx,
     schema_version: 1,
     sha: /^[a-f0-9]{40}$/.test(sha || '') ? sha : 'inline',
-    expires: now + 1200000,
+    expires: now + FOUNDER_PRIVATE_REPLY_TTL_MS,
   });
   const hash = await checkpointDigest(payload);
   const written = await db.prepare(`INSERT OR IGNORE INTO omega_reasoning_checkpoints
@@ -138,7 +139,7 @@ export async function deferPrivateReply(env, ctx, reason, { sendImmediateAck = t
   const clean = sanitizeScopedReasoningContext(ctx.prompt, { channelId: ctx.channelId });
   if (clean.truncated) return false;
   const newId = uid('OMG-CHK'), now = Date.now();
-  const payload = JSON.stringify({ ...ctx, schema_version: 1, prompt: clean.text, sha, expires: now + 1200000 });
+  const payload = JSON.stringify({ ...ctx, schema_version: 1, prompt: clean.text, sha, expires: now + FOUNDER_PRIVATE_REPLY_TTL_MS });
   const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(payload)))]
     .map(x => x.toString(16).padStart(2,'0')).join('');
   let id = newId;

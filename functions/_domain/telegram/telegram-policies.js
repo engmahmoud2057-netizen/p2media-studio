@@ -225,6 +225,7 @@ export const PRIVATE_RETRYABLE_REJECTION = new Set([
   'INTERACTIVE_TOOL_SYNTHESIS_DEFERRED',
 ]);
 export const PRIVATE_ATTEMPT_LIMIT = 6;
+export const FOUNDER_PRIVATE_REPLY_TTL_MS = 6 * 60 * 60 * 1000; // 6-hour founder patience window so dropped/delayed runs always recover & reply
 
 /**
  * Safely recovers recent authenticated Founder Telegram messages that received no employee

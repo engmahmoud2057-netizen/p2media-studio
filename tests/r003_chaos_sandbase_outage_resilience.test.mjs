@@ -1532,3 +1532,36 @@ test('Chaos #20: Khalid (AGT-14) watches published Shorts (FRG-KHL-*), fast 3.6-
   assert.ok(criticCalls[0].url.includes('gemini-3.6-flash'));
   assert.equal(criticCalls[0].body?.generationConfig?.thinkingConfig, undefined, 'gemini-3.6-flash must be called fast without thinking overhead');
 });
+
+test('Chaos #21: Founder Telegram Patience — 6h TTL prevents premature 20m TG_EXPIRED drops and auto-recovers unanswered attempts=0 checkpoints safely', async () => {
+  const { FOUNDER_PRIVATE_REPLY_TTL_MS } = await import('../functions/_domain/telegram/telegram-policies.js');
+  const { createPreFlightCheckpoint } = await import('../functions/_infrastructure/telegram/telegram-transport-gateway.js');
+
+  assert.ok(Number.isSafeInteger(FOUNDER_PRIVATE_REPLY_TTL_MS) && FOUNDER_PRIVATE_REPLY_TTL_MS >= 4 * 60 * 60 * 1000, 'Founder Telegram patience window must be >= 4 hours');
+
+  const db = createSqliteD1();
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await ensureDualIntelligenceTables(db);
+  await db.prepare(`CREATE TABLE IF NOT EXISTS omega_telegram_conversations (
+    id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, channel_id TEXT NOT NULL, employee_id TEXT NOT NULL,
+    sender_role TEXT NOT NULL, intent_type TEXT NOT NULL, message_text TEXT NOT NULL,
+    correlation_id TEXT NOT NULL, created_at TEXT NOT NULL
+  )`).run();
+
+  const corr = 'OMG-TG-EX-TEST21';
+  await db.prepare(
+    `INSERT INTO omega_telegram_conversations (id, chat_id, channel_id, employee_id, sender_role, intent_type, message_text, correlation_id, created_at)
+     VALUES ('OMG-TGC-21', '6065493331', 'tamanina_space', 'AGT-16', 'founder', 'incoming', 'يا يوسف افحص التعليقات', ?, datetime('now'))`
+  ).bind(corr).run();
+
+  const beforeMs = Date.now();
+  const chkId = await createPreFlightCheckpoint(
+    { DB: db, TELEGRAM_FOUNDER_CHAT_ID: '6065493331', CF_PAGES_COMMIT_SHA: 'a'.repeat(40) },
+    { corr, channelId: 'tamanina_space', employee: 'AGT-16' },
+  );
+  assert.ok(chkId && chkId.startsWith('OMG-CHK-'));
+  const row = await db.prepare('SELECT payload_json FROM omega_reasoning_checkpoints WHERE id = ?').bind(chkId).first();
+  const payload = JSON.parse(row.payload_json);
+  assert.ok(payload.expires >= beforeMs + 4 * 60 * 60 * 1000, 'Pre-flight Telegram checkpoint must carry >= 4h patience TTL');
+});

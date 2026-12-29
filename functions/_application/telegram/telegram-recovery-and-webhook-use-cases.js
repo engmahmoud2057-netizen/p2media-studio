@@ -66,6 +66,7 @@ import {
   isDirectOperationalShiftQuestion,
   PRIVATE_RETRYABLE_REJECTION,
   PRIVATE_ATTEMPT_LIMIT,
+  FOUNDER_PRIVATE_REPLY_TTL_MS,
   hasOperationalCouncilResult,
 } from "../../_domain/telegram/telegram-policies.js";
 import {
@@ -111,7 +112,7 @@ export async function recoverFailedShift(env, targetDigest) {
     const ctx=JSON.parse(row.payload_json);
     if (ctx.corr!==row.correlation_id || ctx.noticeTrace || !ctx.founderExecutiveAuthorized) return false;
     const payload=JSON.stringify({...ctx,noticeTrace:row.resumed_trace_id,refreshContext:true,
-      founderExecutiveAuthorized:false,initialTools:[],expires:Date.now()+1200000});
+      founderExecutiveAuthorized:false,initialTools:[],expires:Date.now()+FOUNDER_PRIVATE_REPLY_TTL_MS});
     const saved=await env.DB.prepare(`UPDATE omega_reasoning_checkpoints SET status='TG_WAITING',
       payload_json=?,prompt_hash=?,last_error='READ_ONLY_SHIFT_RECOVERY',updated_at=datetime('now')
       WHERE id=? AND status='TG_FAILURE_NOTICE_SENT' AND resumed_trace_id=? AND payload_json=?`)
@@ -484,7 +485,9 @@ export async function handleTelegramWebhookPost({ request, env: rawEnv, waitUnti
       const priorNotice = await env.DB.prepare(`SELECT p.id, p.resumed_trace_id, p.payload_json, p.correlation_id, p.attempts FROM omega_reasoning_checkpoints p
         JOIN omega_telegram_conversations c ON c.correlation_id=p.correlation_id AND c.chat_id=? AND c.sender_role='founder' AND c.intent_type='incoming'
         WHERE p.capability='private_telegram' AND p.channel_id='tamanina_space'
-          AND p.status IN ('TG_FAILURE_NOTICE_SENT','TG_RECOVERY_FAILED') AND p.updated_at >= datetime('now','-6 hours')
+          AND (p.status IN ('TG_FAILURE_NOTICE_SENT','TG_RECOVERY_FAILED')
+               OR (p.status='TG_EXPIRED' AND p.attempts=0))
+          AND p.updated_at >= datetime('now','-6 hours')
           AND p.attempts < ?
           AND COALESCE(json_extract(p.payload_json,'$.sha'),'') <> ?
           AND COALESCE(json_extract(p.payload_json,'$.postFixSha'),'') <> ?
@@ -510,11 +513,11 @@ export async function handleTelegramWebhookPost({ request, env: rawEnv, waitUnti
           founderExecutiveAuthorized: pCtx.founderExecutiveAuthorized !== false,
           initialTools: Array.isArray(pCtx.initialTools) ? pCtx.initialTools : [],
           completedSubtasks: Array.isArray(pCtx.completedSubtasks) ? pCtx.completedSubtasks : [],
-          expires: Date.now() + 1200000,
+          expires: Date.now() + FOUNDER_PRIVATE_REPLY_TTL_MS,
         });
         await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
           SET status='TG_WAITING', payload_json=?, prompt_hash=?, last_error='AUTO_POST_FIX_RECOVERY', updated_at=datetime('now')
-          WHERE id=? AND status IN ('TG_FAILURE_NOTICE_SENT','TG_RECOVERY_FAILED')`)
+          WHERE id=? AND (status IN ('TG_FAILURE_NOTICE_SENT','TG_RECOVERY_FAILED') OR (status='TG_EXPIRED' AND attempts=0))`)
           .bind(upgradedPayload, await checkpointDigest(upgradedPayload), priorNotice.id).run().catch(() => {});
       }
     }
