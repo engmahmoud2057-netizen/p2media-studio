@@ -1533,10 +1533,12 @@ test('Chaos #20: Khalid (AGT-14) watches published Shorts (FRG-KHL-*), fast 3.6-
   assert.equal(criticCalls[0].body?.generationConfig?.thinkingConfig, undefined, 'gemini-3.6-flash must be called fast without thinking overhead');
 });
 
-test('Chaos #21: Founder Telegram Patience — 6h TTL prevents premature 20m TG_EXPIRED drops and auto-recovers unanswered attempts=0 checkpoints safely', async () => {
-  const { FOUNDER_PRIVATE_REPLY_TTL_MS } = await import('../functions/_domain/telegram/telegram-policies.js');
+test('Chaos #21: Founder Telegram Patience — 6h TTL prevents premature 20m TG_EXPIRED drops, includes all 16 employees (AGT-16 Youssef!), and auto-recovers unanswered checkpoints safely', async () => {
+  const { FOUNDER_PRIVATE_REPLY_TTL_MS, CREATOR_EMPLOYEE_IDS } = await import('../functions/_domain/telegram/telegram-policies.js');
   const { createPreFlightCheckpoint } = await import('../functions/_infrastructure/telegram/telegram-transport-gateway.js');
 
+  assert.equal(CREATOR_EMPLOYEE_IDS.length, 16, 'CREATOR_EMPLOYEE_IDS must include all 16 canonical employees');
+  assert.ok(CREATOR_EMPLOYEE_IDS.includes('AGT-16'), 'AGT-16 (Youssef) MUST be in CREATOR_EMPLOYEE_IDS so resumePrivateReply never denies him with HTTP 409');
   assert.ok(Number.isSafeInteger(FOUNDER_PRIVATE_REPLY_TTL_MS) && FOUNDER_PRIVATE_REPLY_TTL_MS >= 4 * 60 * 60 * 1000, 'Founder Telegram patience window must be >= 4 hours');
 
   const db = createSqliteD1();
