@@ -11,6 +11,7 @@
  */
 
 import { detectCrossChannelContamination, getCanonicalEmployee } from './_creator-core.js';
+import { compactToolResultForSynthesis } from './_domain/tools/executive-tool-policies.js';
 
 export const MAX_SYNTHESIS_RECOVERY_RETRIES = 2;
 export const MAX_EVIDENCE_RETRIEVAL_TOOLS = 2;
@@ -474,33 +475,48 @@ export async function recoverBlockedExecutiveSynthesis({
         .join('\n');
       const verifiedEvidenceDigest = workingTools
         .filter((t) => t?.ok === true)
-        .slice(0, 8)
-        .map((t) => ({
-          tool: t.tool,
-          summary_ar: String(t.summary_ar || '').slice(0, 320),
-          ...(t.created_task_id ? { created_task_id: t.created_task_id } : {}),
-        }));
+        .slice(0, 6)
+        .map((t) => {
+          const compacted = compactToolResultForSynthesis(t);
+          let compactData = compacted?.data;
+          if (compactData !== undefined && compactData !== null) {
+            const rawData = JSON.stringify(compactData);
+            if (rawData && rawData.length > 1800) {
+              compactData = `${rawData.slice(0, 1800)}...(trimmed)`;
+            }
+          }
+          return {
+            tool: t.tool,
+            summary_ar: String(t.summary_ar || '').slice(0, 320),
+            ...(compactData !== undefined && compactData !== null ? { data: compactData } : {}),
+            ...(t.created_task_id ? { created_task_id: t.created_task_id } : {}),
+          };
+        });
       const subtasksDigest = workingSubtasks.slice(0, 5).map((s) => ({
         employee: `${s.target_name_ar || s.target_employee_id} (${s.target_employee_id})`,
         trace_id: s.trace_id || s.subtask_id || null,
         answer_ar: String(s.answer_ar || '').slice(0, 360),
       }));
+      const cleanQuestion = String(userText || '').trim().slice(0, 600);
 
       const correctionPrompt = [
         `تصحيح ذاتي إلزامي (${attempt}/${retryCap}) — أنت ${sp?.name_ar || specialistId} (${specialistId}) لقناة ${channelId}${isChannelPaused ? ' (حالتها الحالية: PAUSED)' : ''}.`,
+        cleanQuestion ? `سؤال المؤسس الأصلي الذي يجب الإجابة عليه مباشرة وبنفس الهيكل والنقاط المطلوبة: «${cleanQuestion}»` : null,
         'تم رفض المسودة السابقة بواسطة بوابة منع الهلوسة للأسباب المحددة التالية:',
         claimsSummary,
         '',
-        'الأدلة الموثّقة الوحيدة المسموح بالاعتماد عليها:',
+        'الأدلة الموثّقة الوحيدة المسموح بالاعتماد عليها (شاملة البيانات المهيكلة الحقيقية):',
         JSON.stringify({ verified_tools: verifiedEvidenceDigest, verified_subtasks: subtasksDigest, unavailable_tools: unavailableTools }),
         '',
         'القواعد الصارمة لإعادة الصياغة:',
-        '1) احذف تماماً أي ادعاء أو معرف مهمة (OMG-TSK-...) أو اسم قناة أخرى غير موجود حرفياً في الأدلة أعلاه.',
-        '2) إذا كانت هناك أداة غير متاحة أو دليل ناقص، صرّح بوضوح أنه غير متاح بدلاً من التخمين.',
+        '1) أجب مباشرة على كل جزء من سؤال المؤسس الأصلي وبنفس التنسيق المطلوب (مثلاً نقاط مرقّمة عند طلب ذلك) اعتماداً على البيانات المهيكلة أعلاه، ولا تكتفِ بنسخ summary_ar المختصر.',
+        '2) احذف تماماً أي ادعاء أو معرف مهمة (OMG-TSK-...) أو اسم قناة أخرى غير موجود حرفياً في الأدلة أعلاه.',
+        '3) إذا كانت هناك أداة غير متاحة أو دليل ناقص، صرّح بوضوح أنه غير متاح بدلاً من التخمين.',
+        '4) اكتب بلغة مصرية/عربية صافية تماماً بدون أي كلمات أو حروف أجنبية غير عربية (ممنوع تماماً أي حروف هندية أو صينية أو روسية أو أفعال إنجليزية وسط الكلام العربي).',
         attempt === 1
-          ? '3) أرجع كائن JSON واحد صالح فقط: {"intent":"DIRECT_ANSWER","answer":"ردك العربي الموثّق بالمصري"}.'
-          : '3) اكتب رداً عربياً مباشراً بنص عادي فقط بدون JSON وبدون علامات برمجية.',
-      ].join('\n');
+          ? '5) أرجع كائن JSON واحد صالح فقط: {"intent":"DIRECT_ANSWER","answer":"ردك العربي الموثّق بالمصري"}.'
+          : '5) اكتب رداً عربياً مباشراً بنص عادي فقط بدون JSON وبدون علامات برمجية.',
+      ].filter(Boolean).join('\n');
 
       let regenRes = null;
       try {

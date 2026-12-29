@@ -1807,9 +1807,9 @@ test('Chaos #24: Frontier OpenRouter DeepSeek-class MoE/RL ranking, reasoning.ef
   const { proof } = await import('../functions/_infrastructure/d1/workday-evidence-and-receipts.js');
   const { runPrivateTelegramGemini } = await import('../functions/_application/provider/private-telegram-reasoning-use-case.js');
 
-  // 1) Empirically verified ~3s frontier ladder starts with Nemotron 3.5 Super + Lightning + openrouter/free ($0.00)
-  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[0], 'nvidia/nemotron-3.5-super-vl:free');
-  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[1], 'nvidia/nemotron-3.5-lightning:free');
+  // 1) Empirically verified ~3s frontier ladder puts pure-text Lightning first, then Super, then openrouter/free ($0.00)
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[0], 'nvidia/nemotron-3.5-lightning:free');
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[1], 'nvidia/nemotron-3.5-super-vl:free');
   assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[2], 'openrouter/free');
 
   const db = createSqliteD1();
@@ -1938,4 +1938,72 @@ test('Chaos #24: Frontier OpenRouter DeepSeek-class MoE/RL ranking, reasoning.ef
     callOrder.some((c) => c.startsWith('openrouter:')) && !callOrder.includes('sandbase:deepseek/deepseek-v4.1-flash'),
     `OpenRouter :free ($0.00) must execute BEFORE SandBase Paid Emergency! Observed order: ${callOrder.join(' -> ')}`
   );
+
+  // 5) Foreign script leakage guard (e.g. Hindi `जिसमें` in Arabic reply) rejects polluted model and rotates cleanly!
+  const leakDiag = {};
+  let leakCallCount = 0;
+  const cleanAfterLeak = await callOpenRouterEmergency(
+    db,
+    { OPENROUTER_API_KEY: 'sk-or-v1-test-fake-leakguard-000000000' },
+    {
+      prompt: 'يا طارق اديني ملخص حالة الوردية النهاردة في 4 نقط',
+      diagnosticsOut: leakDiag,
+      fetchImpl: async (_url, init) => {
+        const b = JSON.parse(init.body);
+        leakCallCount += 1;
+        if (leakCallCount === 1) {
+          return Response.json({
+            id: 'gen-or-leaked-hindi-1',
+            model: b.model,
+            choices: [{ message: { content: 'ملخص الوردية जिसमें 22 قرار نشر' } }],
+            usage: { prompt_tokens: 90, completion_tokens: 25, total_tokens: 115, cost: 0 },
+          });
+        }
+        return Response.json({
+          id: 'gen-or-pure-arabic-2',
+          model: b.model,
+          choices: [{ message: { content: '1) الوردية اكتملت بنجاح. 2) لا توجد أقفال مفتوحة.' } }],
+          usage: { prompt_tokens: 90, completion_tokens: 30, total_tokens: 120, cost: 0 },
+        });
+      },
+    },
+  );
+  assert.ok(cleanAfterLeak?.ok);
+  assert.equal(leakCallCount, 2, 'Must reject Hindi/foreign script leak and rotate to next :free model');
+  assert.ok(leakDiag.attempts.some((a) => a.includes('FOREIGN_SCRIPT_LEAKAGE')));
+
+  // 6) recoverBlockedExecutiveSynthesis preserves Founder original userText AND structured tool data (not only summary_ar!)
+  const { recoverBlockedExecutiveSynthesis } = await import('../functions/_omega-synthesis-recovery.js');
+  let capturedRecoveryPrompt = '';
+  const recOut = await recoverBlockedExecutiveSynthesis({
+    initialBody: 'نفذت المهمة OMG-TSK-FAKE-999 بنجاح',
+    channelId: 'tamanina_space',
+    specialistId: 'AGT-10',
+    userText: 'يا طارق، اديني ملخص سريع في 4 نقط: حالة وردية النهاردة، هل فيه قفل مفتوح، وموقف النشر؟',
+    executedTools: [{
+      tool: 'inspect_production_and_schedule',
+      ok: true,
+      summary_ar: 'تم فحص الإنتاج والمحاضر (2) والحلقات (5).',
+      data: {
+        active_locks_count: 0,
+        today_workday_status: 'COMPLETED',
+        published_today: ['اللي وصلك متأخر… يمكن كان محتاج طريق أطول'],
+      },
+    }],
+    invokeRegenerate: async (promptText) => {
+      capturedRecoveryPrompt = promptText;
+      return {
+        calls: 1,
+        text: JSON.stringify({
+          intent: 'DIRECT_ANSWER',
+          answer: '1) وردية النهاردة مكتملة بنجاح.\n2) عدد الأقفال المفتوحة: 0.\n3) الحلقة المجدولة للنشر: اللي وصلك متأخر.',
+        }),
+        answer: '1) وردية النهاردة مكتملة بنجاح.\n2) عدد الأقفال المفتوحة: 0.\n3) الحلقة المجدولة للنشر: اللي وصلك متأخر.',
+      };
+    },
+  });
+  assert.equal(recOut.recovered, true);
+  assert.match(capturedRecoveryPrompt, /حالة وردية النهاردة/, 'Recovery prompt must preserve Founder original question');
+  assert.match(capturedRecoveryPrompt, /active_locks_count/, 'Recovery prompt must pass structured tool data, not only summary_ar');
+  assert.match(capturedRecoveryPrompt, /today_workday_status/);
 });

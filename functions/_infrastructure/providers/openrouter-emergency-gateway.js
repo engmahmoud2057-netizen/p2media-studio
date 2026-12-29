@@ -21,6 +21,7 @@ import { containsCredentialPattern } from "../../_domain/security/credential-pol
 import {
   DEEPSEEK_OPENROUTER_CHAT_URL,
   OPENROUTER_FREE_EMERGENCY_MODELS,
+  containsForeignScriptLeakage,
   isQualifiedOpenRouterFreeModel,
   planOpenRouterEmergencyTimeoutMs,
   isDbAvailable,
@@ -197,6 +198,10 @@ export async function callOpenRouterEmergency(db, env, {
       const finalText = typeof transformTextFn === 'function' ? String(transformTextFn(textRaw) || '') : textRaw;
       if (!finalText.trim()) {
         attemptNotes.push(`${model}:EMPTY_AFTER_TRANSFORM`);
+        continue;
+      }
+      if (/[\u0600-\u06FF]/.test(userContent) && containsForeignScriptLeakage(finalText)) {
+        attemptNotes.push(`${model}:FOREIGN_SCRIPT_LEAKAGE`);
         continue;
       }
       if (typeof validateTextFn === 'function' && !validateTextFn(finalText)) {

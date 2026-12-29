@@ -685,10 +685,10 @@ export const DUAL_CAPABILITY_SET = new Set(DUAL_INTELLIGENCE_CAPABILITIES);
 
 /**
  * Curated live OpenRouter `:free` frontier models ($0.00 verified, 262K-1M context),
- * empirically benchmarked for live availability, Arabic JSON quality, and ~3-4s latency
+ * empirically benchmarked for live availability, pure Arabic JSON quality, and ~3-4s latency
  * with `reasoning: { enabled: false }`:
- *   1. `nvidia/nemotron-3.5-super-vl:free`  (Flagship Nemotron 3.5 Super, 1M ctx, ~3.7s live 200 OK)
- *   2. `nvidia/nemotron-3.5-lightning:free` (Nemotron 3.5 Lightning, 1M ctx, ~3.0s live 200 OK)
+ *   1. `nvidia/nemotron-3.5-lightning:free` (Pure-text Nemotron 3.5 Lightning, 1M ctx, ~3.0s live 200 OK)
+ *   2. `nvidia/nemotron-3.5-super-vl:free`  (Nemotron 3.5 Super, 1M ctx, ~3.7s live 200 OK)
  *   3. `openrouter/free`                    (Official OpenRouter $0.00 healthy-endpoint auto-router, ~4.2s)
  *   4. `z-ai/glm-5.3:free`                  (Flagship GLM-5.3, 1M ctx)
  *   5. `google/gemma-4-31b-it:free`         (Google Gemma 4 31B Dense, 262K ctx)
@@ -696,13 +696,24 @@ export const DUAL_CAPABILITY_SET = new Set(DUAL_INTELLIGENCE_CAPABILITIES);
  * Strictly additive emergency failover lane — never touches primary SandBase routing when key is absent.
  */
 export const OPENROUTER_FREE_EMERGENCY_MODELS = Object.freeze([
-  'nvidia/nemotron-3.5-super-vl:free',
   'nvidia/nemotron-3.5-lightning:free',
+  'nvidia/nemotron-3.5-super-vl:free',
   'openrouter/free',
   'z-ai/glm-5.3:free',
   'google/gemma-4-31b-it:free',
   'prime-intellect/intellect-4:free',
 ]);
+
+/**
+ * Pure domain guard detecting stray non-Arabic/non-Latin scripts (Devanagari/Indic e.g. `जिसमें`,
+ * CJK, Japanese Kana, Korean Hangul, Cyrillic) that multimodal/multilingual models occasionally
+ * leak inside Arabic replies.
+ */
+export const FOREIGN_SCRIPT_LEAKAGE_RE = /[\u0900-\u0D7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0400-\u04FF]/;
+
+export function containsForeignScriptLeakage(text) {
+  return FOREIGN_SCRIPT_LEAKAGE_RE.test(String(text || ''));
+}
 
 export function isQualifiedOpenRouterFreeModel(model) {
   const m = String(model || '').trim();
