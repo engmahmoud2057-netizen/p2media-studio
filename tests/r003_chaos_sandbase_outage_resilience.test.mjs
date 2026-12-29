@@ -1638,6 +1638,56 @@ test('Chaos #22: OpenRouter Free Emergency Gateway ($0.00) — additive zero-reg
   assert.equal(okRes.provider_response.usage.cost_evidence_source, 'OPENROUTER_FREE_TIER');
   assert.equal(okRes.provider_response.response_id, 'gen-openrouter-verified-123');
 
+  // 3b) HTTP 404 ZDR data-policy mismatch -> retries sanitized prompt without data_collection='deny'
+  const policyBodies = [];
+  const diag404 = {};
+  const res404 = await callOpenRouterEmergency(
+    db,
+    { OPENROUTER_API_KEY: 'sk-or-v1-test-fake-key-0000000000000000' },
+    {
+      prompt: 'ملخص حلقة نظيف بدون أي أسرار',
+      channelId: 'tamanina_space',
+      employeeId: 'AGT-14',
+      capability: 'private_telegram_conversation',
+      diagnosticsOut: diag404,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        policyBodies.push(body.provider);
+        if (body?.provider?.data_collection === 'deny') {
+          return new Response('{"error":{"message":"No endpoints found matching your data policy"}}', { status: 404 });
+        }
+        return Response.json({
+          id: 'gen-openrouter-free-404-recovered',
+          model: body.model,
+          choices: [{ message: { content: 'رد خالد بعد تفعيل المسار المجاني' } }],
+          usage: { prompt_tokens: 90, completion_tokens: 30, total_tokens: 120, cost: 0 },
+        });
+      },
+    },
+  );
+  assert.ok(res404?.ok, 'Sanitized prompt must recover from HTTP 404 ZDR mismatch via standard :free routing');
+  assert.equal(policyBodies[0]?.data_collection, 'deny', 'Must try data_collection=deny first');
+  assert.equal(policyBodies[1]?.data_collection, undefined, 'Fallback retry omits data_collection=deny on HTTP 404');
+  assert.equal(policyBodies[1]?.allow_fallbacks, true);
+  assert.equal(res404.provider_response.usage.cost_usd, 0);
+
+  // 3c) Credential guard: NEVER relax data_collection='deny' if prompt contains credential pattern
+  let relaxedWithSecret = false;
+  const credRes = await callOpenRouterEmergency(
+    db,
+    { OPENROUTER_API_KEY: 'sk-or-v1-test-fake-key-0000000000000000' },
+    {
+      prompt: 'key=AIzaSyTestFakeCredentialPattern1234567890',
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        if (body?.provider?.data_collection !== 'deny') relaxedWithSecret = true;
+        return new Response('{"error":{"message":"No endpoints found matching your data policy"}}', { status: 404 });
+      },
+    },
+  );
+  assert.equal(credRes, null);
+  assert.equal(relaxedWithSecret, false, 'Must NEVER relax data_collection=deny when credential pattern is present');
+
   // 4) Fail-closed on kill_switch_active = 1 (0 outbound calls!)
   await db.prepare(`UPDATE omega_control_state SET kill_switch_active = 1 WHERE id = 'global'`).run();
   let killCalls = 0;

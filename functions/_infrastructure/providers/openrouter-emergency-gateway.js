@@ -9,7 +9,9 @@
  * Hard Guarantees:
  *   1. Zero-regression: returns `null` with 0 outbound calls when `OPENROUTER_API_KEY` is unset.
  *   2. Fail-closed on `omega_control_state.kill_switch_active !== 0` (and D1 read failure in prod).
- *   3. Enforces `:free` models ONLY (`cost_usd === 0`, `OPENROUTER_FREE_TIER`) & `data_collection: 'deny'`.
+ *   3. Enforces `:free` models ONLY (`cost_usd === 0`, `OPENROUTER_FREE_TIER`), tries `data_collection: 'deny'`
+ *      first, and only falls back to standard `:free` routing on HTTP 404 after verifying zero credentials exist
+ *      in the prompt/systemPrompt.
  *   4. Reserves >=22s of Worker request budget for Google Gemini Backup when backup keys exist.
  *   5. Never leaks credentials or accepts `response_id === apiKey`.
  */
@@ -81,10 +83,12 @@ export async function callOpenRouterEmergency(db, env, {
 
   const attemptNotes = [];
   const models = OPENROUTER_FREE_EMERGENCY_MODELS.filter(isQualifiedOpenRouterFreeModel);
+  const promptHasCredentials = containsCredentialPattern(systemPrompt) || containsCredentialPattern(userContent);
+  let preferRelaxedDataPolicy = false;
   let totalAttempts = 0;
 
   for (const model of models) {
-    if (totalAttempts >= 3) break;
+    if (totalAttempts >= models.length) break;
     const budgetLeftMs = liveCtx ? (101500 - (Date.now() - liveCtx.start)) : 65000;
     const attemptTimeoutMs = planOpenRouterEmergencyTimeoutMs(budgetLeftMs, {
       reserveForGeminiBackupMs: reserveMs,
@@ -98,29 +102,51 @@ export async function callOpenRouterEmergency(db, env, {
 
     totalAttempts += 1;
     const t0 = Date.now();
-    const buildBody = (withJsonFormat) => JSON.stringify({
+    const buildBody = (withJsonFormat, relaxDataPolicy = false) => JSON.stringify({
       model,
       messages,
       temperature,
       max_tokens: maxTokens,
       ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
-      provider: { allow_fallbacks: false, data_collection: 'deny' },
+      provider: relaxDataPolicy
+        ? { allow_fallbacks: true }
+        : { allow_fallbacks: false, data_collection: 'deny' },
       usage: { include: true },
     });
 
+    const postAttempt = (withJsonFormat, relaxDataPolicy, timeoutMs) => fetchFn(DEEPSEEK_OPENROUTER_CHAT_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${orKey}`,
+        'HTTP-Referer': 'https://p2media-studio.pages.dev',
+        'X-Title': 'P2Media-OMEGA',
+      },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+      body: buildBody(withJsonFormat, relaxDataPolicy),
+    });
+
     try {
-      let resp = await fetchFn(DEEPSEEK_OPENROUTER_CHAT_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${orKey}`,
-          'HTTP-Referer': 'https://p2media-studio.pages.dev',
-          'X-Title': 'P2Media-OMEGA',
-        },
-        redirect: 'manual',
-        signal: AbortSignal.timeout(attemptTimeoutMs),
-        body: buildBody(Boolean(jsonMode)),
-      });
+      let relaxedThisModel = preferRelaxedDataPolicy && !promptHasCredentials;
+      let resp = await postAttempt(Boolean(jsonMode), relaxedThisModel, attemptTimeoutMs);
+
+      // OpenRouter `:free` models without ZDR return HTTP 404 when `data_collection: 'deny'` is set.
+      // Retry once without `data_collection: 'deny'` ONLY if the prompt contains zero credential patterns.
+      if (resp.status === 404 && !relaxedThisModel && !promptHasCredentials) {
+        const remainingNow = liveCtx ? (101500 - (Date.now() - liveCtx.start)) : 50000;
+        const retryTimeoutMs = planOpenRouterEmergencyTimeoutMs(remainingNow, {
+          reserveForGeminiBackupMs: reserveMs,
+          minAttemptMs: 7000,
+          maxAttemptMs: 22000,
+        });
+        if (retryTimeoutMs > 0) {
+          relaxedThisModel = true;
+          preferRelaxedDataPolicy = true;
+          attemptNotes.push(`${model}:HTTP_404_ZDR_RETRY_FREE`);
+          resp = await postAttempt(Boolean(jsonMode), true, retryTimeoutMs);
+        }
+      }
 
       // Some free models reject response_format=json_object with HTTP 400 -> retry once cleanly without it
       if (resp.status === 400 && jsonMode) {
@@ -131,18 +157,7 @@ export async function callOpenRouterEmergency(db, env, {
           maxAttemptMs: 20000,
         });
         if (retryTimeoutMs > 0) {
-          resp = await fetchFn(DEEPSEEK_OPENROUTER_CHAT_URL, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${orKey}`,
-              'HTTP-Referer': 'https://p2media-studio.pages.dev',
-              'X-Title': 'P2Media-OMEGA',
-            },
-            redirect: 'manual',
-            signal: AbortSignal.timeout(retryTimeoutMs),
-            body: buildBody(false),
-          });
+          resp = await postAttempt(false, relaxedThisModel, retryTimeoutMs);
         }
       }
 
