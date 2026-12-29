@@ -335,12 +335,17 @@ async function resumePrivateReply(request, env, body) {
     const next = Date.parse(provider?.cooldown_until || '');
     const isTransientTelegramOutage = /^(?:TELEGRAM_|DEEPSEEK_TEXT_POOL_UNAVAILABLE|SANDBASE_|GEMINI_REQUEST_BUDGET_EXHAUSTED)/.test(String(result.retry_reason || ''));
     const hasSavedToolsForSynthesis = Array.isArray(result.retryTools) && result.retryTools.length > 0;
-    const defaultRetryMs = (isTransientTelegramOutage && hasSavedToolsForSynthesis)
+    const hasIndependentFailover = Boolean(String(env?.OPENROUTER_API_KEY || env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
+    const defaultRetryMs = (isTransientTelegramOutage && (hasSavedToolsForSynthesis || hasIndependentFailover))
       ? (attempt <= 1 ? 15000 : 25000)
       : 30000;
+    // Never let a single provider's 20-minute cooldown_until stall Telegram retries when independent failover providers exist!
+    const targetRetryAtMs = (hasIndependentFailover || !Number.isFinite(next))
+      ? (Date.now() + defaultRetryMs)
+      : next;
     const delay = result.retry_reason === 'SYNTHESIS_RETRY_REQUIRED'
       ? 5
-      : Math.max(1, Math.min(1200, Math.ceil(((Number.isFinite(next) ? next : Date.now() + defaultRetryMs) - Date.now()) / 1000)));
+      : Math.max(1, Math.min(1200, Math.ceil((targetRetryAtMs - Date.now()) / 1000)));
     const retryTools = Array.isArray(result.retryTools) && result.retryTools.length
       ? result.retryTools
       : (Array.isArray(latestCtx.initialTools) ? latestCtx.initialTools : []);

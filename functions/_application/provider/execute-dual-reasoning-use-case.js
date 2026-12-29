@@ -385,8 +385,7 @@ export async function executeDualReasoning(db, env = {}, {
         } catch {}
         return null;
       };
-      const paidFirst = await tryPaidStudio();
-      if (paidFirst) return paidFirst;
+      // Independent $0.00 OpenRouter Frontier :free runs BEFORE congested SandBase Paid when configured!
       const hasStudioOpenRouter = Boolean(String(env?.OPENROUTER_API_KEY || '').trim());
       if (hasStudioOpenRouter) {
         const orBackup = await callOpenRouterEmergency(db, env, {
@@ -412,6 +411,8 @@ export async function executeDualReasoning(db, env = {}, {
           return { ...orBackup, failover_triggered: true, failover_reason: `EMERGENCY_OPENROUTER_FREE_AFTER:${reason}`, trace_id: traceId, correlation_id: corr, llm_calls: attempts() + 1 };
         }
       }
+      const paidFirst = await tryPaidStudio();
+      if (paidFirst) return paidFirst;
       if (hasStudioBackupGemini) {
         const gemBackup = await callBackupGeminiEmergency(db, env, {
           prompt: cleanPrompt.text,

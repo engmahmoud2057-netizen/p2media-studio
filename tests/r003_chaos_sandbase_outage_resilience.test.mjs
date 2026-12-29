@@ -1774,3 +1774,142 @@ test('Chaos #23: Telegram Executive Tools (inspect_shorts_performance & inspect_
   assert.equal(cmtRes.data.self_comments_filtered, 1);
   assert.equal((cmtRes.data.recent_comments || cmtRes.data.comments)[0].title_ar, 'ثانيتين سكوت… أنقذوا البيت');
 });
+
+test('Chaos #24: Frontier OpenRouter DeepSeek-class MoE/RL ranking, reasoning.effort=low anti-starvation, independent-first failover before SandBase Paid, and Workday proof() receipt parity', async () => {
+  const { OPENROUTER_FREE_EMERGENCY_MODELS } = await import('../functions/_domain/provider/dual-routing-policies.js');
+  const { callOpenRouterEmergency } = await import('../functions/_infrastructure/providers/openrouter-emergency-gateway.js');
+  const { proof } = await import('../functions/_infrastructure/d1/workday-evidence-and-receipts.js');
+  const { runPrivateTelegramGemini } = await import('../functions/_application/provider/private-telegram-reasoning-use-case.js');
+
+  // 1) Frontier DeepSeek-class ranking starts with 550B MoE + INTELLECT-4 + GLM-5.3
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[0], 'nvidia/nemotron-3-ultra-550b-a55b:free');
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[1], 'prime-intellect/intellect-4:free');
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[2], 'z-ai/glm-5.3:free');
+
+  const db = createSqliteD1();
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await db.prepare(
+    `INSERT OR REPLACE INTO omega_control_state (id, omega_enabled, kill_switch_active, kill_epoch, updated_at)
+     VALUES ('global', 1, 0, 0, datetime('now'))`
+  ).run();
+
+  // 2) Reasoning cap (reasoning.effort='low', max_tokens>=4096) + HTTP 400 optional-param fallback
+  const seenBodies = [];
+  const orRes = await callOpenRouterEmergency(
+    db,
+    { OPENROUTER_API_KEY: 'sk-or-v1-test-fake-frontier-000000000000' },
+    {
+      prompt: 'حلل أداء الشورتس باختصار',
+      maxTokens: 2048,
+      jsonMode: true,
+      fetchImpl: async (_url, init) => {
+        const b = JSON.parse(init.body);
+        seenBodies.push(b);
+        if (seenBodies.length === 1) {
+          return new Response('{"error":{"message":"unsupported parameter reasoning"}}', { status: 400 });
+        }
+        return Response.json({
+          id: 'gen-or-frontier-550b-ok',
+          model: b.model,
+          choices: [{ message: { content: '{"intent":"DIRECT_ANSWER","answer":"تحليل عميق بدون استنزاف توكنات التفكير"}' } }],
+          usage: { prompt_tokens: 140, completion_tokens: 60, total_tokens: 200, cost: 0 },
+        });
+      },
+    },
+  );
+  assert.ok(orRes?.ok);
+  assert.equal(seenBodies[0].reasoning?.effort, 'low', 'Must cap reasoning effort to low on initial frontier request');
+  assert.ok(seenBodies[0].max_tokens >= 4096, 'Must enforce >=4096 max_tokens to prevent reasoning starvation');
+  assert.equal(seenBodies[1].reasoning, undefined, 'Must strip optional reasoning param cleanly on HTTP 400');
+
+  // 3) Workday proof() accepts verified openrouter_deepseek_free failover receipt ($0.00) & blocks key spoofing
+  const fakeEnv = { OPENROUTER_API_KEY: 'sk-or-v1-test-secret-key-999999999999' };
+  const verifiedProof = proof({
+    ok: true,
+    provider: 'openrouter_deepseek_free',
+    model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+    trace_id: 'OMG-TRC-OR550B',
+    prior_trace_id: 'OMG-TRC-PRIOR503',
+    failover_triggered: true,
+    workday_backup: true,
+    failover_reason: 'EMERGENCY_OPENROUTER_FREE_AFTER:SANDBASE_HTTP_503',
+    provider_response: {
+      provider: 'openrouter_deepseek_free',
+      model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+      response_id: 'gen-or-workday-550b-verified',
+      provider_returned: true,
+      usage: { prompt_tokens: 200, completion_tokens: 100, total_tokens: 300, cost_usd: 0, cost_evidence_source: 'OPENROUTER_FREE_TIER' },
+    },
+  }, fakeEnv);
+  assert.ok(verifiedProof && verifiedProof.provider === 'openrouter_deepseek_free' && verifiedProof.cost_usd === 0);
+
+  const spoofedProof = proof({
+    ok: true,
+    provider: 'openrouter_deepseek_free',
+    model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+    trace_id: 'OMG-TRC-OR550B',
+    prior_trace_id: 'OMG-TRC-PRIOR503',
+    failover_triggered: true,
+    workday_backup: true,
+    provider_response: {
+      provider: 'openrouter_deepseek_free',
+      model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+      response_id: fakeEnv.OPENROUTER_API_KEY,
+      provider_returned: true,
+      usage: { total_tokens: 300, cost_usd: 0, cost_evidence_source: 'OPENROUTER_FREE_TIER' },
+    },
+  }, fakeEnv);
+  assert.equal(spoofedProof, null, 'proof() must reject response_id matching OPENROUTER_API_KEY');
+
+  // 4) Independent-first failover: on SandBase :free 503, Telegram jumps to OpenRouter :free ($0.00) BEFORE SandBase Paid!
+  const callOrder = [];
+  const tgEnv = {
+    DB: db,
+    P2MEDIA_RUNTIME_ENV: 'production',
+    P2MEDIA_GEMINI_VISION_ONLY: 'true',
+    P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
+    P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+    P2MEDIA_SANDBASE_SILVER_VERIFIED: 'true',
+    P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED: 'true',
+    SANDBASE_API_KEY: 'sb-fake-free-key-0000000000',
+    SANDBASE_PAID_EMERGENCY_API_KEY: 'sb-fake-paid-key-0000000000',
+    OPENROUTER_API_KEY: 'sk-or-v1-fake-or-key-000000000000',
+  };
+  const tgRes = await runPrivateTelegramGemini(tgEnv, 'يا خالد انتقد الحلقة بصراحة', {
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-14',
+    correlationId: 'OMG-TG-OR-FIRST-1',
+    capability: 'private_telegram_conversation',
+    fetchImpl: async (url, init) => {
+      const u = String(url);
+      if (u.includes('sandbase.ai/v1/models')) {
+        return Response.json({ data: [{ id: 'deepseek/deepseek-v4.1-flash:free', pricing: { prompt: '0', completion: '0' } }] });
+      }
+      if (u.includes('sandbase.ai/v1/chat/completions')) {
+        const b = JSON.parse(init.body);
+        callOrder.push(`sandbase:${b.model}`);
+        return new Response('upstream overloaded', { status: 503 });
+      }
+      if (u.includes('openrouter.ai/api/v1/chat/completions')) {
+        const b = JSON.parse(init.body);
+        callOrder.push(`openrouter:${b.model}`);
+        return Response.json({
+          id: 'gen-tg-or-550b-fast',
+          model: b.model,
+          choices: [{ message: { content: '{"intent":"DIRECT_ANSWER","answer":"معاك خالد (AGT-14): الهوك محتاج صدمة بصرية في أول ثانيتين."}' } }],
+          usage: { prompt_tokens: 180, completion_tokens: 55, total_tokens: 235, cost: 0 },
+        });
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    },
+  });
+  assert.equal(tgRes.executionKind, 'QUALIFIED_FALLBACK');
+  assert.equal(tgRes.metadata.provider, 'openrouter_deepseek_free');
+  assert.equal(tgRes.metadata.cost_usd, 0);
+  assert.ok(
+    callOrder.some((c) => c.startsWith('openrouter:')) && !callOrder.includes('sandbase:deepseek/deepseek-v4.1-flash'),
+    `OpenRouter :free ($0.00) must execute BEFORE SandBase Paid Emergency! Observed order: ${callOrder.join(' -> ')}`
+  );
+});

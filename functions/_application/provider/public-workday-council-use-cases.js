@@ -691,11 +691,8 @@ async function executePublicNumericTask(db, env = {}, {
       } catch {}
       return null;
     };
-    if (!other && (isCouncil || liveWorkday)) {
-      other = await tryPaidCouncilOrWorkday();
-    }
-    // Tier 1.5 Independent Provider Failover ($0.00): OpenRouter Free Tier (OPENROUTER_API_KEY)
-    // Absorbs text/JSON bursts when SandBase is degraded so Gemini Backup stays free for Vision/Multimodal QA!
+    // Tier 1.5 Independent Provider Failover ($0.00): OpenRouter Frontier Free Tier (OPENROUTER_API_KEY)
+    // Runs BEFORE congested SandBase Paid so text/JSON bursts fail over to independent servers in 0ms at $0.00!
     const hasOpenRouterKey = Boolean(String(env?.OPENROUTER_API_KEY || '').trim());
     if (!other && hasOpenRouterKey && (isCouncil || liveWorkday)) {
       const orCand = await callOpenRouterEmergency(db, env, {
@@ -712,6 +709,9 @@ async function executePublicNumericTask(db, env = {}, {
         fetchImpl,
       }).catch(() => null);
       if (isUsableBackupCandidate(orCand)) other = orCand;
+    }
+    if (!other && (isCouncil || liveWorkday)) {
+      other = await tryPaidCouncilOrWorkday();
     }
     // Tier 2 Independent Provider Failover ($0.00): Direct Google Gemini Backup projects (GEMINI_API_KEY_BACKUP / BACKUP_2)
     // Completely breaks single-provider SandBase SPOF at $0.00 without touching primary Vision/TTS GEMINI_API_KEY!

@@ -105,8 +105,11 @@ export async function studioCall({db,key,owner,channel,step,attempt,timeout=9500
     const approvedGeminiBackupFree = result?.provider==='google_gemini_backup_free'
       && usage?.cost_evidence_source==='GOOGLE_GEMINI_BACKUP_FREE_TIER'
       && cost===0;
+    const approvedOpenRouterFree = result?.provider==='openrouter_deepseek_free'
+      && usage?.cost_evidence_source==='OPENROUTER_FREE_TIER'
+      && cost===0;
     if (cost!==null && cost!==0 && !approvedEmergencyPaid) throw Error('BILLING_BLOCKED');
-    if ((result?.provider==='cloudflare_workers_ai' || approvedEmergencyPaid || approvedGeminiBackupFree) && result?.failover_triggered && (cost===0 || approvedEmergencyPaid)) status=null;
+    if ((result?.provider==='cloudflare_workers_ai' || approvedEmergencyPaid || approvedGeminiBackupFree || approvedOpenRouterFree) && result?.failover_triggered && (cost===0 || approvedEmergencyPaid)) status=null;
     if (status===402 || ((status===429 || status===503) && !result?.failover_triggered)) throw Error('PROVIDER_HTTP_'+status);
     if (!response && provider === null && status === null && !networkError) throw Error('PROVIDER_HTTP_503');
     if (!response || !valid(response) || /^(length|MAX_TOKENS|content_filter)$/i.test(result?.provider_response?.finish_reason) || response.error==='AGT07_REVIEW_UNVERIFIED')

@@ -403,14 +403,16 @@ export async function runPrivateTelegramGemini(env, prompt, {
     deepseekFirstReason = fb?.reason || 'DEEPSEEK_TEXT_POOL_UNAVAILABLE';
     let totalVoCalls = dsVoCalls;
     if (hasVoBackup) {
+      // Independent $0.00 OpenRouter Frontier :free runs FIRST after SandBase :free fails
+      // so we don't waste 14-22s hitting the same congested SandBase servers via Paid Emergency!
+      const orVo = await tryOpenRouterPrivateBackup(deepseekFirstReason, totalVoCalls);
+      if (orVo) return orVo;
+      totalVoCalls += Array.isArray(lastOpenRouterDiag.attempts) ? lastOpenRouterDiag.attempts.length : 0;
       const paidVo = await tryEmergencyPaidPrivateBackup(deepseekFirstReason, totalVoCalls);
       if (paidVo) return paidVo;
       if (lastPaidAttempted && lastPaidErrorCode !== 'OMEGA_KILL_SWITCH_OR_DISABLED' && lastPaidErrorCode !== 'EMERGENCY_CONTROL_STATE_UNVERIFIED') {
         totalVoCalls += 1;
       }
-      const orVo = await tryOpenRouterPrivateBackup(deepseekFirstReason, totalVoCalls);
-      if (orVo) return orVo;
-      totalVoCalls += Array.isArray(lastOpenRouterDiag.attempts) ? lastOpenRouterDiag.attempts.length : 0;
       const gemVo = await tryBackupGeminiPrivateBackup(deepseekFirstReason, totalVoCalls);
       if (gemVo) return gemVo;
       totalVoCalls += Array.isArray(lastBackupGeminiDiag.attempts) ? lastBackupGeminiDiag.attempts.length : 0;
@@ -431,6 +433,9 @@ export async function runPrivateTelegramGemini(env, prompt, {
       metadata: {
         deepseek_primary_reason: deepseekFirstReason,
         ...(lastPaidErrorCode ? { paid_error_code: lastPaidErrorCode } : {}),
+        ...(Array.isArray(lastOpenRouterDiag.attempts) && lastOpenRouterDiag.attempts.length
+          ? { openrouter_attempts: lastOpenRouterDiag.attempts.slice(0, 12) }
+          : {}),
         ...(Array.isArray(lastBackupGeminiDiag.attempts) && lastBackupGeminiDiag.attempts.length
           ? { backup_gemini_attempts: lastBackupGeminiDiag.attempts.slice(0, 12) }
           : {}),
@@ -462,10 +467,13 @@ export async function runPrivateTelegramGemini(env, prompt, {
       isVision: false,
     }).catch(() => ({ allowed: true }));
     if (!softReserve?.allowed) {
-      // Tier 2 (Primary Gemini) soft-reserved -> SandBase Paid -> Google Gemini Backup ($0.00) -> (Workers AI only if non-strict)!
-      const paidSoft = await tryEmergencyPaidPrivateBackup(softReserve.reason || deepseekFirstReason, priorCallsFromDs);
+      // Tier 2 (Primary Gemini) soft-reserved -> OpenRouter Frontier :free ($0.00) -> SandBase Paid -> Google Gemini Backup ($0.00) -> (Workers AI only if non-strict)!
+      const orSoft = await tryOpenRouterPrivateBackup(softReserve.reason || deepseekFirstReason, priorCallsFromDs);
+      if (orSoft) return orSoft;
+      const callsAfterOrSoft = priorCallsFromDs + (Array.isArray(lastOpenRouterDiag.attempts) ? lastOpenRouterDiag.attempts.length : 0);
+      const paidSoft = await tryEmergencyPaidPrivateBackup(softReserve.reason || deepseekFirstReason, callsAfterOrSoft);
       if (paidSoft) return paidSoft;
-      const callsAfterPaidSoft = emergencyPaidReady ? priorCallsFromDs + 1 : priorCallsFromDs;
+      const callsAfterPaidSoft = emergencyPaidReady ? callsAfterOrSoft + 1 : callsAfterOrSoft;
       const gemSoft = await tryBackupGeminiPrivateBackup(softReserve.reason || deepseekFirstReason, callsAfterPaidSoft);
       if (gemSoft) return gemSoft;
       const callsAfterGemSoft = hasBackupGeminiPrivate ? callsAfterPaidSoft + 1 : callsAfterPaidSoft;
@@ -504,8 +512,18 @@ export async function runPrivateTelegramGemini(env, prompt, {
   const snapshot = parse(env?.P2MEDIA_TELEGRAM_GEMINI_BUDGET_SNAPSHOT);
   const claims = parse(snapshot?.payload);
   if (!primaryModel || !resolvedThinking || !key || (!studio && (!qualification || !trust || !snapshot || !claims))) {
-    const fb = await tryDeepSeekPrivateFallback('TELEGRAM_GEMINI_ADMISSION_UNCONFIGURED', { attempted_provider: 'google_gemini', skipped: true }, 0, start);
-    if (fb) return fb;
+    const fb = await tryDeepSeekPrivateFallback(
+      'TELEGRAM_GEMINI_ADMISSION_UNCONFIGURED',
+      { attempted_provider: 'google_gemini', skipped: true },
+      0,
+      start,
+      { allowTimeoutFailover: hasOpenRouterPrivate },
+    );
+    if (fb && !fb.skipped_for_fallback) return fb;
+    if (hasOpenRouterPrivate) {
+      const orUnconf = await tryOpenRouterPrivateBackup(fb?.reason || 'TELEGRAM_GEMINI_ADMISSION_UNCONFIGURED', Number(fb?.calls || 0));
+      if (orUnconf) return orUnconf;
+    }
     return deny('TELEGRAM_GEMINI_ADMISSION_UNCONFIGURED');
   }
   const keyHash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)))]
@@ -525,12 +543,17 @@ export async function runPrivateTelegramGemini(env, prompt, {
       requested_model: primaryModel, attempted_provider: 'google_gemini', skipped_cooldown: true,
       cooldown_error: service || health.last_error_code === 'GEMINI_HTTP_429' ? health.last_error_code : null,
       cooldown_until: health.cooldown_until,
-    }, priorCallsFromDs, start);
-    if (fb) return fb;
-    // Both Tier 1 (SandBase :free) and Tier 2 (Gemini cooldown) unavailable -> Tier 3 (SandBase Paid $0.10/day) -> Tier 4 (Workers AI $0.00 LAST RESORT)!
-    const paidCooldown = await tryEmergencyPaidPrivateBackup(reason, priorCallsFromDs);
+    }, priorCallsFromDs, start, { allowTimeoutFailover: hasOpenRouterPrivate });
+    if (fb && !fb.skipped_for_fallback) return fb;
+    // Both Tier 1 (SandBase :free) and Tier 2 (Gemini cooldown) unavailable -> OpenRouter Frontier :free ($0.00) -> SandBase Paid -> Gemini Backup -> Workers AI!
+    const orCooldown = await tryOpenRouterPrivateBackup(reason, priorCallsFromDs);
+    if (orCooldown) return orCooldown;
+    const callsAfterOrCooldown = priorCallsFromDs + (Array.isArray(lastOpenRouterDiag.attempts) ? lastOpenRouterDiag.attempts.length : 0);
+    const paidCooldown = await tryEmergencyPaidPrivateBackup(reason, callsAfterOrCooldown);
     if (paidCooldown) return paidCooldown;
-    const callsAfterCooldownPaid = emergencyPaidReady ? priorCallsFromDs + 1 : priorCallsFromDs;
+    const callsAfterCooldownPaid = emergencyPaidReady ? callsAfterOrCooldown + 1 : callsAfterOrCooldown;
+    const gemCooldown = await tryBackupGeminiPrivateBackup(reason, callsAfterCooldownPaid);
+    if (gemCooldown) return gemCooldown;
     const wCooldown = await tryWorkersAiPrivateBackup(reason, callsAfterCooldownPaid);
     if (wCooldown) return wCooldown;
     // Do not re-enter Studio admission and retry the same failed fallback.
@@ -709,16 +732,24 @@ export async function runPrivateTelegramGemini(env, prompt, {
   };
   const fb = deepseekAttempted ? null : await tryDeepSeekPrivateFallback(
     lastReason || (lastFailure?.status ? `GEMINI_HTTP_${lastFailure.status}` : primaryReason),
-    primaryMeta, totalCalls, start
+    primaryMeta, totalCalls, start,
+    { allowTimeoutFailover: hasOpenRouterPrivate },
   );
-  if (fb) return fb;
-  // Tier 3 (Emergency Paid SandBase $0.10/day) -> Tier 4 ($0.00 Cloudflare Workers AI LAST RESORT) after SandBase :free + Gemini both failed!
-  if (deepseekAttempted) {
-    const paidAfterGem = await tryEmergencyPaidPrivateBackup(primaryReason, totalCalls);
-    if (paidAfterGem) return paidAfterGem;
-    const callsBeforeW = emergencyPaidReady ? totalCalls + 1 : totalCalls;
-    const wBackupAfterGem = await tryWorkersAiPrivateBackup(primaryReason, callsBeforeW);
-    if (wBackupAfterGem) return wBackupAfterGem;
+  if (fb && !fb.skipped_for_fallback) return fb;
+  // Independent OpenRouter Frontier :free ($0.00) -> Emergency Paid SandBase -> Gemini Backup -> Workers AI after SandBase :free + Gemini both failed!
+  if (deepseekAttempted || hasOpenRouterPrivate) {
+    const orAfterGem = await tryOpenRouterPrivateBackup(primaryReason, totalCalls);
+    if (orAfterGem) return orAfterGem;
+    const callsAfterOrGem = totalCalls + (Array.isArray(lastOpenRouterDiag.attempts) ? lastOpenRouterDiag.attempts.length : 0);
+    if (deepseekAttempted) {
+      const paidAfterGem = await tryEmergencyPaidPrivateBackup(primaryReason, callsAfterOrGem);
+      if (paidAfterGem) return paidAfterGem;
+      const callsBeforeGem = emergencyPaidReady ? callsAfterOrGem + 1 : callsAfterOrGem;
+      const gemBackupAfter = await tryBackupGeminiPrivateBackup(primaryReason, callsBeforeGem);
+      if (gemBackupAfter) return gemBackupAfter;
+      const wBackupAfterGem = await tryWorkersAiPrivateBackup(primaryReason, callsBeforeGem);
+      if (wBackupAfterGem) return wBackupAfterGem;
+    }
   }
   return { calls: totalCalls, reason: primaryReason, metadata: { ...primaryMeta, ...(deepseekFirstReason ? { deepseek_primary_reason: deepseekFirstReason } : {}) }, executionKind: 'BLOCKED' };
 }

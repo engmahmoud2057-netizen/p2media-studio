@@ -84,16 +84,17 @@ export async function callOpenRouterEmergency(db, env, {
   const attemptNotes = [];
   const models = OPENROUTER_FREE_EMERGENCY_MODELS.filter(isQualifiedOpenRouterFreeModel);
   const promptHasCredentials = containsCredentialPattern(systemPrompt) || containsCredentialPattern(userContent);
+  const effectiveMaxTokens = Math.max(4096, Number(maxTokens) || 4096);
   let preferRelaxedDataPolicy = false;
   let totalAttempts = 0;
 
   for (const model of models) {
-    if (totalAttempts >= models.length) break;
+    if (totalAttempts >= Math.min(4, models.length)) break;
     const budgetLeftMs = liveCtx ? (101500 - (Date.now() - liveCtx.start)) : 65000;
     const attemptTimeoutMs = planOpenRouterEmergencyTimeoutMs(budgetLeftMs, {
       reserveForGeminiBackupMs: reserveMs,
       minAttemptMs: 7000,
-      maxAttemptMs: 26000,
+      maxAttemptMs: 22000,
     });
     if (attemptTimeoutMs === 0) {
       attemptNotes.push(`skip:${model}:BUDGET_RESERVED`);
@@ -102,19 +103,20 @@ export async function callOpenRouterEmergency(db, env, {
 
     totalAttempts += 1;
     const t0 = Date.now();
-    const buildBody = (withJsonFormat, relaxDataPolicy = false) => JSON.stringify({
+    const buildBody = (withJsonFormat, relaxDataPolicy = false, withReasoningCap = true) => JSON.stringify({
       model,
       messages,
       temperature,
-      max_tokens: maxTokens,
+      max_tokens: effectiveMaxTokens,
       ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+      ...(withReasoningCap ? { reasoning: { effort: 'low' } } : {}),
       provider: relaxDataPolicy
         ? { allow_fallbacks: true }
         : { allow_fallbacks: false, data_collection: 'deny' },
       usage: { include: true },
     });
 
-    const postAttempt = (withJsonFormat, relaxDataPolicy, timeoutMs) => fetchFn(DEEPSEEK_OPENROUTER_CHAT_URL, {
+    const postAttempt = (withJsonFormat, relaxDataPolicy, timeoutMs, withReasoningCap = true) => fetchFn(DEEPSEEK_OPENROUTER_CHAT_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -124,12 +126,12 @@ export async function callOpenRouterEmergency(db, env, {
       },
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
-      body: buildBody(withJsonFormat, relaxDataPolicy),
+      body: buildBody(withJsonFormat, relaxDataPolicy, withReasoningCap),
     });
 
     try {
       let relaxedThisModel = preferRelaxedDataPolicy && !promptHasCredentials;
-      let resp = await postAttempt(Boolean(jsonMode), relaxedThisModel, attemptTimeoutMs);
+      let resp = await postAttempt(Boolean(jsonMode), relaxedThisModel, attemptTimeoutMs, true);
 
       // OpenRouter `:free` models without ZDR return HTTP 404 when `data_collection: 'deny'` is set.
       // Retry once without `data_collection: 'deny'` ONLY if the prompt contains zero credential patterns.
@@ -138,26 +140,26 @@ export async function callOpenRouterEmergency(db, env, {
         const retryTimeoutMs = planOpenRouterEmergencyTimeoutMs(remainingNow, {
           reserveForGeminiBackupMs: reserveMs,
           minAttemptMs: 7000,
-          maxAttemptMs: 22000,
+          maxAttemptMs: 20000,
         });
         if (retryTimeoutMs > 0) {
           relaxedThisModel = true;
           preferRelaxedDataPolicy = true;
           attemptNotes.push(`${model}:HTTP_404_ZDR_RETRY_FREE`);
-          resp = await postAttempt(Boolean(jsonMode), true, retryTimeoutMs);
+          resp = await postAttempt(Boolean(jsonMode), true, retryTimeoutMs, true);
         }
       }
 
-      // Some free models reject response_format=json_object with HTTP 400 -> retry once cleanly without it
-      if (resp.status === 400 && jsonMode) {
+      // Some free models reject response_format=json_object or reasoning.effort with HTTP 400 -> retry once cleanly without optional params
+      if (resp.status === 400) {
         const remainingNow = liveCtx ? (101500 - (Date.now() - liveCtx.start)) : 50000;
         const retryTimeoutMs = planOpenRouterEmergencyTimeoutMs(remainingNow, {
           reserveForGeminiBackupMs: reserveMs,
           minAttemptMs: 7000,
-          maxAttemptMs: 20000,
+          maxAttemptMs: 18000,
         });
         if (retryTimeoutMs > 0) {
-          resp = await postAttempt(false, relaxedThisModel, retryTimeoutMs);
+          resp = await postAttempt(false, relaxedThisModel, retryTimeoutMs, false);
         }
       }
 

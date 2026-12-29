@@ -684,13 +684,20 @@ export const DUAL_INTELLIGENCE_CAPABILITIES = Object.freeze([
 export const DUAL_CAPABILITY_SET = new Set(DUAL_INTELLIGENCE_CAPABILITIES);
 
 /**
- * Curated live OpenRouter `:free` high-capacity models ($0.00 verified, 262K-1M context).
+ * Curated live OpenRouter `:free` frontier models ($0.00 verified, 262K-1M context),
+ * ordered by reasoning & multilingual strength closest to DeepSeek V3/V4.1:
+ *   1. `nvidia/nemotron-3-ultra-550b-a55b:free` (550B/55B MoE, 1M ctx — DeepSeek-class frontier MoE)
+ *   2. `prime-intellect/intellect-4:free`       (Frontier RL reasoning, 1M ctx, structured_outputs)
+ *   3. `z-ai/glm-5.3:free`                      (Flagship GLM-5.3 reasoning & Arabic, 1M ctx)
+ *   4. `google/gemma-4-31b-it:free`             (Fast dense Google instruction/JSON & Arabic, 262K ctx)
+ *   5. `nvidia/nemotron-3.5-lightning:free`     (Ultra-low-latency 1M ctx throughput safety net)
  * Strictly additive emergency failover lane — never touches primary SandBase routing when key is absent.
  */
 export const OPENROUTER_FREE_EMERGENCY_MODELS = Object.freeze([
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'prime-intellect/intellect-4:free',
   'z-ai/glm-5.3:free',
   'google/gemma-4-31b-it:free',
-  'nvidia/nemotron-3-ultra-550b-a55b:free',
   'nvidia/nemotron-3.5-lightning:free',
 ]);
 
