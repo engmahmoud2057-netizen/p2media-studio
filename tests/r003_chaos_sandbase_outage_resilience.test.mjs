@@ -1766,7 +1766,10 @@ test('Chaos #23: Telegram Executive Tools (inspect_shorts_performance & inspect_
     employeeId: 'AGT-14',
     founderAuthorized: true,
     maxToolRounds: 0,
-    initialTools: [{ tool: 'inspect_shorts_performance', ...shortsRes }],
+    initialTools: [
+      { tool: 'inspect_shorts_performance', ...shortsRes },
+      { tool: 'inspect_published_content', ok: true, data: { published_episodes: [{ title_ar: 'اللي وصلك متأخر… يمكن كان محتاج طريق أطول' }] } },
+    ],
     invokeModel: async (promptText) => {
       capturedSynthesisPrompt = promptText;
       return {
@@ -1779,6 +1782,7 @@ test('Chaos #23: Telegram Executive Tools (inspect_shorts_performance & inspect_
   assert.match(capturedSynthesisPrompt, /قاعدة منع التكرار/);
   assert.match(capturedSynthesisPrompt, /ثانيتين سكوت… أنقذوا البيت/);
   assert.match(capturedSynthesisPrompt, /اللي في ضهر الكرسي… محدش بيشوفه/);
+  assert.match(capturedSynthesisPrompt, /اللي وصلك متأخر… يمكن كان محتاج طريق أطول/);
   assert.match(capturedSynthesisPrompt, /فصل الدقة عن الابتكار/);
 
   // inspect_audience_comments must exclude channel self-comments (@Tamen94 / viewer_73b33c) and join title_ar
@@ -1807,10 +1811,13 @@ test('Chaos #24: Frontier OpenRouter DeepSeek-class MoE/RL ranking, reasoning.ef
   const { proof } = await import('../functions/_infrastructure/d1/workday-evidence-and-receipts.js');
   const { runPrivateTelegramGemini } = await import('../functions/_application/provider/private-telegram-reasoning-use-case.js');
 
-  // 1) Empirically verified ~3s frontier ladder puts pure-text Lightning first, then Super, then openrouter/free ($0.00)
-  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[0], 'nvidia/nemotron-3.5-lightning:free');
-  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[1], 'nvidia/nemotron-3.5-super-vl:free');
-  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[2], 'openrouter/free');
+  // 1) Smartest-first $0.00 OpenRouter ladder (~150ms fast-skip on 429) keeps Lightning strictly last-resort
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[0], 'z-ai/glm-5.3:free');
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[1], 'google/gemma-4-31b-it:free');
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[2], 'prime-intellect/intellect-4:free');
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[3], 'nvidia/nemotron-3.5-super-vl:free');
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[4], 'openrouter/free');
+  assert.equal(OPENROUTER_FREE_EMERGENCY_MODELS[5], 'nvidia/nemotron-3.5-lightning:free');
 
   const db = createSqliteD1();
   await ensureCreatorTables(db);

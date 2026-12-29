@@ -297,6 +297,9 @@ export async function runAutonomousExecutiveLoop(db, env, {
       if (Array.isArray(t.data.shorts_intelligence_rows)) {
         for (const r of t.data.shorts_intelligence_rows) pushTitle(r?.title_ar);
       }
+      if (Array.isArray(t.data.published_episodes)) {
+        for (const e of t.data.published_episodes) pushTitle(e?.title_ar);
+      }
       if (Array.isArray(t.data.episodes)) {
         for (const e of t.data.episodes) pushTitle(e?.title_ar);
       }

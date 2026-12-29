@@ -685,23 +685,23 @@ export const DUAL_CAPABILITY_SET = new Set(DUAL_INTELLIGENCE_CAPABILITIES);
 
 /**
  * Curated live OpenRouter `:free` frontier models ($0.00 verified, 262K-1M context),
- * empirically benchmarked for live availability, pure Arabic JSON quality, and ~3-4s latency
- * with `reasoning: { enabled: false }`:
- *   1. `nvidia/nemotron-3.5-lightning:free` (Pure-text Nemotron 3.5 Lightning, 1M ctx, ~3.0s live 200 OK)
- *   2. `nvidia/nemotron-3.5-super-vl:free`  (Nemotron 3.5 Super, 1M ctx, ~3.7s live 200 OK)
- *   3. `openrouter/free`                    (Official OpenRouter $0.00 healthy-endpoint auto-router, ~4.2s)
- *   4. `z-ai/glm-5.3:free`                  (Flagship GLM-5.3, 1M ctx)
- *   5. `google/gemma-4-31b-it:free`         (Google Gemma 4 31B Dense, 262K ctx)
- *   6. `prime-intellect/intellect-4:free`   (Frontier RL INTELLECT-4, 1M ctx)
+ * ordered smartest-first (~150ms fast-skip on upstream HTTP 429) with `reasoning: { enabled: false }`
+ * and `containsForeignScriptLeakage` purity guard:
+ *   1. `z-ai/glm-5.3:free`                  (Flagship GLM-5.3 reasoning & Arabic, 1M ctx)
+ *   2. `google/gemma-4-31b-it:free`         (Google Gemma 4 31B Dense, strong Arabic/JSON, 262K ctx)
+ *   3. `prime-intellect/intellect-4:free`   (Frontier RL INTELLECT-4, structured_outputs, 1M ctx)
+ *   4. `nvidia/nemotron-3.5-super-vl:free`  (Nemotron 3.5 Super, 1M ctx, ~3.7s live 200 OK, script-guarded)
+ *   5. `openrouter/free`                    (Official OpenRouter $0.00 healthy-endpoint auto-router, ~4.2s)
+ *   6. `nvidia/nemotron-3.5-lightning:free` (Last-resort ultra-fast 1M ctx throughput safety net, ~3.0s)
  * Strictly additive emergency failover lane — never touches primary SandBase routing when key is absent.
  */
 export const OPENROUTER_FREE_EMERGENCY_MODELS = Object.freeze([
-  'nvidia/nemotron-3.5-lightning:free',
-  'nvidia/nemotron-3.5-super-vl:free',
-  'openrouter/free',
   'z-ai/glm-5.3:free',
   'google/gemma-4-31b-it:free',
   'prime-intellect/intellect-4:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'openrouter/free',
+  'nvidia/nemotron-3.5-lightning:free',
 ]);
 
 /**

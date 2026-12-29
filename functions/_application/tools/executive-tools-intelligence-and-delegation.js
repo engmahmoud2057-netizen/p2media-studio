@@ -394,13 +394,14 @@ export const INTELLIGENCE_AND_DELEGATION_TOOLS = {
         ok: true,
         data: {
           channel_id: channelId,
+          rows_status: 'ALREADY_PUBLISHED_ON_OUR_CHANNEL_DO_NOT_REPITCH',
           sample_size: sampleSize,
           evidence_first_rule: true,
           evidence_empty_no_claims_allowed: sampleSize === 0,
           published_episodes: published,
         },
         summary_ar: sampleSize > 0
-          ? `تمت قراءة ${sampleSize} حلقة منشورة فعلياً على يوتيوب للقناة.`
+          ? `تمت قراءة ${sampleSize} حلقة منشورة فعلياً على يوتيوب للقناة (للتحليل فقط — ممنوع إعادة اقتراح عناوينها أو أفكارها كحلقات جديدة).`
           : 'لا توجد حلقات منشورة برقم يوتيوب موثّق حالياً (sample_size=0) — ممنوع افتراض أداء محتوى غير منشور.',
       };
     },
