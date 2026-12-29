@@ -1743,6 +1743,7 @@ test('Chaos #23: Telegram Executive Tools (inspect_shorts_performance & inspect_
     { limit: 15 },
   );
   assert.equal(shortsRes.ok, true);
+  assert.equal(shortsRes.data.rows_status, 'ALREADY_PUBLISHED_ON_OUR_CHANNEL_DO_NOT_REPITCH');
   assert.equal(shortsRes.data.sample_size, 9);
   const weakRow = shortsRes.data.shorts_intelligence_rows.find((r) => r.video_id === 'D5ns1bN5AEI');
   assert.equal(weakRow?.title_ar, 'ثانيتين سكوت… أنقذوا البيت', 'Must join Arabic episode title');
@@ -1752,8 +1753,33 @@ test('Chaos #23: Telegram Executive Tools (inspect_shorts_performance & inspect_
 
   // Even after compactToolResultForSynthesis (strict 3200B budget), >=8 rows + full highlights must survive intact!
   const compacted = compactToolResultForSynthesis({ tool: 'inspect_shorts_performance', ...shortsRes });
+  assert.equal(compacted.data.rows_status, 'ALREADY_PUBLISHED_ON_OUR_CHANNEL_DO_NOT_REPITCH');
   assert.ok(compacted.data.highlights?.best_retention_video?.title_ar, 'Highlights must survive compaction intact');
   assert.ok(compacted.data.shorts_intelligence_rows.length >= 8, `Expected >=8 compacted rows with titles, got ${compacted.data.shorts_intelligence_rows.length}`);
+
+  // Verify runAutonomousExecutiveLoop injects anti-repitch prohibition & Arabic purity guidance during synthesis!
+  const { runAutonomousExecutiveLoop } = await import('../functions/_application/tools/executive-tool-runtime-use-case.js');
+  let capturedSynthesisPrompt = '';
+  const synthLoop = await runAutonomousExecutiveLoop(db, {}, {
+    basePrompt: 'يا خالد انتقد الحلقة واقترح محورين جداد لبكرة',
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-14',
+    founderAuthorized: true,
+    maxToolRounds: 0,
+    initialTools: [{ tool: 'inspect_shorts_performance', ...shortsRes }],
+    invokeModel: async (promptText) => {
+      capturedSynthesisPrompt = promptText;
+      return {
+        calls: 1,
+        text: JSON.stringify({ intent: 'DIRECT_ANSWER', answer: 'معاك خالد (AGT-14): المحوران الجديدان مختلفان تماماً عن الحلقات المنشورة.' }),
+      };
+    },
+  });
+  assert.ok(synthLoop?.parsed?.answer, 'Synthesis loop must return valid JSON answer');
+  assert.match(capturedSynthesisPrompt, /قاعدة منع التكرار/);
+  assert.match(capturedSynthesisPrompt, /ثانيتين سكوت… أنقذوا البيت/);
+  assert.match(capturedSynthesisPrompt, /اللي في ضهر الكرسي… محدش بيشوفه/);
+  assert.match(capturedSynthesisPrompt, /فصل الدقة عن الابتكار/);
 
   // inspect_audience_comments must exclude channel self-comments (@Tamen94 / viewer_73b33c) and join title_ar
   await db.prepare(`CREATE TABLE IF NOT EXISTS yt_recent_comments (

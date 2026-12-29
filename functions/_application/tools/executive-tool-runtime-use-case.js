@@ -283,20 +283,50 @@ export async function runAutonomousExecutiveLoop(db, env, {
     }).catch(() => {});
   };
 
+  const collectPublishedTitlesFromTools = () => {
+    const titles = [];
+    const seen = new Set();
+    const pushTitle = (val) => {
+      const clean = String(val || '').trim();
+      if (!clean || clean.length < 4 || /^[A-Za-z0-9_-]{8,16}$/.test(clean) || seen.has(clean)) return;
+      seen.add(clean);
+      titles.push(clean.slice(0, 72));
+    };
+    for (const t of executedTools) {
+      if (!t?.ok || !t?.data || typeof t.data !== 'object') continue;
+      if (Array.isArray(t.data.shorts_intelligence_rows)) {
+        for (const r of t.data.shorts_intelligence_rows) pushTitle(r?.title_ar);
+      }
+      if (Array.isArray(t.data.episodes)) {
+        for (const e of t.data.episodes) pushTitle(e?.title_ar);
+      }
+      if (t.data.episode?.title_ar) pushTitle(t.data.episode.title_ar);
+      if (t.data.title_ar) pushTitle(t.data.title_ar);
+    }
+    return titles.slice(0, 14);
+  };
+
   const buildSynthesisPrompt = (allowMoreTools, repairHint = '') => {
     if (executedTools.length === 0) return currentPrompt;
     const synthesisBase = !allowMoreTools ? stripRedundantCatalogForSynthesis(currentPrompt) : currentPrompt;
     const alreadyRunList = [...new Set(executedTools.filter((t) => t?.ok).map((t) => t.tool))].join(', ');
     const blockedList = [...blockedNonRetryableTools].join(', ');
+    const publishedTitles = collectPublishedTitlesFromTools();
+    const antiRepitchRule = publishedTitles.length > 0
+      ? `قاعدة منع التكرار (مهم جداً): العناوين التالية هي حلقات منشورة أو موجودة بالفعل على قناتنا للتحليل فقط — يُحظر تماماً إعادة اقتراح أيٍّ منها كفكرة أو محور جديد لبكرة: [${publishedTitles.map((t) => `«${t}»`).join('، ')}].`
+      : null;
+    const pureArabicCreativeRule = 'فصل الدقة عن الابتكار: الأرقام والوقائع تُؤخذ حصرياً من نتائج الأدوات بدون تأليف، أما عند اقتراح أفكار أو محاور جديدة للمستقبل فابتكر زوايا جديدة تماماً غير منشورة، واكتب بلغة مصرية/عربية صافية بدون خلط كلمات إنجليزية وسط الجمل العربية.';
     return [
       synthesisBase,
       '',
       '=== VERIFIED_TOOL_RESULTS (نتائج الأدوات والمهام الفرعية الموثّقة المنفّذة فعلياً الآن) ===',
       JSON.stringify(executedTools.map(compactToolResultForSynthesis)),
       blockedList ? `ملاحظة أمنية: الأدوات [${blockedList}] محظورة ببوابة أمان P0 — ممنوع إعادة استدعائها.` : null,
+      antiRepitchRule,
+      pureArabicCreativeRule,
       allowMoreTools
         ? `الأدوات المنفّذة بالفعل: [${alreadyRunList}] — ممنوع تكرار استدعاء أي أداة قراءة نُفّذت بالفعل. يمكنك تفويض متخصصين مستقلين عبر delegate_specialist_subtask عند الحاجة، أو تقديم الإجابة النهائية الآن بصيغة JSON {"intent":"EXECUTED|TASK_CREATED|DIRECT_ANSWER|DISCUSS","answer":"..."}.`
-        : 'أنهيت كل جولات الأدوات والمهام الفرعية. قدّم الآن الإجابة النهائية الواضحة للمؤسس بالمصري اعتماداً حصرياً على النتائج الموثّقة أعلاه بصيغة JSON صالحة {"intent":"DIRECT_ANSWER","answer":"..."} بدون أسطر خام غير مهربة داخل النص وممنوع تماماً طلب أي أداة إضافية.',
+        : 'أنهيت كل جولات الأدوات والمهام الفرعية. قدّم الآن الإجابة النهائية الواضحة للمؤسس بالمصري اعتماداً حصرياً على النتائج الموثّقة أعلاه في الأرقام والوقائع (ومع ابتكار أفكار جديدة تماماً عند طلب اقتراحات جديدة) بصيغة JSON صالحة {"intent":"DIRECT_ANSWER","answer":"..."} بدون أسطر خام غير مهربة داخل النص وممنوع تماماً طلب أي أداة إضافية.',
       repairHint || null,
     ].filter(Boolean).join('\n');
   };

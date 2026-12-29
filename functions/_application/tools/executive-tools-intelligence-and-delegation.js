@@ -125,6 +125,7 @@ export const INTELLIGENCE_AND_DELEGATION_TOOLS = {
         ok: true,
         data: {
           channel_id: channelId,
+          rows_status: 'ALREADY_PUBLISHED_ON_OUR_CHANNEL_DO_NOT_REPITCH',
           sample_size: sampleSize,
           evidence_first_rule: true,
           evidence_empty_no_claims_allowed: sampleSize === 0,
@@ -132,7 +133,7 @@ export const INTELLIGENCE_AND_DELEGATION_TOOLS = {
           shorts_intelligence_rows: rows,
         },
         summary_ar: sampleSize > 0
-          ? `تمت قراءة ${sampleSize} فيديو موثّقاً بالعناوين العربية الكاملة من yt_shorts_intelligence (أعلى احتفاظ: «${bestRet?.title_ar || '—'}» ${bestRet?.avg_pct_viewed ?? '—'}% | أضعف احتفاظ: «${worstRet?.title_ar || '—'}» ${worstRet?.avg_pct_viewed ?? '—'}%).`
+          ? `تمت قراءة ${sampleSize} حلقة منشورة بالفعل على قناتنا بالعناوين العربية الكاملة من yt_shorts_intelligence (للتحليل فقط — ممنوع إعادة اقتراح عناوينها كأفكار جديدة؛ أعلى احتفاظ: «${bestRet?.title_ar || '—'}» ${bestRet?.avg_pct_viewed ?? '—'}% | أضعف احتفاظ: «${worstRet?.title_ar || '—'}» ${worstRet?.avg_pct_viewed ?? '—'}%).`
           : 'لا توجد صفوف موثّقة في yt_shorts_intelligence حالياً (sample_size=0) — ممنوع تقديم أي استنتاجات رقمية غير مدعومة ببيانات.',
       };
     },
