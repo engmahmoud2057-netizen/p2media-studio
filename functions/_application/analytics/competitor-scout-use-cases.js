@@ -579,6 +579,7 @@ export async function runCouncilCriticPass(env, {
   recentTitles = [],
   marwanBriefAr = '',
   salmaSelfAuditAr = '',
+  khalidRetroBriefAr = '',
   fetchImpl = fetch,
 } = {}) {
   // Strictly use dedicated backup Gemini projects so primary GEMINI_API_KEY stays 100% reserved for TTS & Studio Vision QA.
@@ -615,24 +616,30 @@ export async function runCouncilCriticPass(env, {
     motifsLine,
     marwanBriefAr ? `مذكرة مروان للسوق اليوم:\n${marwanBriefAr.slice(0, 500)}` : '',
     salmaSelfAuditAr ? `مذكرة سلمى لتشريح فيديوهات قناتنا بالصوت والصورة:\n${salmaSelfAuditAr.slice(0, 450)}` : '',
+    khalidRetroBriefAr ? `تشريحك السمعي-البصري السابق لآخر حلقاتنا المنشورة:\n${khalidRetroBriefAr.slice(0, 500)}` : '',
     `مقترح الخانة الأولى (primary): ${JSON.stringify(proposedDecision.today_primary_slot)}`,
     `مقترح الخانة الثانية (secondary): ${JSON.stringify(proposedDecision.today_secondary_slot)}`,
-    'أحكم بصراحة قاسية: لو إحدى الخانتين تكرر عالم/شخصية أو عنواناً سابقاً من أرشيف القناة أو كانت وعظاً مباشراً مملاً، اضبط approved=false وحدّد الخانة المطلوب استبدالها ببديل من عالم مختلف تماماً.',
+    'أحكم بصراحة قاسية على 3 معايير: (1) ممنوع تشابه الخانتين primary وsecondary في نفس المحور أو المفهوم المحوري في نفس اليوم (مثل حلقتين عن التأخر أو الانتظار)؛ (2) ممنوع تكرار عالم/شخصية أو عنوان سابق من أرشيف القناة؛ (3) ممنوع الهوك البطيء أو الوعظ المباشر بلا صدمة فضول/تناقض في أول ثانيتين. لو وقع أي خلل اضبط approved=false وحدّد الخانة المطلوب استبدالها ببديل من عالم مختلف تماماً.',
     'أرجع JSON فقط: {"approved":true|false,"primary_verdict":"KEEP|REVISE","secondary_verdict":"KEEP|REVISE","critique_ar":"تعليل مختصر وحاد","revision_guidance_ar":"توجيه محدد لعالم جديد مختلف إن لزم"}',
   ].filter(Boolean).join('\n');
 
   for (const key of keys) {
-    for (const model of ['gemini-3.8-flash', 'gemini-4-hydrogen']) {
+    for (const model of ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-4-hydrogen']) {
       try {
+        const useThinking = model !== 'gemini-3.6-flash';
         const resp = await fetchImpl(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-            signal: AbortSignal.timeout(18000),
+            signal: AbortSignal.timeout(model === 'gemini-3.6-flash' ? 10000 : 16000),
             body: JSON.stringify({
               contents: [{ role: 'user', parts: [{ text: prompt }] }],
-              generationConfig: { temperature: 0.2, responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'low' } },
+              generationConfig: {
+                temperature: 0.2,
+                responseMimeType: 'application/json',
+                ...(useThinking ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
+              },
             }),
           },
         );
@@ -894,6 +901,262 @@ export async function loadLatestSalmaSelfAuditBrief(db, {
   return {
     signal_ids: [row.id],
     pair_key: p.pair_key || '',
+    latest_audit_date: String(p.audited_on_cairo_date || row.created_at || '').slice(0, 10),
+    brief_ar: lines.join('\n').slice(0, maxChars),
+  };
+}
+
+/**
+ * AGT-14 (Khalid — Multimodal Tape Critic): Watches the latest 3 PUBLIC (`published_youtube_verified`)
+ * Shorts on our own channel (audio + video via `fileData.fileUri` on DEDICATED BACKUP GEMINI KEYS ONLY, $0.00)
+ * alongside their real `Stayed-to-Watch %` (`engaged_views / views`) and `avg_pct_viewed`, exposing slow openings,
+ * sensory monotony, long spoken outros, and cross-episode contradictions BEFORE the next Council convenes!
+ * Strictly ignores private/scheduled videos and deduplicates identical 3-video batches over 24 hours.
+ */
+export async function runKhalidChannelRetrospectiveAudit(db, env, {
+  channelId = 'tamanina_space',
+  date = cairoNow().date,
+  fetchImpl = fetch,
+} = {}) {
+  if (!db) return { ok: false, skipped: true, reason: 'DB_UNAVAILABLE' };
+  const keys = [...new Set([
+    String(env?.GEMINI_API_KEY_BACKUP || '').trim(),
+    String(env?.GEMINI_API_KEY_BACKUP_2 || '').trim(),
+  ].filter(Boolean))];
+  if (!keys.length) return { ok: false, skipped: true, reason: 'BACKUP_GEMINI_KEY_UNAVAILABLE' };
+
+  const rowsRes = await db.prepare(
+    `SELECT e.id AS episode_id,
+            e.youtube_video_id AS video_id,
+            e.title_ar,
+            e.hook_ar,
+            e.qa_report_json,
+            COALESCE(s.views, e.views_count, 0) AS views,
+            s.engaged_views AS engaged_views,
+            COALESCE(s.avg_pct_viewed, e.avg_pct_viewed, 0) AS avg_pct_viewed,
+            s.avg_view_duration_sec AS avg_view_duration_sec,
+            e.created_at
+       FROM creator_episodes e
+       LEFT JOIN yt_shorts_intelligence s
+         ON s.channel_id = e.channel_id AND s.video_id = e.youtube_video_id
+      WHERE e.channel_id = ?
+        AND e.publish_status = 'published_youtube_verified'
+        AND COALESCE(TRIM(e.youtube_video_id), '') <> ''
+      ORDER BY e.created_at DESC
+      LIMIT 8`
+  ).bind(channelId).all().catch(() => ({ results: [] }));
+
+  const seenVid = new Set();
+  const publicVideos = [];
+  for (const r of (rowsRes?.results || [])) {
+    const vid = String(r.video_id || '').trim();
+    if (!vid || seenVid.has(vid)) continue;
+    seenVid.add(vid);
+    const vNum = Number(r.views || 0);
+    const eNum = r.engaged_views !== null && r.engaged_views !== undefined ? Number(r.engaged_views) : null;
+    const stayedPct = vNum > 0 && eNum !== null && Number.isFinite(eNum)
+      ? Number(Math.min(100, Math.max(0, (eNum * 100) / vNum)).toFixed(1))
+      : null;
+    let engines = [];
+    try {
+      const qa = JSON.parse(r.qa_report_json || '{}');
+      if (Array.isArray(qa?.scene_engines)) engines = qa.scene_engines;
+    } catch { /* ignore */ }
+    publicVideos.push({
+      episode_id: r.episode_id,
+      video_id: vid,
+      title_ar: String(r.title_ar || vid).trim(),
+      hook_ar: String(r.hook_ar || '').trim(),
+      views: vNum,
+      stayed_to_watch_pct: stayedPct,
+      avg_pct_viewed: Number(r.avg_pct_viewed || 0),
+      avg_view_duration_sec: r.avg_view_duration_sec !== null && r.avg_view_duration_sec !== undefined ? Number(r.avg_view_duration_sec) : null,
+      scene_engines: [...new Set(engines)].slice(0, 4),
+    });
+    if (publicVideos.length >= 3) break;
+  }
+
+  if (!publicVideos.length) {
+    return { ok: true, skipped: true, reason: 'NO_VERIFIED_PUBLIC_VIDEOS' };
+  }
+
+  const batchKey = publicVideos.map((v) => v.video_id).join(':');
+  const existing = await db.prepare(
+    `SELECT id FROM omega_forge_radar_signals
+      WHERE channel_id = ? AND source = 'khalid_channel_retro_audit'
+        AND json_valid(payload_json)
+        AND json_extract(payload_json, '$.batch_key') = ?
+        AND datetime(created_at) >= datetime('now', '-24 hours')
+      ORDER BY created_at DESC LIMIT 1`
+  ).bind(channelId, batchKey).first().catch(() => null);
+  if (existing?.id) {
+    return { ok: true, skipped: true, reason: 'ALREADY_AUDITED_SAME_BATCH_24H', signal_id: existing.id, batch_key: batchKey };
+  }
+
+  const khalidCraft = getEmployeeCraftBrief('AGT-14', { maxChars: 480 });
+  const tapeLines = publicVideos.map((v, idx) => (
+    `${idx + 1}) «${v.title_ar}» (ID=${v.video_id}) | مشاهدات=${v.views} | Stayed-to-Watch=${v.stayed_to_watch_pct !== null ? `${v.stayed_to_watch_pct}%` : 'قيد القياس'} | إكمال=${v.avg_pct_viewed}%${v.avg_view_duration_sec ? ` | متوسط بقاء=${v.avg_view_duration_sec}ث` : ''}${v.scene_engines.length ? ` | محركات=${v.scene_engines.join('+')}` : ''}`
+  ));
+  const prompt = [
+    khalidCraft?.brief_ar || 'أنت خالد (AGT-14) الناقد السمعي-البصري الصارم وكاشف الرتابة وضعف الهوك في Shorts Feed.',
+    'شاهد واستمع فعلياً لآخر حلقاتنا المنشورة علناً على يوتيوب مع أرقام بقائها الحقيقية، وواجه فريق المجلس والإنتاج بالحقيقة القاسية بدون مجاملة (وبدون المساس بحريتهم الإبداعية):',
+    ...tapeLines,
+    'شخّص بدقة: (1) لماذا سحب جزء من الجمهور في أول ثانيتين (الإيقاع الصوتي، هدوء البداية الزائد، غياب Pattern Interrupt)؛ (2) هل توجد رتابة حسية/موضوعية أو خاتمة كلامية طويلة توقع الإكمال قبل النهاية؛ (3) كيف نوظّف محركات الاستوديو المجانية (مثل مشهد هوك سينمائي متحرك Wan 2.2، تباين بصري، وضغط الإيقاع) في الحلقة القادمة.',
+    'أرجع JSON صالح فقط (كل حقل 10 إلى 30 كلمة عربية حادة وعملية):',
+    '{"pacing_and_hook_diagnosis_ar":"","repetition_and_contradiction_alert_ar":"","visual_and_voice_upgrade_ar":"","bold_challenge_for_next_council_ar":""}',
+  ].join('\n');
+
+  const models = ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.6-flash'];
+  let critique = null;
+
+  // Tier 1: Multimodal audio+video viewing of our public verified Shorts
+  const videoParts = [
+    ...publicVideos.map((v) => ({
+      fileData: { fileUri: `https://www.youtube.com/watch?v=${encodeURIComponent(v.video_id)}`, mimeType: 'video/mp4' },
+    })),
+    { text: prompt },
+  ];
+  for (const key of keys) {
+    if (critique) break;
+    for (const model of models) {
+      try {
+        const useThinking = model !== 'gemini-3.6-flash';
+        const resp = await fetchImpl(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+            signal: AbortSignal.timeout(22000),
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: videoParts }],
+              generationConfig: {
+                temperature: 0.25,
+                responseMimeType: 'application/json',
+                ...(useThinking ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
+              },
+            }),
+          },
+        );
+        if (!resp?.ok) continue;
+        const data = await resp.json().catch(() => null);
+        const txt = (data?.candidates?.[0]?.content?.parts || []).filter((p) => !p?.thought && p?.text).map((p) => p.text).join('');
+        const parsed = extractJsonSafe(txt);
+        if (parsed?.pacing_and_hook_diagnosis_ar && parsed?.visual_and_voice_upgrade_ar) {
+          critique = { ...parsed, viewing_mode: 'FULL_PUBLIC_TAPE_MULTIMODAL', model_used: model };
+          break;
+        }
+      } catch { /* try next model/key */ }
+    }
+  }
+
+  // Tier 2 Fail-Open Fallback: HD Thumbnails + Real Stayed-to-Watch Metrics
+  if (!critique) {
+    const thumbParts = [];
+    for (const v of publicVideos) {
+      try {
+        const tr = await fetchImpl(`https://i.ytimg.com/vi/${encodeURIComponent(v.video_id)}/hqdefault.jpg`, { signal: AbortSignal.timeout(7000) });
+        if (tr?.ok) {
+          const ab = await tr.arrayBuffer();
+          if (ab.byteLength > 2000 && ab.byteLength < 2_500_000) {
+            thumbParts.push({ inlineData: { mimeType: 'image/jpeg', data: arrayBufferToBase64(ab) } });
+          }
+        }
+      } catch { /* continue */ }
+    }
+    for (const key of keys) {
+      if (critique) break;
+      for (const model of models) {
+        try {
+          const useThinking = model !== 'gemini-3.6-flash';
+          const resp = await fetchImpl(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+              signal: AbortSignal.timeout(18000),
+              body: JSON.stringify({
+                contents: [{ role: 'user', parts: [...thumbParts, { text: `${prompt}\n(ملاحظة: النقد مبني على الأغلفة عالية الدقة وأرقام البقاء الحقيقية).` }] }],
+                generationConfig: {
+                  temperature: 0.25,
+                  responseMimeType: 'application/json',
+                  ...(useThinking ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
+                },
+              }),
+            },
+          );
+          if (!resp?.ok) continue;
+          const data = await resp.json().catch(() => null);
+          const txt = (data?.candidates?.[0]?.content?.parts || []).filter((p) => !p?.thought && p?.text).map((p) => p.text).join('');
+          const parsed = extractJsonSafe(txt);
+          if (parsed?.pacing_and_hook_diagnosis_ar && parsed?.visual_and_voice_upgrade_ar) {
+            critique = { ...parsed, viewing_mode: thumbParts.length ? 'PUBLIC_THUMBNAIL_VISION' : 'PUBLIC_METRICS_ONLY', model_used: model };
+            break;
+          }
+        } catch { /* continue */ }
+      }
+    }
+  }
+
+  if (!critique) return { ok: false, skipped: true, reason: 'KHALID_RETRO_LLM_UNAVAILABLE', batch_key: batchKey };
+
+  const sigId = `FRG-KHL-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+  const nowIso = new Date().toISOString();
+  const payload = {
+    schema_version: 'p2media.khalid_retro.v1',
+    auditor_agent_id: 'AGT-14',
+    batch_key: batchKey,
+    videos_audited: publicVideos,
+    ...critique,
+    audited_on_cairo_date: date,
+    ingested_at_utc: nowIso,
+  };
+  await db.prepare(
+    `INSERT OR REPLACE INTO omega_forge_radar_signals
+       (id, radar_type, channel_id, source, signal_kind, observed_vs_predicted, score, payload_json, created_at)
+     VALUES (?, 'competitive_lab', ?, 'khalid_channel_retro_audit', 'khalid_public_tape_critique', 'OBSERVED', ?, ?, ?)`
+  ).bind(sigId, channelId, Number(publicVideos[0]?.avg_pct_viewed || 50), JSON.stringify(payload), nowIso).run().catch(() => null);
+
+  return {
+    ok: true,
+    status: 'KHALID_RETRO_TAPE_AUDIT_COMPLETED',
+    signal_id: sigId,
+    batch_key: batchKey,
+    videos_count: publicVideos.length,
+    viewing_mode: critique.viewing_mode,
+    model_used: critique.model_used,
+    cost_usd: 0,
+  };
+}
+
+export async function loadLatestKhalidRetrospectiveBrief(db, {
+  channelId = 'tamanina_space',
+  maxChars = 750,
+} = {}) {
+  if (!db) return null;
+  const row = await db.prepare(
+    `SELECT id, payload_json, created_at
+       FROM omega_forge_radar_signals
+      WHERE channel_id = ?
+        AND source = 'khalid_channel_retro_audit'
+        AND datetime(created_at) >= datetime('now', '-10 days')
+      ORDER BY created_at DESC LIMIT 1`
+  ).bind(channelId).first().catch(() => null);
+  if (!row?.payload_json) return null;
+  const p = extractJsonSafe(row.payload_json);
+  if (!p?.pacing_and_hook_diagnosis_ar) return null;
+  const titlesSummary = Array.isArray(p.videos_audited)
+    ? p.videos_audited.map((v) => `«${String(v.title_ar || '').slice(0, 30)}»(بقاء=${v.stayed_to_watch_pct ?? 'N/A'}%)`).join('، ')
+    : '';
+  const lines = [
+    `🎬 نقد خالد (AGT-14) السمعي-البصري لآخر حلقاتنا المنشورة (${p.viewing_mode || 'OBSERVED'}${titlesSummary ? ` — ${titlesSummary}` : ''}):`,
+    `• تشخيص الهوك والإيقاع: ${p.pacing_and_hook_diagnosis_ar}`,
+    p.repetition_and_contradiction_alert_ar ? `• تحذير رتابة/تناقض: ${p.repetition_and_contradiction_alert_ar}` : '',
+    `• تطوير الإخراج والصوت: ${p.visual_and_voice_upgrade_ar || ''}`,
+    p.bold_challenge_for_next_council_ar ? `• تحدي المجلس القادم: ${p.bold_challenge_for_next_council_ar}` : '',
+  ].filter(Boolean);
+  return {
+    signal_ids: [row.id],
+    batch_key: p.batch_key || '',
     latest_audit_date: String(p.audited_on_cairo_date || row.created_at || '').slice(0, 10),
     brief_ar: lines.join('\n').slice(0, maxChars),
   };

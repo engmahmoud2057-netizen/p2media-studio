@@ -17,6 +17,7 @@ import {
   postJanaFirstCommentsForPublicEpisodes,
   runDailyCompetitorVideoScout,
   runSalmaChannelSelfVideoAudit,
+  runKhalidChannelRetrospectiveAudit,
 } from "../../_omega-competitor-scout.js";
 import { createCorrelationId, getOmegaControlState, OMEGA_CONTRACT_POLICY, writeOmegaAuditLog } from "../../_omega-foundation.js";
 import { runAutonomousCuriosityScan, runBoundedCollaboration, sanitizeUntrustedExternalText } from "../../_omega-collective-brain.js";
@@ -478,8 +479,8 @@ export async function syncInstitutionalRadarsAndCompetitiveSensors(db, env = {},
     }
   }
 
-  // 3) Sync L02 Employee Book Playbooks & Run Marwan (AGT-02) Competitor Scout + Salma (AGT-03) Own-Channel Visual Self-Audit in parallel ($0.00)
-  const [craftSync, marwanScout, salmaSelfAudit] = await Promise.all([
+  // 3) Sync L02 Employee Book Playbooks & Run Marwan (AGT-02) Competitor Scout + Salma (AGT-03) Visual Self-Audit + Khalid (AGT-14) Tape Retro in parallel ($0.00)
+  const [craftSync, marwanScout, salmaSelfAudit, khalidRetroAudit] = await Promise.all([
     syncCraftLibraryToOmegaKnowledge(db, { channelId }).catch(() => null),
     runDailyCompetitorVideoScout(db, env, {
       channelId,
@@ -488,6 +489,11 @@ export async function syncInstitutionalRadarsAndCompetitiveSensors(db, env = {},
       fetchImpl,
     }).catch(() => null),
     runSalmaChannelSelfVideoAudit(db, env, {
+      channelId,
+      date: cairo.date,
+      fetchImpl,
+    }).catch(() => null),
+    runKhalidChannelRetrospectiveAudit(db, env, {
       channelId,
       date: cairo.date,
       fetchImpl,
@@ -513,6 +519,8 @@ export async function syncInstitutionalRadarsAndCompetitiveSensors(db, env = {},
       secrets_persisted: Number(marwanScout.secrets_persisted || 0),
       samples_analyzed: Number(marwanScout.samples_analyzed || 0),
     } : null,
+    salma_self_audit: salmaSelfAudit ? { status: salmaSelfAudit.status || salmaSelfAudit.reason || null, signal_id: salmaSelfAudit.signal_id || null } : null,
+    khalid_retro_audit: khalidRetroAudit ? { status: khalidRetroAudit.status || khalidRetroAudit.reason || null, signal_id: khalidRetroAudit.signal_id || null } : null,
     craft_library_synced: Number(craftSync?.synced || 0),
     anti_clone_verified: (competitiveSummary ? Boolean(competitiveSummary.anti_clone_verified) : (totalCompPersisted > 0 ? true : null)),
     synced_at_utc: ts,

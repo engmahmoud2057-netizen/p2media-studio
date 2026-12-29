@@ -3983,6 +3983,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     rendered_scene_records: list[dict[str, Any]] = []
     tts_engines_used: list[str] = []
     scene_engines_used: list[str] = []
+    wan22_telemetry: list[dict[str, Any]] = []
     stock_attributions: list[dict[str, Any]] = []
     used_stock_ids: set[str] = set()
     used_stock_urls: set[str] = set()
@@ -4252,15 +4253,15 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                                 clean_hero_frames[idx] = clean_fp
                         except Exception:
                             pass
-                        # Free $0.00 Image-to-Video via Wan 2.2 ZeroGPU when requested by AGT-15 Malek (capped to 2 scenes/ep + instant camera fallback!)
+                        # Free $0.00 Image-to-Video via Wan 2.2 ZeroGPU (+ optional Kaggle T4 fallback) when requested by AGT-15 Malek (capped to 2 scenes/ep + instant camera fallback!)
                         hf_tok = os.environ.get("HF_TOKEN", "").strip()
                         hf_space = os.environ.get("HF_ZEROGPU_SPACE_ID", "").strip() or "prithivMLmods/Wan2.2-Fast"
-                        if want_ai_video and ai_video_scenes_rendered < max_ai_video_scenes and hf_tok and clean_fp.exists():
+                        if want_ai_video and ai_video_scenes_rendered < max_ai_video_scenes and clean_fp.exists():
                             try:
                                 try:
-                                    from studio.cloud_gpu_client import call_hf_zerogpu_wan22_direct
+                                    from studio.cloud_gpu_client import call_hf_zerogpu_wan22_direct, call_kaggle_t4_batch_worker
                                 except ImportError:
-                                    from cloud_gpu_client import call_hf_zerogpu_wan22_direct
+                                    from cloud_gpu_client import call_hf_zerogpu_wan22_direct, call_kaggle_t4_batch_worker
                                 raw_motion_en = str(s.get("motion_prompt_en") or f"subtle natural cinematic motion, {safe_flux_prompt}").strip()[:340]
                                 motion_route = route_ai_visual_prompt_smart(
                                     raw_motion_en,
@@ -4271,18 +4272,53 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                                 )
                                 safe_motion_en = str(motion_route.get("prompt_en") or assert_tamanina_modesty_prompt_safe(raw_motion_en, channel_id=ch_id))[:360]
                                 wan_mp4 = work / f"seg_{idx:02d}_wan22_ai.mp4"
-                                wan_res = call_hf_zerogpu_wan22_direct(
-                                    ref_image_path=clean_fp,
-                                    motion_prompt=safe_motion_en,
-                                    out_mp4=wan_mp4,
-                                    hf_token=hf_tok,
-                                    space_id=hf_space,
-                                    duration_sec=min(5.0, max(2.0, dur_s)),
-                                    steps=4,
-                                    seed=ep_seed + idx * 31,
-                                    stream_timeout_sec=90,
-                                )
-                                if wan_res.get("ok") and is_valid_video_file(wan_mp4, min_bytes=15_000):
+                                wan_dur = min(5.0, max(2.0, dur_s))
+                                wan_provider_used = ""
+                                wan_infer_sec = None
+                                wan_fail_reason = "HF_TOKEN_MISSING" if not hf_tok else "ZEROGPU_UNAVAILABLE"
+                                if hf_tok:
+                                    wan_res = call_hf_zerogpu_wan22_direct(
+                                        ref_image_path=clean_fp,
+                                        motion_prompt=safe_motion_en,
+                                        out_mp4=wan_mp4,
+                                        hf_token=hf_tok,
+                                        space_id=hf_space,
+                                        duration_sec=wan_dur,
+                                        steps=4,
+                                        seed=ep_seed + idx * 31,
+                                        stream_timeout_sec=150,
+                                    )
+                                    if wan_res.get("ok") and is_valid_video_file(wan_mp4, min_bytes=15_000):
+                                        wan_provider_used = "zerogpu"
+                                        wan_infer_sec = wan_res.get("inference_sec")
+                                    else:
+                                        wan_fail_reason = str(wan_res.get("error") or wan_res.get("reason") or wan_res.get("state") or "ZEROGPU_BUSY")[:120]
+                                else:
+                                    print(f"[WARN] AI video gen scene {idx+1}: HF_TOKEN_MISSING -> checking free Kaggle T4 / camera fallback")
+
+                                if not wan_provider_used:
+                                    kag_res = call_kaggle_t4_batch_worker(
+                                        scenes_jobs=[{
+                                            "scene_index": idx,
+                                            "character_id": "scenic_backdrop",
+                                            "ref_image_path": str(clean_fp),
+                                            "motion_prompt": safe_motion_en,
+                                            "duration_sec": wan_dur,
+                                            "width": 480,
+                                            "height": 832,
+                                        }],
+                                        out_dir=work / f"kaggle_wan_{idx:02d}",
+                                        episode_id=str(episode.get("id") or ""),
+                                        poll_timeout_sec=420,
+                                    )
+                                    kag_clips = kag_res.get("clips") if isinstance(kag_res, dict) else None
+                                    if kag_res.get("ok") and kag_clips and Path(kag_clips[0]).exists():
+                                        wan_mp4.write_bytes(Path(kag_clips[0]).read_bytes())
+                                        if is_valid_video_file(wan_mp4, min_bytes=15_000):
+                                            wan_provider_used = "kaggle_t4"
+                                            wan_infer_sec = kag_res.get("inference_sec")
+
+                                if wan_provider_used:
                                     _composite_stock_with_timed_captions(
                                         wan_mp4, scene_spec, wav_p, dur_s, seg_mp4, work / f"seg_{idx:02d}_ai_caps",
                                         lut_eq=warm_lut_eq, is_quran=False,
@@ -4291,9 +4327,27 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                                         rendered_stock = True
                                         used_stock_video_path = wan_mp4
                                         ai_video_scenes_rendered += 1
-                                        scene_engines_used.append("ai_video_gen_flux_wan22_zerogpu")
-                                        print(f"[FREE AI VIDEO GEN] Scene {idx+1}: FLUX.2 Klein -> Wan 2.2 ZeroGPU ({wan_res.get('inference_sec')}s, $0.00)")
+                                        eng_tag = f"ai_video_gen_flux_wan22_{wan_provider_used}"
+                                        scene_engines_used.append(eng_tag)
+                                        wan22_telemetry.append({
+                                            "scene": idx + 1,
+                                            "status": "RENDERED",
+                                            "provider": wan_provider_used,
+                                            "inference_sec": wan_infer_sec,
+                                        })
+                                        print(f"[FREE AI VIDEO GEN] Scene {idx+1}: FLUX.2 Klein -> Wan 2.2 ({wan_provider_used}, {wan_infer_sec}s, $0.00)")
+                                if not rendered_stock:
+                                    wan22_telemetry.append({
+                                        "scene": idx + 1,
+                                        "status": "FALLBACK_CAMERA_MOTION",
+                                        "reason": wan_fail_reason,
+                                    })
                             except Exception as wan_err:
+                                wan22_telemetry.append({
+                                    "scene": idx + 1,
+                                    "status": "FALLBACK_CAMERA_MOTION",
+                                    "reason": str(wan_err)[:120],
+                                })
                                 print(f"[WARN] AI video gen scene {idx+1} ZeroGPU busy/unavailable -> instant cinematic camera fallback: {wan_err}")
 
                         if not rendered_stock:
@@ -4965,7 +5019,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         }
 
     used_stock = any(e.startswith("engine_b_") or e.startswith("engine_d_") or e.startswith("cinema_lab_stock_") for e in scene_engines_used)
-    used_flux = any(e.startswith("flux_ai_") for e in scene_engines_used)
+    used_flux = any(e.startswith("flux_ai_") or e.startswith("ai_video_gen_") for e in scene_engines_used)
     used_motion = any(e.startswith("engine_c_") for e in scene_engines_used)
     modes_active = sum([1 if used_stock else 0, 1 if used_flux else 0, 1 if used_motion else 0])
     if modes_active > 1:
@@ -5009,6 +5063,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         "art_director_review": art_review,
         "cinema_vision_self_repair": cinema_vision_repair,
         "verified_quran_source": verified_ayah,
+        "scene_engines": scene_engines_used,
+        "wan22_telemetry": wan22_telemetry,
         "stock_attributions": stock_attributions,
     }
     render_meta = {
@@ -5021,6 +5077,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         "thumbnail_style": ep_thumb_style,
         "art_director_review": art_review,
         "scene_engines": scene_engines_used,
+        "wan22_telemetry": wan22_telemetry,
         "stock_attributions": stock_attributions,
         "gpu_seconds_used": 0.0,
         "tts_engines": tts_engines_used,

@@ -7,7 +7,7 @@ alwaysApply: true
 
 - **Immutable Theological & Editorial Red Lines:**
   - Quran recitations MUST use verified `api.alquran.cloud` Uthmani text + human reciters ONLY (`POLICY_QURAN_TTS_FORBIDDEN`); never synthesize Quran via TTS.
-  - Shorts MUST end with `اللهم صلِّ وسلِّم على نبينا محمد.` via `functions/_short-closing.js` before review, without modifying recitation scenes.
+  - Shorts MUST include prayer upon the Prophet ﷺ via `functions/_short-closing.js` before review: honoring organic employee weaving anywhere in non-recitation scenes without duplicating, or appending `اللهم صلِّ وسلِّم على نبينا محمد.` as a safety net without modifying recitation scenes.
   - Shorts rendered `> 180.0s` MUST pause with `requires_format_review` preserving the full video (never auto-clip or auto-upload).
 - **Never Bypass Holds — Remediate Autonomously Instead:**
   - Any Layla (`#14`) or Hajar (`AGT-07`) hold keeps revision `R1` permanently HELD (`0` writer/render/upload).

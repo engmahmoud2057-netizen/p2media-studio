@@ -13,6 +13,7 @@ import {
   extractJsonSafe,
 } from "../../_creator-core.js";
 import { containsCredentialPattern } from "../../_domain/security/credential-policy.js";
+import { CANONICAL_THEME_AXES } from "../../_domain/media/repetition-and-scripture-policy.js";
 
 export function normalizeBackupCouncilJson(rawText, { councilParser = null, channelId = 'tamanina_space' } = {}) {
   const parsed = extractJsonSafe(rawText);
@@ -81,6 +82,10 @@ export function normalizeBackupCouncilJson(rawText, { councilParser = null, chan
       next_action_ar: cleanField(rawSlot.next_action_ar),
       acceptance_metric_ar: cleanField(rawSlot.acceptance_metric_ar),
     };
+    const rawAxis = String(rawSlot.theme_axis || '').trim().toLowerCase();
+    if (CANONICAL_THEME_AXES.includes(rawAxis)) {
+      slotOut.theme_axis = rawAxis;
+    }
     const hmMatch = /\b([01]?\d|2[0-3]):([0-5]\d)\b/.exec(toAsciiDigits(rawSlot.recommended_publish_time_cairo || ''));
     if (hmMatch) {
       slotOut.recommended_publish_time_cairo = `${hmMatch[1].padStart(2, '0')}:${hmMatch[2]}`;
@@ -143,12 +148,12 @@ export function publicCouncilPrompt(channelId,publicSubscribers,publicVideoCount
     getCouncilCraftDigest({ maxChars: 950 }),
     'Use any verified metrics, viewer comments, Marwan (AGT-02) competitor viral secrets, and optional Egypt public trends (Google queries / YouTube Egypt trending titles) provided above freely when relevant to channel values — or choose evergreen topics independently if no trend fits. Never copy competitors verbatim and never invent unseen trends, metrics, or preferences; say clearly what remains unknown and what must be checked before production release.',
     'Do not claim any real action or add dates, production instructions, external URLs, quotations or unverified facts. No queue, schedule, runtime commands, or publishing.',
-    'Write EVERY Arabic text value, including topics, metrics and limitations, as 4 to 10 words, 12 to 180 characters. No line breaks inside values. Omit unused optional fields, never output empty strings. Owner IDs must exactly match AGT-NN from the roster. JSON must be complete and unwrapped.',
+    'Write EVERY Arabic text value, including topics, hooks, metrics and limitations, as 4 to 16 words, 12 to 200 characters (give hooks a sharp contrast/curiosity twist that stops the scroll in 0.5-2 seconds). No line breaks inside values. Omit unused optional fields, never output empty strings. Owner IDs must exactly match AGT-NN from the roster. JSON must be complete and unwrapped.',
     versePolicy(channelId)==='OPTIONAL' ? choicePrompt : '',
     'Put decision inside EACH slot, replacing the options with ONE of APPROVE_SLOT or REJECT_IDEA. For a strategic stop add day_decision HOLD_DAY at root. Use only the shown keys and specified optional fields.',
-    'Optional per-slot fields: recommended_publish_time_cairo (HH:MM 24h Cairo time chosen freely for channel audience interest; choose two different hours for primary vs secondary) and publish_time_rationale_ar (4-10 Arabic words explaining why that hour fits the audience).',
+    `Optional per-slot fields: theme_axis (choose TWO DIFFERENT axes across primary vs secondary from: ${CANONICAL_THEME_AXES.join(' | ')}), recommended_publish_time_cairo (HH:MM 24h Cairo time chosen freely for channel audience interest; choose two different hours for primary vs secondary) and publish_time_rationale_ar (4-14 Arabic words explaining why that hour fits the audience).`,
     'Optional root dissent_notes_ar string and rejected_candidates list of up to four {topic_ar,reason_ar} if actually considered. Never invent dissent.',
-    'Return JSON ONLY: {"meeting_summary_ar":"","limitation_ar":"","pre_release_check_ar":"","today_primary_slot":{"decision":"APPROVE_SLOT|REJECT_IDEA","topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":"","recommended_publish_time_cairo":"HH:MM","publish_time_rationale_ar":""},"today_secondary_slot":{"decision":"APPROVE_SLOT|REJECT_IDEA","topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":"","recommended_publish_time_cairo":"HH:MM","publish_time_rationale_ar":""}}',
+    'Return JSON ONLY: {"meeting_summary_ar":"","limitation_ar":"","pre_release_check_ar":"","today_primary_slot":{"decision":"APPROVE_SLOT|REJECT_IDEA","theme_axis":"","topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":"","recommended_publish_time_cairo":"HH:MM","publish_time_rationale_ar":""},"today_secondary_slot":{"decision":"APPROVE_SLOT|REJECT_IDEA","theme_axis":"","topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":"","recommended_publish_time_cairo":"HH:MM","publish_time_rationale_ar":""}}',
   ].join('\n');
 }
 

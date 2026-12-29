@@ -554,6 +554,12 @@ async function executePublicNumericTask(db, env = {}, {
           lines.push(cleanSalmaSelf);
         }
       }
+      if (typeof antiRepetitionContext.khalidRetroBrief === 'string' && antiRepetitionContext.khalidRetroBrief.trim()) {
+        const cleanKhalidRetro = String(antiRepetitionContext.khalidRetroBrief).replace(/https?:\/\/\S+/gi, '').slice(0, 700);
+        if (cleanKhalidRetro && !containsCredentialPattern(cleanKhalidRetro)) {
+          lines.push(cleanKhalidRetro);
+        }
+      }
       if (typeof antiRepetitionContext.khalidCriticFeedback === 'string' && antiRepetitionContext.khalidCriticFeedback.trim()) {
         const cleanCritic = String(antiRepetitionContext.khalidCriticFeedback).replace(/https?:\/\/\S+/gi, '').slice(0, 420);
         if (cleanCritic && !containsCredentialPattern(cleanCritic)) {

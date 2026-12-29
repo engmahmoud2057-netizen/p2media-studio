@@ -1,13 +1,35 @@
 // Apply only to drafts. A recitation must never become synthesized speech.
 export const prayer = 'اللهم صلِّ وسلِّم على نبينا محمد.';
-function endsWithPrayer(line) {
-  return /اللهم صل(?: وسلم)? على (?:نبينا |سيدنا )?محمد(?: وعلى آله وصحبه(?: أجمعين)?)?$/u.test(
-    line.normalize('NFKC').replace(/[\u0640\u064b-\u065f]/gu,'').replace(/\s+/gu,' ').replace(/[\p{P}\s]+$/gu,''));
+
+function normalizePrayerCheckText(raw) {
+  return String(raw || '')
+    .normalize('NFKC')
+    .replace(/[\u0610-\u061a\u0640\u064b-\u065f\u0670]/gu, '')
+    .replace(/[أإآ]/gu, 'ا')
+    .replace(/ة/gu, 'ه')
+    .replace(/ى/gu, 'ي')
+    .replace(/\s+/gu, ' ')
+    .trim();
 }
+
+export function containsProphetPrayer(text) {
+  const norm = normalizePrayerCheckText(text);
+  if (!norm) return false;
+  return /(?:اللهم صل(?:ي)?(?: وسلم)?(?: وبارك)? علي (?:نبينا |سيدنا |حبيبنا )?محمد|(?:^|[\s،,.!:؛«"(])صل(?:ي|وا)? علي (?:سيدنا )?(?:النبي|الحبيب|رسول الله|محمد)|صلي الله عليه وسلم|عليه الصلاه والسلام|عليه افضل الصلاه والسلام)/u.test(norm);
+}
+
+function endsWithPrayer(line) {
+  return /اللهم صل(?: وسلم)? علي (?:نبينا |سيدنا )?محمد(?: وعلي اله وصحبه(?: اجمعين)?)?$/u.test(
+    normalizePrayerCheckText(line).replace(/[\p{P}\s]+$/gu, ''));
+}
+
 export function finishDraft(script, format) {
   if (format !== 'short') return false;
   const last = script?.scenes?.at(-1);
   if (!last || typeof last !== 'object') throw Error('SHORT_SCENES_MISSING');
+  const hasOrganicEmployeePrayer = Array.isArray(script?.scenes)
+    && script.scenes.some((s) => s && typeof s === 'object' && !s.is_quran_recitation && containsProphetPrayer(s.voiceover || ''));
+  if (hasOrganicEmployeePrayer) return false;
   const line = String(last.voiceover || '');
   if (last.is_quran_recitation || !line.trim()) {
     const donor = [...script.scenes].reverse().find((s) => s && typeof s === 'object' && !s.is_quran_recitation && (s.voice_name || s.locked_voice || s.voice_acting_style_en || s.dialect || s.character)) || {};

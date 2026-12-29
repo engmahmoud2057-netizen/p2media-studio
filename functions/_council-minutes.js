@@ -1,4 +1,5 @@
 import { containsCredentialPattern } from './_omega-collective-brain.js';
+import { buildKnownSelfViewerAnonIds } from './_domain/analytics/audience-policies.js';
 
 const missing = 'غير مسجل / غير متاح';
 const clean = value => {
@@ -31,19 +32,26 @@ export async function councilInputs(db, channel, radar) {
   const youtube = (radar?.youtube_trending_eg || []).map(v=>v.verified_public_view_count)
     .filter(n=>Number.isSafeInteger(n)&&n>=0).slice(0,8);
   const query=async sql=>{try{return (await db.prepare(sql).bind(channel).all()).results||[];}catch{return [];}};
-  const [shorts,snapshots,recent]=await Promise.all([
+  const [chMeta, shorts,snapshots,recent]=await Promise.all([
+    db.prepare('SELECT handle, name FROM creator_channels WHERE id=?').bind(channel).first().catch(()=>null),
     query(`SELECT views,engaged_views,avg_pct_viewed,impression_weighted_ctr AS ctr_percent
       FROM yt_shorts_intelligence WHERE channel_id=? ORDER BY evaluated_at DESC,video_id LIMIT 1`),
     query(`SELECT avg_pct_viewed,ctr_percent FROM creator_analytics_snapshots WHERE channel_id=?
       ORDER BY snapshot_date DESC,created_at DESC LIMIT 1`),
-    query(`SELECT comment_text FROM yt_recent_comments WHERE channel_id=? AND length(trim(comment_text))>0
+    query(`SELECT * FROM yt_recent_comments WHERE channel_id=? AND length(trim(comment_text))>0
       ORDER BY published_at DESC,id LIMIT 16`)]);
+  const selfAnonSet = new Set(buildKnownSelfViewerAnonIds({
+    channelId: channel,
+    channelHandle: chMeta?.handle || '',
+    channelName: chMeta?.name || '',
+  }));
+  const pureRecent = recent.filter((r) => !selfAnonSet.has(String(r?.viewer_anon_id || '')));
   const short=shorts[0],snap=snapshots[0];
   const number=n=>Number.isFinite(n)&&n>=0?n:null;
   const signals=items=>[...new Set(items.map(audienceSignal).filter(Boolean))].slice(0,6);
   const audience={queries:signals((radar?.all_google_trends_eg||[]).map(r=>r.topic)),
     titles:signals((radar?.youtube_trending_eg||[]).map(r=>r.title)),
-    comments:signals(recent.map(r=>r.comment_text))};
+    comments:signals(pureRecent.map(r=>r.comment_text))};
   const metrics={views:number(short?.views),engagedViews:number(short?.engaged_views),
     avg_pct_viewed:number(short?.avg_pct_viewed)??number(snap?.avg_pct_viewed),
     ctr_percent:number(short?.ctr_percent)??number(snap?.ctr_percent)};

@@ -1187,3 +1187,348 @@ test('Chaos #16: Typed slot_id + Dual JSON Envelope (p2media.handoff.v1) elimina
   // 4) Plain legacy Arabic prose returns null (100% backward-compatible!)
   assert.equal(parseTypedWorkdayEnvelope('## مراجعة عادية بالعربي بدون JSON', { role: 'AGT-07' }), null);
 });
+
+test('Chaos #17: Audience Comment Purity — excludes channel self-comments (authorChannelId + handle), purges legacy self-comments, and shields AGT-16/AGT-14/Council from self-comment pollution', async () => {
+  const { syncYouTubeAudienceComments } = await import('../functions/_infrastructure/youtube/youtube-analytics-gateway.js');
+  const { analyzeAudiencePsychologyFromD1 } = await import('../functions/_omega-behavioral-psychology.js');
+  const { councilInputs } = await import('../functions/_council-minutes.js');
+
+  const db = createSqliteD1();
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await ensureForgeTables(db);
+
+  await db.prepare(
+    `UPDATE creator_channels SET youtube_channel_id = 'UCoB5AoiEPpWCSI0IWZ9b3IA', handle = '@tamen94', name = 'مساحة طمأنينة', auto_pilot_enabled = 1 WHERE id = 'tamanina_space'`
+  ).run();
+  await db.prepare(
+    `INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, youtube_video_id, views_count, created_at, updated_at)
+     VALUES ('EP-CMT-1', 'tamanina_space', 'short', 'الطابور مش عقاب', 'هوك', 'وصف', '{}', '{}', '{}', 'published_youtube_verified', 'mpxTQmw-d38', 1200, '2026-12-28T10:00:00Z', '2026-12-28T10:00:00Z')`
+  ).run();
+
+  // Seed a legacy polluted self-comment row (@tamen94 hashes to viewer_73b33c) + a genuine viewer comment
+  await db.prepare(`CREATE TABLE IF NOT EXISTS yt_recent_comments (
+    id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, video_id TEXT NOT NULL, viewer_anon_id TEXT NOT NULL,
+    comment_text TEXT NOT NULL, likes_count INTEGER DEFAULT 0, published_at TEXT, fetched_at TEXT NOT NULL
+  )`).run();
+  await db.prepare(
+    `INSERT INTO yt_recent_comments (id, channel_id, video_id, viewer_anon_id, comment_text, likes_count, published_at, fetched_at)
+     VALUES ('tamanina_space:SELF_OLD_1', 'tamanina_space', 'mpxTQmw-d38', 'viewer_73b33c', 'أكتر حاجة وجعتك في الفقد والشتاء والتعلق إيه؟ صل على النبي', 1, '2026-12-28T12:00:00Z', '2026-12-28T12:05:00Z')`
+  ).run();
+
+  // Even BEFORE next sync runs, read boundaries must shield AGT-16, AGT-14, and Council from known self viewer_anon_id!
+  const psychBefore = await analyzeAudiencePsychologyFromD1(db, { channelId: 'tamanina_space', limit: 10 });
+  assert.equal(psychBefore.comments_sample_size, 0, 'Self-comment viewer_73b33c must never count as viewer psychology sample');
+  const councilInBefore = await councilInputs(db, 'tamanina_space', null);
+  assert.equal(councilInBefore.audience.comments.length, 0, 'Council inputs must exclude channel self-comments');
+
+  // Now run syncYouTubeAudienceComments with 2 self-comments (one by authorChannelId, one by @tamen94 handle) + 1 real human comment
+  const syncRes = await syncYouTubeAudienceComments(
+    { DB: db, YOUTUBE_API_KEY: 'FAKE_YT_DATA_KEY' },
+    {
+      channelId: 'tamanina_space',
+      fetchImpl: async () => Response.json({
+        items: [
+          {
+            id: 'CMT_SELF_BY_ID',
+            snippet: {
+              videoId: 'mpxTQmw-d38',
+              topLevelComment: {
+                snippet: {
+                  authorDisplayName: 'مساحة طمأنينة',
+                  authorChannelId: { value: 'UCoB5AoiEPpWCSI0IWZ9b3IA' },
+                  textOriginal: 'سؤال القناة المثبت: إيه أكتر هم شايله النهاردة؟',
+                  likeCount: 3,
+                  publishedAt: '2026-12-28T18:00:00Z',
+                },
+              },
+            },
+          },
+          {
+            id: 'CMT_SELF_BY_HANDLE',
+            snippet: {
+              videoId: 'mpxTQmw-d38',
+              topLevelComment: {
+                snippet: {
+                  authorDisplayName: '@tamen94',
+                  textOriginal: 'اللهم صل وسلم على نبينا محمد — شاركونا في التعليقات',
+                  likeCount: 2,
+                  publishedAt: '2026-12-28T18:02:00Z',
+                },
+              },
+            },
+          },
+          {
+            id: 'CMT_REAL_VIEWER_1',
+            snippet: {
+              videoId: 'mpxTQmw-d38',
+              topLevelComment: {
+                snippet: {
+                  authorDisplayName: 'أحمد محمود',
+                  authorChannelId: { value: 'UCViewerRealChannel99999999' },
+                  textOriginal: 'والله الفيديو ده طمن قلبي جداً وأنا مضغوط في الشغل والرزق',
+                  likeCount: 9,
+                  publishedAt: '2026-12-28T19:00:00Z',
+                },
+              },
+            },
+          },
+        ],
+      }),
+    },
+  );
+
+  assert.equal(syncRes.ok, true);
+  assert.equal(syncRes.self_comments_excluded, 2, 'Both channel self-comments must be excluded at ingestion');
+  const stored = (await db.prepare(`SELECT id, comment_text FROM yt_recent_comments WHERE channel_id = 'tamanina_space'`).all()).results;
+  assert.equal(stored.length, 1, 'Legacy self-comment must be purged and only the 1 real viewer comment stored');
+  assert.ok(stored[0].comment_text.includes('مضغوط في الشغل والرزق'));
+});
+
+test('Chaos #18: Salma (AGT-03) computes real Stayed-to-Watch % with zero canned opinions, and AGT-14/AGT-05/AGT-15 receive full per-video titles & Stayed-to-Watch telemetry', async () => {
+  const { runSalmaAudienceLearningEngine } = await import('../functions/_application/analytics/salma-audience-learning-use-case.js');
+  const { ensureAudienceIntelligenceTables } = await import('../functions/_infrastructure/youtube/youtube-analytics-gateway.js');
+
+  const db = createSqliteD1();
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await ensureForgeTables(db);
+  await ensureAudienceIntelligenceTables(db);
+
+  const seedEps = [
+    ['EP-S1', 'vidTop00001', 'الطابور مش عقاب… ده توقيت', 2000, 1440, 22, 84.5, '["ai_video_gen_flux_wan22_zerogpu","engine_b_stock_footage"]'],
+    ['EP-S2', 'vidMid00002', 'مراية الصبح… شوف نفسك صح', 1000, 520, 31, 61.0, '["flux_ai_scenic_cloudflare"]'],
+    ['EP-S3', 'vidLow00003', 'ليه بنخاف من بكرة بالليل', 800, 180, 54, 38.0, '["engine_c_motion_board"]'],
+  ];
+  for (const [epId, vid, title, views, engaged, dur, avp, engines] of seedEps) {
+    await db.prepare(
+      `INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, qa_report_json, publish_status, youtube_video_id, views_count, avg_pct_viewed, created_at, updated_at)
+       VALUES (?, 'tamanina_space', 'short', ?, 'هوك تجريبي', 'وصف', '{}', '{}', '{}', ?, 'published_youtube_verified', ?, ?, ?, '2026-12-28T10:00:00Z', '2026-12-28T10:00:00Z')`
+    ).bind(epId, title, JSON.stringify({ scene_engines: JSON.parse(engines) }), vid, views, avp).run();
+    await db.prepare(
+      `INSERT INTO yt_shorts_intelligence (id, channel_id, video_id, window_label, views, engaged_views, avg_view_duration_sec, avg_pct_viewed, subscribers_gained, traffic_sources_json, retention_curve_json, source, evaluated_at)
+       VALUES (?, 'tamanina_space', ?, 'rolling_28d', ?, ?, ?, ?, 4, '[{"traffic_source_type":"SHORTS","views":900}]', '[]', 'youtube_analytics_v2', '2026-12-28T20:00:00Z')`
+    ).bind(`SI-${vid}`, vid, views, engaged, dur, avp).run();
+  }
+
+  const cycle = await runSalmaAudienceLearningEngine(db, { channelId: 'tamanina_space' });
+  assert.equal(cycle.ok, true);
+  const nourFinding = cycle.findings.find((f) => f.target_agent_id === 'AGT-04');
+  const malekFinding = cycle.findings.find((f) => f.target_agent_id === 'AGT-15');
+
+  // Must report real measured Stayed-to-Watch % (72% top vs 22.5% weakest) and actual episode title — ZERO canned "موشن جرافيك بدون GPU" or "بسؤال إنساني دافئ"
+  assert.ok(nourFinding.finding_ar.includes('Stayed-to-Watch'), 'AGT-04 finding must cite measured Stayed-to-Watch %');
+  assert.ok(nourFinding.finding_ar.includes('الطابور مش عقاب'), 'AGT-04 finding must cite actual top-performing episode title');
+  assert.equal(nourFinding.actionable_recommendation_ar.includes('بسؤال إنساني صادق'), false, 'Canned question-hook mandate must be removed');
+  assert.equal(malekFinding.actionable_recommendation_ar.includes('بدون GPU'), false, 'Canned no-GPU motion-graphic restriction must be removed');
+  assert.ok(malekFinding.finding_ar.includes('Stayed-to-Watch'), 'AGT-15 finding must include Stayed-to-Watch telemetry');
+
+  // Khalid (AGT-14), Yara (AGT-05), and Malek (AGT-15) must ALL see shorts_intelligence_rows with title_ar + stayed_to_watch_pct!
+  for (const empId of ['AGT-14', 'AGT-05', 'AGT-15']) {
+    const ctx = await buildRoleSpecificEmployeeContext(db, {}, { channelId: 'tamanina_space', employeeId: empId });
+    assert.ok(ctx.shorts_intelligence_rows.length >= 3, `${empId} must receive shorts_intelligence_rows`);
+    const topRow = ctx.shorts_intelligence_rows.find((r) => r.video_id === 'vidTop00001');
+    assert.equal(topRow?.title_ar, 'الطابور مش عقاب… ده توقيت');
+    assert.equal(topRow?.stayed_to_watch_pct, 72);
+    assert.equal(topRow?.engaged_views?.value, 1440);
+  }
+});
+
+test('Chaos #19: Typed theme_axis disjointness & focal-concept anti-repetition block twin topics like "اللي وصلك متأخر" vs "إنت مش متأخر" on the same day', async () => {
+  const { parsePublicCouncilDecision } = await import('../functions/_application/workday/council-decision-parser.js');
+  const { detect14DayMeetingRepetition, CANONICAL_THEME_AXES } = await import('../functions/_domain/media/repetition-and-scripture-policy.js');
+
+  assert.ok(Array.isArray(CANONICAL_THEME_AXES) && CANONICAL_THEME_AXES.length >= 10);
+
+  const validPayload = {
+    meeting_summary_ar: 'اخترنا فكرتين من عالمين مختلفين تماما لجمهور القناة اليوم',
+    limitation_ar: 'عينة الانطباعات الرسمية ما زالت قيد التراكم الإحصائي',
+    pre_release_check_ar: 'فحص تطابق المشاهد مع النص وقياس بقاء أول ثانيتين',
+    today_primary_slot: {
+      decision: 'APPROVE_SLOT',
+      theme_axis: 'patience_and_timing',
+      topic_ar: 'اللي وصلك متأخر يمكن كان محتاج طريق أطول',
+      hook_ar: 'القطر اللي فاتك الصبح مكنش عقاب ليك أبدا',
+      why_chosen_ar: 'موقف يومي ملموس يعالج قلق التوقيت بأسلوب قصصي مشدود',
+      owner_role_id: 'AGT-04',
+      next_action_ar: 'كتابة سيناريو ثمان وعشرين ثانية بمشهد افتتاحي متحرك',
+      acceptance_metric_ar: 'معدل بقاء المشاهدين في أول ثانيتين فوق سبعين بالمئة',
+      verse_mode: 'REFLECTION_ONLY',
+    },
+    today_secondary_slot: {
+      decision: 'APPROVE_SLOT',
+      theme_axis: 'mercy_and_kindness',
+      topic_ar: 'كلمة جبر خاطر عابرة في المواصلات غيرت يوم راجل غريب',
+      hook_ar: 'راجل ساب كرسيه في المترو بهدوء من غير ولا كلمة',
+      why_chosen_ar: 'عالم اجتماعي مختلف عن جبر الخاطر في الشارع المصري',
+      owner_role_id: 'AGT-15',
+      next_action_ar: 'تصميم أربع لقطات واقعية بإيقاع بصري سريع ومؤثرات طبيعية',
+      acceptance_metric_ar: 'متوسط إكمال المشاهدة أعلى من خمسة وثمانين بالمئة',
+      verse_mode: 'REFLECTION_ONLY',
+    },
+  };
+  const parsedOk = parsePublicCouncilDecision({ text: JSON.stringify(validPayload) }, 'tamanina_space');
+  assert.ok(parsedOk, 'Valid disjoint theme_axis council decision must parse cleanly');
+  assert.equal(parsedOk.today_primary_slot.theme_axis, 'patience_and_timing');
+  assert.equal(parsedOk.today_secondary_slot.theme_axis, 'mercy_and_kindness');
+  assert.equal(detect14DayMeetingRepetition(parsedOk, { verses: [], topics: [] }).repeated, false);
+
+  // Unknown theme_axis must be rejected by strict council parser
+  const badAxisPayload = structuredClone(validPayload);
+  badAxisPayload.today_primary_slot.theme_axis = 'unknown_invented_axis';
+  assert.equal(parsePublicCouncilDecision({ text: JSON.stringify(badAxisPayload) }, 'tamanina_space'), null);
+
+  // Same theme_axis on primary & secondary must be blocked as DUPLICATE_THEME_AXIS_SAME_DAY
+  const dupAxisDecision = structuredClone(parsedOk);
+  dupAxisDecision.today_secondary_slot.theme_axis = 'patience_and_timing';
+  const repAxis = detect14DayMeetingRepetition(dupAxisDecision, { verses: [], topics: [] });
+  assert.equal(repAxis.repeated, true);
+  assert.ok(repAxis.reasons.some((r) => r.startsWith('DUPLICATE_THEME_AXIS_SAME_DAY')));
+
+  // Real 2026-12-29 bug: even WITHOUT explicit theme_axis, twin focal-stem topics ("متأخر" / lateness) must be blocked!
+  const twinLateness = {
+    today_primary_slot: { topic_ar: 'اللي وصلك متأخر… يمكن كان محتاج طريق أطول', hook_ar: 'مش كل تأخير خسارة' },
+    today_secondary_slot: { topic_ar: 'إنت مش متأخر… إنت بس بتحسب من بداية غلط', hook_ar: 'بطل تقيس عمرك بساعة غيرك' },
+  };
+  const repFocal = detect14DayMeetingRepetition(twinLateness, { verses: [], topics: [] });
+  assert.equal(repFocal.repeated, true, 'Twin lateness topics on the same day must be caught even when Jaccard < 0.65');
+  assert.ok(repFocal.reasons.some((r) => r.includes('SAME_DAY')));
+});
+
+test('Chaos #20: Khalid (AGT-14) watches published Shorts (FRG-KHL-*), fast 3.6-flash Critic runs first, and finishDraft honors organic employee prayer weaving anywhere in Short', async () => {
+  const {
+    runKhalidChannelRetrospectiveAudit,
+    loadLatestKhalidRetrospectiveBrief,
+    runCouncilCriticPass,
+  } = await import('../functions/_omega-competitor-scout.js');
+  const { ensureAudienceIntelligenceTables } = await import('../functions/_infrastructure/youtube/youtube-analytics-gateway.js');
+  const { finishDraft, prayer, containsProphetPrayer } = await import('../functions/_short-closing.js');
+
+  // Part A — Smart Employee Prayer Weaving (Founder Sovereign Rule)
+  assert.equal(containsProphetPrayer('صلِّ على النبي في قلبك… وشوف الباب اتفتح إزاي'), true);
+  assert.equal(containsProphetPrayer('اللهم صل وسلم وبارك على سيدنا محمد'), true);
+  assert.equal(containsProphetPrayer('ساعتها فهمت إن التأخير كان هو النجاة.'), false);
+
+  const wovenScript = {
+    scenes: [
+      { scene_role: 'hook', voiceover: 'القطر فاتني الصبح بـ 10 ثواني بالظبط، وكنت هاتجنن.' },
+      { scene_role: 'pivot', voiceover: 'راجل كبير جنبي على الرصيف ابتسم وقالّي: صلِّ على النبي في قلبك… مش يمكن ربنا فداك؟' },
+      { scene_role: 'payoff', voiceover: 'بعدها بنص ساعة عرفت إن القطر ده عطل ساعتين في النفق… ساعتها بس فهمت إن التأخير كان نجاة.' },
+    ],
+  };
+  assert.equal(finishDraft(wovenScript, 'short'), false, 'finishDraft must honor organic prayer woven in scene 2 and NOT tack duplicate prayer onto scene 3 payoff');
+  assert.equal(wovenScript.scenes[2].voiceover.includes(prayer), false, 'Final payoff beat stays razor-sharp without duplicate trailing prayer');
+
+  const unwovenScript = {
+    scenes: [
+      { scene_role: 'hook', voiceover: 'القطر فاتني الصبح بـ 10 ثواني.' },
+      { scene_role: 'payoff', voiceover: 'ساعتها فهمت إن التأخير كان نجاة.' },
+    ],
+  };
+  assert.equal(finishDraft(unwovenScript, 'short'), true, 'When employees did not include prayer anywhere, finishDraft appends safety-net closing prayer');
+  assert.ok(unwovenScript.scenes[1].voiceover.endsWith(prayer));
+
+  // Part B — Khalid Retrospective Tape Audit watches ONLY published_youtube_verified public Shorts (ignores scheduled private videos!)
+  const db = createSqliteD1();
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await ensureForgeTables(db);
+  await ensureAudienceIntelligenceTables(db);
+
+  await db.prepare(
+    `INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, qa_report_json, publish_status, youtube_video_id, views_count, avg_pct_viewed, created_at, updated_at)
+     VALUES
+     ('EP-PRIV', 'tamanina_space', 'short', 'حلقة مجدولة خاصة', 'هوك خاص', 'وصف', '{}', '{}', '{}', '{}', 'youtube_upload_scheduled', 'privSched01', 0, 0, '2026-12-29T04:00:00Z', '2026-12-29T04:00:00Z'),
+     ('EP-PUB1', 'tamanina_space', 'short', 'الطابور مش عقاب', 'هوك 1', 'وصف', '{}', '{}', '{}', '{"scene_engines":["engine_b_stock_footage"]}', 'published_youtube_verified', 'mpxTQmw-d38', 1100, 58.4, '2026-12-28T20:00:00Z', '2026-12-28T20:00:00Z'),
+     ('EP-PUB2', 'tamanina_space', 'short', 'جار قديم علمني الرزق', 'هوك 2', 'وصف', '{}', '{}', '{}', '{"scene_engines":["engine_c_motion_board"]}', 'published_youtube_verified', 'pubVid00002', 900, 44.2, '2026-12-27T20:00:00Z', '2026-12-27T20:00:00Z')`
+  ).run();
+  await db.prepare(
+    `INSERT INTO yt_shorts_intelligence (id, channel_id, video_id, window_label, views, engaged_views, avg_view_duration_sec, avg_pct_viewed, source, evaluated_at)
+     VALUES
+     ('SI-1', 'tamanina_space', 'mpxTQmw-d38', 'rolling_28d', 1100, 495, 29, 58.4, 'youtube_analytics_v2', '2026-12-28T23:00:00Z'),
+     ('SI-2', 'tamanina_space', 'pubVid00002', 'rolling_28d', 900, 270, 42, 44.2, 'youtube_analytics_v2', '2026-12-28T23:00:00Z')`
+  ).run();
+
+  const watchedUris = [];
+  const khalidAudit = await runKhalidChannelRetrospectiveAudit(
+    db,
+    { GEMINI_API_KEY_BACKUP: 'FAKE_KHALID_BACKUP_KEY' },
+    {
+      channelId: 'tamanina_space',
+      date: '2026-12-29',
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        for (const p of (body?.contents?.[0]?.parts || [])) {
+          if (p?.fileData?.fileUri) watchedUris.push(p.fileData.fileUri);
+        }
+        return Response.json({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  pacing_and_hook_diagnosis_ar: 'أول ثانيتين هادئة زيادة فهبط البقاء إلى 30%-45%؛ مطلوب صدمة تناقض فورية في 0.5 ثانية.',
+                  repetition_and_contradiction_alert_ar: 'رتابة إيقاعية وخاتمة كلامية طويلة تسبق النهاية فتسقط نسبة الإكمال.',
+                  visual_and_voice_upgrade_ar: 'استخدموا مشهد هوك متحرك Wan 2.2 وضغط المدة لـ 25-32 ثانية مع قفلة حاسمة.',
+                  bold_challenge_for_next_council_ar: 'اختاروا زاوية تناقض يومية جريئة ومختلفة تماماً بين الخانتين.',
+                }),
+              }],
+            },
+          }],
+        });
+      },
+    },
+  );
+
+  assert.equal(khalidAudit.ok, true);
+  assert.ok(String(khalidAudit.signal_id || '').startsWith('FRG-KHL-'));
+  assert.equal(watchedUris.some((u) => u.includes('privSched01')), false, 'Khalid MUST NOT send scheduled/private YouTube URLs to Gemini fileData');
+  assert.equal(watchedUris.some((u) => u.includes('mpxTQmw-d38')), true, 'Khalid MUST watch verified public Shorts');
+
+  // Deduplicates identical public video batch within 24h ($0.00 zero wasted quota!)
+  const dedupAudit = await runKhalidChannelRetrospectiveAudit(
+    db,
+    { GEMINI_API_KEY_BACKUP: 'FAKE_KHALID_BACKUP_KEY' },
+    { channelId: 'tamanina_space', date: '2026-12-29', fetchImpl: async () => { throw new Error('MUST_NOT_CALL_LLM_ON_DEDUP'); } },
+  );
+  assert.equal(dedupAudit.skipped, true);
+
+  const brief = await loadLatestKhalidRetrospectiveBrief(db, { channelId: 'tamanina_space' });
+  assert.ok(brief?.brief_ar?.includes('Wan 2.2'));
+
+  // Part C — Fast Pre-Council Critic tries gemini-3.6-flash FIRST without unsupported thinkingConfig
+  const criticCalls = [];
+  const criticRes = await runCouncilCriticPass(
+    { GEMINI_API_KEY_BACKUP: 'FAKE_KHALID_BACKUP_KEY' },
+    {
+      db,
+      channelId: 'tamanina_space',
+      proposedDecision: {
+        today_primary_slot: { topic_ar: 'اللي وصلك متأخر', hook_ar: 'هوك 1' },
+        today_secondary_slot: { topic_ar: 'إنت مش متأخر', hook_ar: 'هوك 2' },
+      },
+      khalidRetroBriefAr: brief.brief_ar,
+      fetchImpl: async (url, init) => {
+        criticCalls.push({ url, body: JSON.parse(init.body) });
+        return Response.json({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  approved: false,
+                  primary_verdict: 'KEEP',
+                  secondary_verdict: 'REVISE',
+                  critique_ar: 'الخانتان تدوران حول نفس محور التأخر.',
+                  revision_guidance_ar: 'استبدل الخانة الثانية بمحور اجتماعي مختلف تماماً.',
+                }),
+              }],
+            },
+          }],
+        });
+      },
+    },
+  );
+  assert.equal(criticRes.approved, false);
+  assert.equal(criticRes.model_used, 'gemini-3.6-flash');
+  assert.ok(criticCalls[0].url.includes('gemini-3.6-flash'));
+  assert.equal(criticCalls[0].body?.generationConfig?.thinkingConfig, undefined, 'gemini-3.6-flash must be called fast without thinking overhead');
+});

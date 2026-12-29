@@ -71,6 +71,73 @@ export const DOMINANT_COOLDOWN_STEMS = new Set([
   'برد', 'شتاء', 'الشتاء', 'فقد', 'الفقد', 'تعلق', 'التعلق', 'قاهره', 'القاهره', 'بكره', 'بكرة',
 ]);
 
+export const CANONICAL_THEME_AXES = Object.freeze([
+  'rizq_and_work',
+  'family_and_home',
+  'patience_and_timing',
+  'heart_peace_and_dua',
+  'social_pressure_and_comparison',
+  'mercy_and_kindness',
+  'repentance_and_renewal',
+  'gratitude_and_hidden_blessings',
+  'grief_and_comfort',
+  'character_and_ethics',
+  'quranic_parable_or_history',
+  'mindfulness_and_daily_habit',
+]);
+
+const THEME_AXIS_STEM_GROUPS = Object.freeze([
+  { axis: 'patience_and_timing', stems: ['متاخر', 'تاخر', 'تاخير', 'توقيت', 'طابور', 'انتظار', 'مستني', 'عجله', 'صبر'] },
+  { axis: 'rizq_and_work', stems: ['رزق', 'شغل', 'عمل', 'مرتب', 'سعي', 'وظيفه', 'تجاره', 'معاش'] },
+  { axis: 'family_and_home', stems: ['بيت', 'زوجه', 'زوج', 'ام', 'اب', 'اخويا', 'عيله', 'اسره', 'اولاد'] },
+  { axis: 'social_pressure_and_comparison', stems: ['مقارنه', 'تقارن', 'مرايه', 'كلام', 'نظره', 'سوشيال', 'سباق'] },
+  { axis: 'mercy_and_kindness', stems: ['جبر', 'خاطر', 'رحمه', 'كلمه', 'معروف', 'جار', 'صدقه', 'ابتسامه'] },
+  { axis: 'repentance_and_renewal', stems: ['ذنب', 'مغفره', 'توبه', 'رجوع', 'ذله', 'ستر'] },
+  { axis: 'grief_and_comfort', stems: ['فقد', 'فراق', 'وجع', 'حزن', 'دمعه', 'رحيل'] },
+  { axis: 'gratitude_and_hidden_blessings', stems: ['نعمه', 'ستر', 'عافيه', 'امتنان', 'حمد', 'مخفيه'] },
+  { axis: 'heart_peace_and_dua', stems: ['دعاء', 'سجده', 'فجر', 'مناجاه', 'طمانينه', 'سكينه'] },
+  { axis: 'character_and_ethics', stems: ['صمت', 'سكوت', 'امانه', 'صدق', 'حلم', 'تسامح'] },
+  { axis: 'quranic_parable_or_history', stems: ['قصه', 'موسي', 'يوسف', 'كهف', 'سفينه', 'نبي', 'صحابي'] },
+  { axis: 'mindfulness_and_daily_habit', stems: ['تفكير', 'ارق', 'مخده', 'نوم', 'تركيز', 'عاده'] },
+]);
+
+const GENERIC_NON_FOCAL_STEMS = new Set([
+  'حاج', 'حاجه', 'واحد', 'واحده', 'يوم', 'وقت', 'ناس', 'قلب', 'قلبك', 'ربنا', 'الله',
+  'يمكن', 'ممكن', 'محتاج', 'حكايه', 'طريق', 'بدايه', 'غلط', 'صح', 'كانت', 'كان', 'يكون',
+  'انت', 'احنا', 'كده', 'عشان', 'لما', 'قبل', 'بعد', 'اكتر', 'اول', 'اخر', 'ثانيه', 'ثواني',
+]);
+
+export function inferThemeAxisFromArabicText(text = '') {
+  const tokens = normalizeArabicDedupTokens(text).map(normalizeKeywordStem).filter((w) => w.length >= 2);
+  if (!tokens.length) return null;
+  let bestAxis = null;
+  let bestHits = 0;
+  for (const grp of THEME_AXIS_STEM_GROUPS) {
+    let hits = 0;
+    for (const tok of tokens) {
+      if (grp.stems.some((st) => tok === st || (tok.length >= 4 && st.length >= 4 && (tok.includes(st) || st.includes(tok))))) {
+        hits += 1;
+      }
+    }
+    if (hits > bestHits) {
+      bestHits = hits;
+      bestAxis = grp.axis;
+    }
+  }
+  return bestHits >= 1 ? bestAxis : null;
+}
+
+function extractFocalConceptStems(text = '') {
+  const rawStems = normalizeArabicDedupTokens(text).map(normalizeKeywordStem).filter((w) => w.length >= 3);
+  const canonicalized = rawStems.map((st) => {
+    if (/^(?:متاخر|تاخر|تاخير)/.test(st)) return 'تاخر';
+    if (/^(?:مقارن|تقارن|قارن)/.test(st)) return 'مقارن';
+    if (/^(?:انتظار|تنتظر|مستني)/.test(st)) return 'انتظار';
+    return st;
+  });
+  return canonicalized.filter((st) => !GENERIC_NON_FOCAL_STEMS.has(st));
+}
+
 function normalizeKeywordStem(word = '') {
   const base = String(word || '')
     .toLowerCase()
@@ -147,6 +214,23 @@ export function detect14DayMeetingRepetition(parsedDecision = {}, recent14d = { 
   const t2 = String(p2.topic_ar || '').trim();
   if (t1 && t2 && topicSimilarityJaccard(t1, t2) >= 0.65) {
     reasons.push('DUPLICATE_TOPIC_SAME_DAY');
+  }
+  const explicitAxis1 = CANONICAL_THEME_AXES.includes(p1.theme_axis) ? p1.theme_axis : null;
+  const explicitAxis2 = CANONICAL_THEME_AXES.includes(p2.theme_axis) ? p2.theme_axis : null;
+  if (explicitAxis1 && explicitAxis2 && explicitAxis1 === explicitAxis2) {
+    reasons.push(`DUPLICATE_THEME_AXIS_SAME_DAY:${explicitAxis1}`);
+  }
+  if (t1 && t2) {
+    const f1 = new Set(extractFocalConceptStems(`${t1} ${p1.hook_ar || ''}`));
+    const f2 = new Set(extractFocalConceptStems(`${t2} ${p2.hook_ar || ''}`));
+    const sharedFocal = [...f1].filter((st) => f2.has(st));
+    if (sharedFocal.length > 0) {
+      const inferred1 = explicitAxis1 || inferThemeAxisFromArabicText(`${t1} ${p1.hook_ar || ''}`);
+      const inferred2 = explicitAxis2 || inferThemeAxisFromArabicText(`${t2} ${p2.hook_ar || ''}`);
+      if ((inferred1 && inferred1 === inferred2) || sharedFocal.length >= 1) {
+        reasons.push(`DUPLICATE_FOCAL_CONCEPT_SAME_DAY:${sharedFocal[0]}`);
+      }
+    }
   }
   for (const [label, slotObj, topic] of [['primary', p1, t1], ['secondary', p2, t2]]) {
     if (topic) {

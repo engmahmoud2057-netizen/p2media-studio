@@ -17,5 +17,7 @@ export {
   runCouncilCriticPass,
   runSalmaChannelSelfVideoAudit,
   loadLatestSalmaSelfAuditBrief,
+  runKhalidChannelRetrospectiveAudit,
+  loadLatestKhalidRetrospectiveBrief,
   postJanaFirstCommentsForPublicEpisodes,
 } from "./_application/analytics/competitor-scout-use-cases.js";

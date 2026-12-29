@@ -45,7 +45,7 @@ P2Media's 16 autonomous employees (Kareem `AGT-01`, Marwan `AGT-02`, Salma `AGT-
 
 - **Hard Red Lines (Immutable):**
   - Quran recitations MUST use official `api.alquran.cloud` Uthmani text + verified human reciters ONLY (`POLICY_QURAN_TTS_FORBIDDEN`). Never synthesize Quran via TTS.
-  - Shorts closing prayer (`اللهم صلِّ وسلِّم على نبينا محمد.`) via `functions/_short-closing.js` before review, without duplicating and without touching recitation scenes.
+  - Shorts prayer upon the Prophet ﷺ (`اللهم صلِّ وسلِّم على نبينا محمد.`) via `functions/_short-closing.js` before review: honors organic employee weaving anywhere in non-recitation scenes without duplicating, or appends the closing prayer as a safety net without touching recitation scenes.
   - `studio/religious_content_guard.py`, `functions/api/tts.js` Quran guard, and `IMMUTABLE_KERNEL` protections must never be weakened.
 - **Bounded Autonomous Hold-Remediation (Never Bypass Holds, Never Stall Production):**
   - A rejected/held revision (`R1`) by Layla (`#14`) or Hajar (`AGT-07`) MUST remain permanently HELD (`0` writer/render/upload for `R1`).

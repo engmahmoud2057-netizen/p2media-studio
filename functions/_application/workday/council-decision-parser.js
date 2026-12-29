@@ -9,7 +9,7 @@ import { CANONICAL_AGENT_BY_ID } from "../../_creator-core.js";
 import { verseChoice } from "../../_studio-remediation.js";
 import { validateCouncilField } from "../../_r003-validation-contracts.js";
 import { containsCredentialPattern } from "../../_domain/security/credential-policy.js";
-import { parseValidSurahAyahRef } from "../../_domain/media/repetition-and-scripture-policy.js";
+import { CANONICAL_THEME_AXES, parseValidSurahAyahRef } from "../../_domain/media/repetition-and-scripture-policy.js";
 
 export function parsePublicCouncilDecision(result, channelId='tamanina_space') {
   let raw;
@@ -32,9 +32,13 @@ export function parsePublicCouncilDecision(result, channelId='tamanina_space') {
   }
   for (const key of plans) {
     const plan = raw[key];
-    if (!plan || Object.keys(plan).some(k=>![...planFields,'decision','owner_role_id','surah_ayah_ref','verse_mode','recommended_publish_time_cairo','publish_time_rationale_ar'].includes(k)) || !Object.hasOwn(CANONICAL_AGENT_BY_ID, plan.owner_role_id)
+    if (!plan || Object.keys(plan).some(k=>![...planFields,'decision','theme_axis','owner_role_id','surah_ayah_ref','verse_mode','recommended_publish_time_cairo','publish_time_rationale_ar'].includes(k)) || !Object.hasOwn(CANONICAL_AGENT_BY_ID, plan.owner_role_id)
         || !planFields.every(name => field(plan[name]))) return null;
     staged[key] = { ...Object.fromEntries(planFields.map(name => [name, plan[name].trim()])), owner_role_id: plan.owner_role_id };
+    if (plan.theme_axis!==undefined) {
+      if (typeof plan.theme_axis !== 'string' || !CANONICAL_THEME_AXES.includes(plan.theme_axis.trim())) return null;
+      staged[key].theme_axis = plan.theme_axis.trim();
+    }
     if (plan.decision!==undefined) {
       if (!['APPROVE_SLOT','REJECT_IDEA','HOLD_DAY'].includes(plan.decision)) return null;
       staged[key].decision=plan.decision;

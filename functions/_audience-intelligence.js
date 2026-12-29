@@ -16,6 +16,10 @@ export {
   parseNullableNumber,
   normalizeCtrPercent,
   computeImpressionWeightedCtr,
+  computeStayedToWatchPct,
+  computeViewerAnonId,
+  isChannelSelfComment,
+  buildKnownSelfViewerAnonIds,
   OFFICIAL_SHORTS_WINDOW_SOURCE,
 } from "./_domain/analytics/audience-policies.js";
 

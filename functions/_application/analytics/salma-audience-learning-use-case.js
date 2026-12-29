@@ -15,6 +15,7 @@ import {
   parseNullableNumber,
   normalizeCtrPercent,
   computeImpressionWeightedCtr,
+  computeStayedToWatchPct,
 } from "../../_domain/analytics/audience-policies.js";
 import { ensureAudienceIntelligenceTables } from "../../_infrastructure/youtube/youtube-analytics-gateway.js";
 
@@ -148,6 +149,55 @@ export async function runSalmaAudienceLearningEngine(db, { channelId = 'zozo_cre
   const reachRows = reachRowsRes.results || [];
   const ctrSummary = computeImpressionWeightedCtr(reachRows);
 
+  const epByVid = new Map();
+  const engineUsageCounts = {};
+  for (const ep of episodes) {
+    const vid = String(ep.youtube_video_id || '').trim();
+    if (vid && !epByVid.has(vid)) epByVid.set(vid, ep);
+    let engines = [];
+    try {
+      const qa = JSON.parse(ep.qa_report_json || '{}');
+      if (Array.isArray(qa?.scene_engines)) engines = qa.scene_engines;
+    } catch (_) {}
+    if (!engines.length) {
+      try {
+        const sc = JSON.parse(ep.script_json || '{}');
+        if (sc?.production_engine) engines = [String(sc.production_engine)];
+      } catch (_) {}
+    }
+    for (const eng of new Set(engines.filter(Boolean))) {
+      engineUsageCounts[eng] = (engineUsageCounts[eng] || 0) + 1;
+    }
+  }
+
+  const enrichedShorts = shorts.map((v) => {
+    const ep = epByVid.get(String(v.video_id || '').trim());
+    const stayedPct = computeStayedToWatchPct(v.views, v.engaged_views);
+    return {
+      ...v,
+      title_ar: String(ep?.title_ar || v.video_id || '').trim(),
+      stayed_to_watch_pct: stayedPct,
+    };
+  });
+  const stayedMeasured = enrichedShorts.filter((v) => v.stayed_to_watch_pct !== null && Number(v.views || 0) > 0);
+  const avgStayedPct = stayedMeasured.length
+    ? Number((stayedMeasured.reduce((s, x) => s + Number(x.stayed_to_watch_pct), 0) / stayedMeasured.length).toFixed(1))
+    : null;
+  const rankedByFeedRetention = [...enrichedShorts]
+    .filter((v) => Number(v.views || 0) > 0)
+    .sort((a, b) => {
+      const scoreA = (a.stayed_to_watch_pct ?? Number(a.avg_pct_viewed || 0)) + Number(a.avg_pct_viewed || 0);
+      const scoreB = (b.stayed_to_watch_pct ?? Number(b.avg_pct_viewed || 0)) + Number(b.avg_pct_viewed || 0);
+      return scoreB - scoreA;
+    });
+  const topShort = rankedByFeedRetention[0] || null;
+  const weakShort = rankedByFeedRetention.length >= 2 ? rankedByFeedRetention[rankedByFeedRetention.length - 1] : null;
+  const topEnginesSummary = Object.entries(engineUsageCounts)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([k, cnt]) => `${k}(${cnt})`)
+    .join('، ');
+
   // Classify videos into duration cohorts (<=25s Short vs >25s Longer) as an observable real dimension
   const shortDurVideos = shorts.filter((v) => v.avg_view_duration_sec !== null && Number(v.avg_view_duration_sec) <= 25 && Number(v.views || 0) > 0);
   const longDurVideos = shorts.filter((v) => v.avg_view_duration_sec !== null && Number(v.avg_view_duration_sec) > 25 && Number(v.views || 0) > 0);
@@ -199,14 +249,21 @@ export async function runSalmaAudienceLearningEngine(db, { channelId = 'zozo_cre
       min_sample_met: shorts.length >= MIN_SAMPLE_PER_COHORT,
       confidence_level: shorts.length >= MIN_SAMPLE_PER_COHORT ? 'observational_signal' : 'insufficient_sample',
       finding_ar: shorts.length >= MIN_SAMPLE_PER_COHORT
-        ? (isZozo
-            ? `تحليل ${shorts.length} فيديو رسمي يظهر ارتباط الاحتفاظ الأعلى بالهوك المباشر والمواقف البيتية السريعة؛ الفيديوهات ذات المقدمات البطيئة تهبط تحت 25% احتفاظ.`
-            : `تحليل ${shorts.length} فيديو رسمي على القناة يظهر ارتباط الاحتفاظ الأعلى بسؤال إنساني دافئ ومباشر في أول ثانيتين يلامس واقع المشاهد بدون مقدمات بطيئة.`)
+        ? `تحليل ${shorts.length} فيديو رسمي: متوسط Stayed-to-Watch في Shorts Feed = ${avgStayedPct !== null ? `${avgStayedPct}%` : 'قيد القياس'} ومتوسط الإكمال avg_pct_viewed = ${avgAvp(shorts) ?? 'قيد القياس'}%${topShort ? ` | الأعلى بقاءً: «${topShort.title_ar.slice(0, 42)}» (Stayed-to-Watch=${topShort.stayed_to_watch_pct ?? 'N/A'}%، إكمال=${topShort.avg_pct_viewed ?? 'N/A'}%)` : ''}${weakShort ? ` مقابل الأضعف: «${weakShort.title_ar.slice(0, 38)}» (Stayed-to-Watch=${weakShort.stayed_to_watch_pct ?? 'N/A'}%، إكمال=${weakShort.avg_pct_viewed ?? 'N/A'}%)` : ''}.`
         : `بانتظار ${MIN_SAMPLE_PER_COHORT} فيديوهات مكتملة النوافذ لتقييم أنماط الهوك والسرد لهذه القناة.`,
       actionable_recommendation_ar: isZozo
-        ? 'بدء أول 1.8 ثانية بصدام فوري بين شخصيتين بدون أي مقدمة تعريفية، ومقارنة تركيبات الشخصيات عبر نوافذ 24h/72h/7d/30d.'
-        : 'بدء أول ثانيتين بسؤال إنساني صادق يلمس قلب المشاهد ويناسب هوية القناة ووقارها، بدون استعارة أساليب قنوات أخرى.',
-      evidence: { videos_analyzed: shorts.length, avg_avp_all: avgAvp(shorts), dimensions_tracked: ['storylines', 'opening_hooks'] },
+        ? 'بدء أول 1.8 ثانية بصدام فوري بين شخصيتين بدون مقدمة تعريفية، ومقارنة البقاء الفعلي عبر نوافذ 24h/72h/7d/30d.'
+        : (avgStayedPct !== null && avgStayedPct < 70
+            ? `رفع Stayed-to-Watch من ${avgStayedPct}% نحو هدف ≥70% باختبار افتتاحية تناقض/فضول فورية في أول ثانية والوصول لذروة المعنى (Payoff) مباشرة دون خاتمة كلامية مطولة.`
+            : 'الاستمرار في مقارنة أنماط الافتتاحيات الأعلى بقاءً وإكمالاً في Shorts Feed وفق هوية القناة وبلا قوالب مكررة.'),
+      evidence: {
+        videos_analyzed: shorts.length,
+        avg_stayed_to_watch_pct: avgStayedPct,
+        avg_avp_all: avgAvp(shorts),
+        top_video_id: topShort?.video_id || null,
+        weak_video_id: weakShort?.video_id || null,
+        dimensions_tracked: ['storylines', 'opening_hooks', 'stayed_to_watch'],
+      },
     },
     {
       target_agent_id: 'AGT-05',
@@ -259,14 +316,17 @@ export async function runSalmaAudienceLearningEngine(db, { channelId = 'zozo_cre
       min_sample_met: shorts.length >= MIN_SAMPLE_PER_COHORT,
       confidence_level: shorts.length >= MIN_SAMPLE_PER_COHORT ? 'observational_signal' : 'insufficient_sample',
       finding_ar: shorts.length >= MIN_SAMPLE_PER_COHORT
-        ? (isZozo
-            ? `منحنيات الاحتفاظ الرسمية لـ ${shorts.length} فيديو تؤكد ضرورة حركة جسم حقيقية وقطع سريع في أول 3 ثواني؛ مواعيد النشر قيد المقارنة عبر نوافذ 24h/72h/7d/30d.`
-            : `منحنيات الاحتفاظ الرسمية لـ ${shorts.length} فيديو تؤكد أهمية الإيقاع البصري الهادئ ووضوح النص العربي في أول 3 ثواني؛ مواعيد النشر قيد المقارنة عبر نوافذ 24h/72h/7d/30d.`)
+        ? `قياسات الإخراج الفعلية عبر ${shorts.length} فيديو: Stayed-to-Watch=${avgStayedPct !== null ? `${avgStayedPct}%` : 'قيد القياس'} | متوسط الإكمال=${avgAvp(shorts) ?? 'قيد القياس'}%${shortDurAvp !== null || longDurAvp !== null ? ` (قصير ≤25ث: ${shortDurAvp ?? 'N/A'}% مقابل أطول >25ث: ${longDurAvp ?? 'N/A'}%)` : ''}${topEnginesSummary ? ` | المحركات المرصودة: ${topEnginesSummary}` : ''}.`
         : `بانتظار اكتمال عينة كافية (≥${MIN_SAMPLE_PER_COHORT} حلقات) لمقارنة جودة الإخراج البصري وأوقات النشر.`,
       actionable_recommendation_ar: isZozo
-        ? 'الحفاظ على إيقاع 5 مشاهد سريعة وحركة جسم فعلية (غير شبه ثابتة) وعدم التضحية ببوابات الحركة الحتمية.'
-        : 'الحفاظ على إيقاع بصري عصري متناغم (موشن جرافيك وتايبوجرافي عربي واضح بدون GPU) يحترم هوية القناة وبوابات الجودة.',
-      evidence: { videos_with_curves: shorts.filter((v) => String(v.retention_curve_json || '[]').length > 4).length, total_videos: shorts.length },
+        ? 'الحفاظ على إيقاع مشاهد سريعة وحركة جسم فعلية وعدم التضحية ببوابات الحركة الحتمية.'
+        : 'اختبار المزيج البصري الأعلى بقاءً بحرية كاملة بين محركات الاستوديو المجانية (مشهد افتتاحي متحرك ai_video_gen Wan 2.2، أو لقطات واقعية 4K stock_footage، أو كوادر flux_ai_scenic، أو موشن جرافيك) وقياس أثر كل محرك على Stayed-to-Watch والإكمال.',
+      evidence: {
+        videos_with_curves: shorts.filter((v) => String(v.retention_curve_json || '[]').length > 4).length,
+        total_videos: shorts.length,
+        avg_stayed_to_watch_pct: avgStayedPct,
+        observed_engines: engineUsageCounts,
+      },
     },
   ];
 

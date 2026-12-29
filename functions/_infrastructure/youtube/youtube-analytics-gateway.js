@@ -13,6 +13,9 @@ import {
   parseNullableNumber,
   normalizeCtrPercent,
   computeImpressionWeightedCtr,
+  computeViewerAnonId,
+  isChannelSelfComment,
+  buildKnownSelfViewerAnonIds,
   OFFICIAL_SHORTS_WINDOW_SOURCE,
 } from "../../_domain/analytics/audience-policies.js";
 
@@ -860,11 +863,18 @@ export async function syncYouTubeAudienceComments(env, {
         LIMIT 25`
     ).bind(channelId).all().catch(() => ({ results: [] })),
     youtubeChannelId
-      ? Promise.resolve({ youtube_channel_id: youtubeChannelId })
-      : db.prepare('SELECT youtube_channel_id FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null),
+      ? db.prepare('SELECT youtube_channel_id, handle, name FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => ({ youtube_channel_id: youtubeChannelId }))
+      : db.prepare('SELECT youtube_channel_id, handle, name FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null),
   ]);
 
   const resolvedYtChannelId = String(youtubeChannelId || chRow?.youtube_channel_id || '').trim();
+  const knownSelfAnonIds = buildKnownSelfViewerAnonIds({
+    channelId,
+    channelHandle: chRow?.handle || '',
+    channelName: chRow?.name || '',
+  });
+  let selfCommentsExcluded = 0;
+  const selfCommentIdsToPurge = new Set();
   const videoScoreMap = new Map();
   for (const s of (shortsRowsRes?.results || [])) {
     const vid = String(s.video_id || '').trim();
@@ -985,6 +995,18 @@ export async function syncYouTubeAudienceComments(env, {
       const commentId = String(th?.id || th?.snippet?.topLevelComment?.id || '').trim();
       const vid = String(th?.snippet?.videoId || top?.videoId || fallbackVideoId || '').trim();
       const author = String(top?.authorDisplayName || 'مشاهد').slice(0, 40);
+      const authorChannelId = String(top?.authorChannelId?.value || '').trim();
+      if (isChannelSelfComment({
+        authorChannelId,
+        authorDisplayName: author,
+        targetYoutubeChannelId: resolvedYtChannelId,
+        channelHandle: chRow?.handle || '',
+        channelName: chRow?.name || '',
+      })) {
+        selfCommentsExcluded += 1;
+        if (commentId) selfCommentIdsToPurge.add(`${channelId}:${commentId}`);
+        continue;
+      }
       const publishedAt = String(top?.publishedAt || endDate);
       const dedupeKey = commentId ? `${channelId}:${commentId}` : `${channelId}:${vid}:${rawText.slice(0, 48)}`;
       if (seenRunKeys.has(dedupeKey)) continue;
@@ -1077,9 +1099,7 @@ export async function syncYouTubeAudienceComments(env, {
         .replace(/(?:\+?\d[\d\s-]{8,}\d)/g, '[redacted-phone]');
       const cleanTxt = sanitizeUntrustedForgeSignal(piiScrubbed, { maxLen: 260 }).sanitized;
       if (!cleanTxt) continue;
-      let h = 0;
-      for (let i = 0; i < c.author.length; i += 1) h = ((h << 5) - h + c.author.charCodeAt(i)) | 0;
-      const anonId = `viewer_${Math.abs(h).toString(16).slice(0, 8)}`;
+      const anonId = computeViewerAnonId(c.author);
       const cidKey = c.comment_id
         ? `${channelId}:${c.comment_id}`
         : `${channelId}:${c.video_id || 'ch'}:${anonId}:${cleanTxt.slice(0, 32)}`;
@@ -1105,6 +1125,16 @@ export async function syncYouTubeAudienceComments(env, {
       lessonAr: `آخر تعليقات حقيقية على ${liveCustomHandle || channelId} (${commentsSource} • ${endDate}): ${digest}`,
       importance: 8,
     }).catch(() => {});
+  }
+
+  // Purge any historical channel self-comments (e.g. Jana's pinned engagement prompts) so yt_recent_comments stays 100% pure viewer voice
+  for (const selfAnon of knownSelfAnonIds) {
+    await db.prepare('DELETE FROM yt_recent_comments WHERE channel_id = ? AND viewer_anon_id = ?')
+      .bind(channelId, selfAnon).run().catch(() => {});
+  }
+  for (const purgeCid of selfCommentIdsToPurge) {
+    await db.prepare('DELETE FROM yt_recent_comments WHERE channel_id = ? AND id = ?')
+      .bind(channelId, purgeCid).run().catch(() => {});
   }
 
   const totalRow = await db.prepare('SELECT COUNT(*) AS cnt FROM yt_recent_comments WHERE channel_id = ?')
@@ -1151,6 +1181,7 @@ export async function syncYouTubeAudienceComments(env, {
         comments_fetched: recentComments.length,
         comments_inserted: commentsInserted,
         comments_deduplicated: commentsDeduplicated,
+        self_comments_excluded: selfCommentsExcluded,
         total_stored_comments: totalStored,
         errors: errors.slice(0, 6),
       },
@@ -1174,6 +1205,7 @@ export async function syncYouTubeAudienceComments(env, {
     comments_fetched: recentComments.length,
     comments_inserted: commentsInserted,
     comments_deduplicated: commentsDeduplicated,
+    self_comments_excluded: selfCommentsExcluded,
     total_stored_comments: totalStored,
     recent_comments: recentComments,
     errors,

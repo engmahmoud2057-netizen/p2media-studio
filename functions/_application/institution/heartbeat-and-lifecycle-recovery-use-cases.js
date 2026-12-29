@@ -10,6 +10,7 @@ import {
   postJanaFirstCommentsForPublicEpisodes,
   runDailyCompetitorVideoScout,
   runSalmaChannelSelfVideoAudit,
+  runKhalidChannelRetrospectiveAudit,
 } from "../../_omega-competitor-scout.js";
 import { createCorrelationId, getOmegaControlState, writeOmegaAuditLog } from "../../_omega-foundation.js";
 import {
@@ -95,6 +96,20 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     advanceExperiments: !morningPreflight,
     runInstitutionalRadars: !morningPreflight,
   }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 120) }));
+
+  // Pre-warm Marwan + Salma + Khalid multimodal sensors during morning_council_preflight whenever dedicated Backup Gemini keys
+  // are configured ($0.00), so Council already has fresh intelligence in D1 and reserves its full request budget for Khalid Critic!
+  const hasBackupGeminiForPreflight = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
+  if (morningPreflight && hasBackupGeminiForPreflight) {
+    await Promise.race([
+      Promise.all([
+        runDailyCompetitorVideoScout(db, env, { channelId, date: cairo.date, fetchImpl }).catch(() => null),
+        runSalmaChannelSelfVideoAudit(db, env, { channelId, date: cairo.date, fetchImpl }).catch(() => null),
+        runKhalidChannelRetrospectiveAudit(db, env, { channelId, date: cairo.date, fetchImpl }).catch(() => null),
+      ]),
+      new Promise((resolve) => setTimeout(resolve, 20000)),
+    ]);
+  }
 
   // The workflow owns its single council request. Never start a second one,
   // a studio release or optional research inside its freshness preflight.

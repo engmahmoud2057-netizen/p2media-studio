@@ -124,3 +124,19 @@ class TamaninaTtsAndCaptionSyncTests(unittest.TestCase):
         self.assertGreaterEqual(helper_body.count('"-an"'), 2)
         self.assertNotIn('overlay_upgraded.png', src)
         self.assertNotIn('_repair_{iter_num}_ov.png', src)
+
+
+class Wan22TelemetryAndEngineClassificationTests(unittest.TestCase):
+    def test_wan22_timeout_telemetry_and_effective_engine_classification(self):
+        from pathlib import Path
+        src = Path('studio/render_episode.py').read_text(encoding='utf-8')
+        # 1) ZeroGPU stream timeout must give cold/queued A10G enough headroom (>=150s)
+        self.assertTrue('stream_timeout_sec=150' in src, 'stream_timeout_sec=150 missing')
+        # 2) Effective engine classification must count ai_video_gen_flux_wan22_zerogpu / kaggle_t4 as AI scenic/video (not engine_c_motion_board!)
+        self.assertTrue('ai_video_gen_' in src, 'ai_video_gen_ classification missing')
+        # 3) qa_report must persist scene_engines and wan22_telemetry to D1 so Salma & Khalid can audit actual engine usage
+        self.assertTrue('"scene_engines": scene_engines_used' in src, 'scene_engines missing from qa_report')
+        self.assertTrue('"wan22_telemetry": wan22_telemetry' in src, 'wan22_telemetry missing from qa_report')
+        # 4) Missing HF_TOKEN when ai_video_gen is requested must emit explicit warning + optional Kaggle T4 fallback
+        self.assertTrue('HF_TOKEN_MISSING' in src, 'HF_TOKEN_MISSING telemetry missing')
+        self.assertTrue('call_kaggle_t4_batch_worker' in src, 'Kaggle T4 fallback missing')

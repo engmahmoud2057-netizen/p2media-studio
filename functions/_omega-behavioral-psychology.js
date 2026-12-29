@@ -17,6 +17,7 @@
  */
 
 import { cairoNow, extractJsonSafe } from './_creator-core.js';
+import { buildKnownSelfViewerAnonIds } from './_domain/analytics/audience-policies.js';
 import { createCorrelationId, writeOmegaAuditLog } from './_omega-foundation.js';
 import { COMPLEXITY_ROUTING_TIERS, selectComplexityRoutingTier } from './_omega-cognitive-policy.js';
 
@@ -238,9 +239,10 @@ export async function analyzeAudiencePsychologyFromD1(db, {
     };
   }
 
-  const [commentsRes, shortsRes] = await Promise.all([
+  const [chMeta, commentsRes, shortsRes] = await Promise.all([
+    db.prepare('SELECT handle, name FROM creator_channels WHERE id = ?').bind(chId).first().catch(() => null),
     db.prepare(
-      `SELECT id, video_id, comment_text, likes_count, published_at
+      `SELECT *
        FROM yt_recent_comments
        WHERE channel_id = ?
        ORDER BY fetched_at DESC, likes_count DESC
@@ -258,7 +260,12 @@ export async function analyzeAudiencePsychologyFromD1(db, {
     ).bind(chId, safeLimit).all().catch(() => ({ results: [] })),
   ]);
 
-  const comments = commentsRes?.results || [];
+  const selfAnonSet = new Set(buildKnownSelfViewerAnonIds({
+    channelId: chId,
+    channelHandle: chMeta?.handle || '',
+    channelName: chMeta?.name || '',
+  }));
+  const comments = (commentsRes?.results || []).filter((c) => !selfAnonSet.has(String(c?.viewer_anon_id || '')));
   const shorts = shortsRes?.results || [];
 
   const tensionCounts = new Map();

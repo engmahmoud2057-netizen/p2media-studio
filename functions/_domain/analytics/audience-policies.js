@@ -222,3 +222,100 @@ export function computeImpressionWeightedCtr(rows = []) {
 
 
 export const OFFICIAL_SHORTS_WINDOW_SOURCE = 'youtube_analytics_v2_official_dated_window_v1';
+
+/**
+ * Computes Shorts Feed Stayed-to-Watch % (`engaged_views / views * 100`) cleanly.
+ * Strictly returns `null` when views <= 0 or engagedViews is missing — NEVER fabricates 0.
+ */
+export function computeStayedToWatchPct(views, engagedViews) {
+  const v = parseNullableNumber(views);
+  const e = parseNullableNumber(engagedViews);
+  if (v === null || v <= 0 || e === null || e < 0) return null;
+  return Number(Math.min(100, Math.max(0, (e * 100) / v)).toFixed(1));
+}
+
+/**
+ * Deterministic viewer anonymization hash matching `yt_recent_comments.viewer_anon_id`.
+ */
+export function computeViewerAnonId(authorDisplayName = 'مشاهد') {
+  const author = String(authorDisplayName || 'مشاهد').slice(0, 40);
+  let h = 0;
+  for (let i = 0; i < author.length; i += 1) {
+    h = ((h << 5) - h + author.charCodeAt(i)) | 0;
+  }
+  return `viewer_${Math.abs(h).toString(16).slice(0, 8)}`;
+}
+
+function normalizeChannelIdentityToken(raw = '') {
+  return String(raw || '')
+    .normalize('NFKC')
+    .replace(/^@+/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Pure domain predicate: returns `true` when a YouTube comment was posted by our own channel
+ * (e.g. Jana AGT-09's pinned engagement question) rather than an external human viewer.
+ */
+export function isChannelSelfComment({
+  authorChannelId = '',
+  authorDisplayName = '',
+  targetYoutubeChannelId = '',
+  channelHandle = '',
+  channelName = '',
+} = {}) {
+  const aCid = String(authorChannelId || '').trim();
+  const tCid = String(targetYoutubeChannelId || '').trim();
+  if (aCid && tCid && aCid === tCid) return true;
+
+  const normAuthor = normalizeChannelIdentityToken(authorDisplayName);
+  if (!normAuthor) return false;
+  const normHandle = normalizeChannelIdentityToken(channelHandle);
+  const normName = normalizeChannelIdentityToken(channelName);
+  if (normHandle && normAuthor === normHandle) return true;
+  if (normName && normAuthor === normName) return true;
+  return false;
+}
+
+/**
+ * Computes all known `viewer_anon_id` hashes corresponding to a channel's own handle/name
+ * so legacy self-comment rows in `yt_recent_comments` can be excluded at read time & purged on sync.
+ */
+export function buildKnownSelfViewerAnonIds({
+  channelId = '',
+  channelHandle = '',
+  channelName = '',
+} = {}) {
+  const candidates = new Set();
+  const pushHandleAndRaw = (val) => {
+    const clean = String(val || '').trim();
+    if (!clean) return;
+    candidates.add(clean);
+    const bare = clean.replace(/^@+/, '');
+    if (bare) {
+      const lower = bare.toLowerCase();
+      const upper = bare.toUpperCase();
+      const title = lower.charAt(0).toUpperCase() + lower.slice(1);
+      for (const variant of [bare, lower, upper, title]) {
+        candidates.add(variant);
+        candidates.add(`@${variant}`);
+      }
+    }
+  };
+  pushHandleAndRaw(channelHandle);
+  pushHandleAndRaw(channelName);
+  if (channelId === 'tamanina_space') {
+    pushHandleAndRaw('@tamen94');
+    pushHandleAndRaw('مساحة طمأنينة');
+  } else if (channelId === 'zozo_crew') {
+    pushHandleAndRaw('@zozo_crew');
+    pushHandleAndRaw('عصابة زوزو');
+  }
+  const ids = new Set();
+  for (const c of candidates) {
+    ids.add(computeViewerAnonId(c));
+  }
+  return [...ids];
+}

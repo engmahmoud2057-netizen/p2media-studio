@@ -17,13 +17,19 @@ import { getEmployeeCraftBrief } from "../../_omega-employee-craft-library.js";
 import {
   loadLatestMarwanCompetitorBrief,
   loadLatestSalmaSelfAuditBrief,
+  loadLatestKhalidRetrospectiveBrief,
 } from "../../_omega-competitor-scout.js";
 import { createCorrelationId, getOmegaControlState, OMEGA_CONTRACT_POLICY } from "../../_omega-foundation.js";
 import { sanitizeUntrustedExternalText } from "../../_omega-collective-brain.js";
 import { ARCHITECTURE_KNOWLEDGE_ID, buildCompactArchitectureDigest } from "../../_omega-architecture-registry.js";
 import { getOmegaActivationState } from "../../_omega-live-orchestrator.js";
 import { resolveDualIntelligenceMode } from "../../_omega-dual-intelligence.js";
-import { computeImpressionWeightedCtr, loadLatestSalmaFeedbackForAgents } from "../../_audience-intelligence.js";
+import {
+  computeImpressionWeightedCtr,
+  computeStayedToWatchPct,
+  buildKnownSelfViewerAnonIds,
+  loadLatestSalmaFeedbackForAgents,
+} from "../../_audience-intelligence.js";
 import { loadIndividualEmployeeMemories } from "../../_autonomous-company.js";
 import {
   computeFreshnessClassification,
@@ -44,7 +50,7 @@ export async function buildVerifiedOperationalContextForDecisions(db, env, {
     agt16PsychBrief,
   ] = await Promise.all([
     db.prepare(
-      'SELECT id, name, subscribers, views_28d, watch_hours_28d, avg_pct_viewed, ctr_percent, updated_at FROM creator_channels WHERE id = ?'
+      'SELECT id, name, handle, subscribers, views_28d, watch_hours_28d, avg_pct_viewed, ctr_percent, updated_at FROM creator_channels WHERE id = ?'
     ).bind(channelId).first().catch(() => null),
     db.prepare(
       `SELECT id, title_ar, publish_status, views_count, avg_pct_viewed, created_at
@@ -68,12 +74,17 @@ export async function buildVerifiedOperationalContextForDecisions(db, env, {
         WHERE channel_id = ? ORDER BY created_at DESC LIMIT 3`
     ).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(
-      `SELECT video_id, window_label, views, engaged_views, avg_pct_viewed, subscribers_gained, source, evaluated_at
-         FROM yt_shorts_intelligence WHERE channel_id = ? ORDER BY evaluated_at DESC, views DESC LIMIT 6`
+      `SELECT s.video_id, COALESCE(NULLIF(TRIM(e.title_ar), ''), s.video_id) AS title_ar,
+              s.window_label, s.views, s.engaged_views, s.avg_pct_viewed, s.subscribers_gained, s.source, s.evaluated_at
+         FROM yt_shorts_intelligence s
+         LEFT JOIN creator_episodes e
+           ON e.channel_id = s.channel_id AND e.youtube_video_id = s.video_id
+        WHERE s.channel_id = ?
+        ORDER BY s.evaluated_at DESC, s.views DESC LIMIT 6`
     ).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(
-      `SELECT video_id, viewer_anon_id, comment_text, likes_count, published_at, fetched_at
-         FROM yt_recent_comments WHERE channel_id = ? ORDER BY fetched_at DESC LIMIT 6`
+      `SELECT *
+         FROM yt_recent_comments WHERE channel_id = ? ORDER BY fetched_at DESC LIMIT 14`
     ).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(
       `SELECT id, radar_type, source, signal_kind, observed_vs_predicted, score, payload_json, created_at
@@ -181,20 +192,34 @@ export async function buildVerifiedOperationalContextForDecisions(db, env, {
     })),
     shorts_intelligence_rows: (shortsIntelRes?.results || []).map((s) => ({
       video_id: s.video_id,
+      title_ar: s.title_ar || s.video_id,
       window_label: s.window_label,
       views: classifyMetricValue(s.views, { pendingIfNull: true }),
+      engaged_views: classifyMetricValue(s.engaged_views, { pendingIfNull: true }),
+      stayed_to_watch_pct: computeStayedToWatchPct(s.views, s.engaged_views),
       avg_pct_viewed: classifyMetricValue(s.avg_pct_viewed, { pendingIfNull: true }),
+      subscribers_gained: classifyMetricValue(s.subscribers_gained, { pendingIfNull: true }),
       source: s.source,
       evaluated_at: s.evaluated_at,
     })),
-    recent_audience_comments: (recentCommentsRes?.results || []).map((c) => ({
-      video_id: c.video_id,
-      viewer_anon_id: c.viewer_anon_id,
-      text: c.comment_text,
-      likes: Number(c.likes_count || 0),
-      published_at: c.published_at,
-      fetched_at: c.fetched_at,
-    })),
+    recent_audience_comments: (() => {
+      const selfSet = new Set(buildKnownSelfViewerAnonIds({
+        channelId,
+        channelHandle: ch?.handle || '',
+        channelName: ch?.name || '',
+      }));
+      return (recentCommentsRes?.results || [])
+        .filter((c) => !selfSet.has(String(c?.viewer_anon_id || '')))
+        .slice(0, 6)
+        .map((c) => ({
+          video_id: c.video_id,
+          viewer_anon_id: c.viewer_anon_id,
+          text: c.comment_text,
+          likes: Number(c.likes_count || 0),
+          published_at: c.published_at,
+          fetched_at: c.fetched_at,
+        }));
+    })(),
     institutional_radar_signals: filterRelevantSignalsForChannel(
       (forgeRadarRes?.results || []).map((r) => {
         const p = extractJsonSafe(r.payload_json) || {};
@@ -339,7 +364,7 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
 
   // Relevance-driven cross-layer signal routing (never forces every tool into every employee!)
   const wantsRadar = ['AGT-01', 'AGT-02', 'AGT-04', 'AGT-13', 'AGT-15'].includes(employeeId);
-  const wantsShortsAndComments = ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-07', 'AGT-08', 'AGT-12', 'AGT-13', 'AGT-16'].includes(employeeId);
+  const wantsShortsAndComments = ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-07', 'AGT-08', 'AGT-12', 'AGT-13', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
   const wantsPsychology = ['AGT-01', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-12', 'AGT-15', 'AGT-16'].includes(employeeId);
   const wantsExperiments = ['AGT-01', 'AGT-03', 'AGT-04', 'AGT-11', 'AGT-13', 'AGT-16'].includes(employeeId);
   const wantsSynapse = ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-11', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
@@ -349,9 +374,10 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
   const wantsSeoSignals = ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-08'].includes(employeeId);
 
   const craftBrief = getEmployeeCraftBrief(employeeId, { maxChars: 850 });
-  const [marwanMarketBrief, salmaSelfAuditBrief, liveSeoProbe] = await Promise.all([
+  const [marwanMarketBrief, salmaSelfAuditBrief, khalidRetroBrief, liveSeoProbe] = await Promise.all([
     wantsMarwanMarketBrief ? loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 1120 }).catch(() => null) : Promise.resolve(null),
     wantsMarwanMarketBrief ? loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 600 }).catch(() => null) : Promise.resolve(null),
+    wantsMarwanMarketBrief ? loadLatestKhalidRetrospectiveBrief(db, { channelId, maxChars: 600 }).catch(() => null) : Promise.resolve(null),
     (wantsSeoSignals && ['AGT-01', 'AGT-08'].includes(employeeId) && env?.P2MEDIA_RUNTIME_ENV === 'production')
       ? Promise.race([
           researchLiveTagsAndHashtags(env, {
@@ -383,6 +409,7 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
     `arch:${ARCHITECTURE_KNOWLEDGE_ID}`,
     ...(marwanMarketBrief?.signal_ids || []).map((id) => `radar:${id}`),
     ...(salmaSelfAuditBrief?.signal_ids || []).map((id) => `radar:${id}`),
+    ...(khalidRetroBrief?.signal_ids || []).map((id) => `radar:${id}`),
     ...roleMemories.map((m) => `mem:${m.id}`),
     ...roleDecisions.map((d) => `dec:${d.id}`),
     ...roleSalma.map((f) => `salma:${f.id}`),
@@ -403,6 +430,7 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
     marwan_viral_market_brief: marwanMarketBrief,
     competitor_and_youtube_seo_signals: competitorAndYoutubeSeoSignals,
     salma_channel_self_audit_brief: salmaSelfAuditBrief,
+    khalid_channel_retro_brief: khalidRetroBrief,
     architecture_knowledge: archDigest,
     shared_channel_snapshot: shared ? {
       subscribers: shared.subscribers?.value ?? null,
