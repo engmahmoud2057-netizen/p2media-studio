@@ -58,6 +58,7 @@ import {
   callBackupGeminiEmergency,
   executePinnedArenaGeminiModel,
 } from "../../_infrastructure/providers/gemini-emergency-and-arena-gateway.js";
+import { callOpenRouterEmergency } from "../../_infrastructure/providers/openrouter-emergency-gateway.js";
 import { normalizeBackupCouncilJson, publicCouncilPrompt } from "./dual-prompt-and-context-helpers.js";
 import { executeDualReasoning } from "./execute-dual-reasoning-use-case.js";
 
@@ -692,6 +693,25 @@ async function executePublicNumericTask(db, env = {}, {
     };
     if (!other && (isCouncil || liveWorkday)) {
       other = await tryPaidCouncilOrWorkday();
+    }
+    // Tier 1.5 Independent Provider Failover ($0.00): OpenRouter Free Tier (OPENROUTER_API_KEY)
+    // Absorbs text/JSON bursts when SandBase is degraded so Gemini Backup stays free for Vision/Multimodal QA!
+    const hasOpenRouterKey = Boolean(String(env?.OPENROUTER_API_KEY || '').trim());
+    if (!other && hasOpenRouterKey && (isCouncil || liveWorkday)) {
+      const orCand = await callOpenRouterEmergency(db, env, {
+        prompt: sanitized.text + councilSchemaReminder,
+        channelId,
+        employeeId,
+        capability,
+        maxTokens: isCouncil ? 4096 : 3072,
+        jsonMode: !isWorkdayWorker || draftJson || assignment?.review === true,
+        transformTextFn: isCouncil ? normalizeIfCouncil : null,
+        validateTextFn: (isCouncil && typeof councilParser === 'function')
+          ? (txt) => Boolean(councilParser({ text: txt }, channelId))
+          : null,
+        fetchImpl,
+      }).catch(() => null);
+      if (isUsableBackupCandidate(orCand)) other = orCand;
     }
     // Tier 2 Independent Provider Failover ($0.00): Direct Google Gemini Backup projects (GEMINI_API_KEY_BACKUP / BACKUP_2)
     // Completely breaks single-provider SandBase SPOF at $0.00 without touching primary Vision/TTS GEMINI_API_KEY!

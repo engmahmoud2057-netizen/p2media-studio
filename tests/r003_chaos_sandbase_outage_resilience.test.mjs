@@ -1565,3 +1565,88 @@ test('Chaos #21: Founder Telegram Patience — 6h TTL prevents premature 20m TG_
   const payload = JSON.parse(row.payload_json);
   assert.ok(payload.expires >= beforeMs + 4 * 60 * 60 * 1000, 'Pre-flight Telegram checkpoint must carry >= 4h patience TTL');
 });
+
+test('Chaos #22: OpenRouter Free Emergency Gateway ($0.00) — additive zero-regression failover, rotates :free models on 429/503, reserves budget for Gemini Backup, enforces kill switch & data_collection=deny', async () => {
+  const {
+    OPENROUTER_FREE_EMERGENCY_MODELS,
+    isQualifiedOpenRouterFreeModel,
+    planOpenRouterEmergencyTimeoutMs,
+  } = await import('../functions/_domain/provider/dual-routing-policies.js');
+  const { callOpenRouterEmergency } = await import('../functions/_infrastructure/providers/openrouter-emergency-gateway.js');
+
+  // 1) Pure domain invariants: all configured models are strictly :free ($0.00) and timeout math reserves Gemini Backup headroom
+  assert.ok(Array.isArray(OPENROUTER_FREE_EMERGENCY_MODELS) && OPENROUTER_FREE_EMERGENCY_MODELS.length >= 3);
+  assert.ok(OPENROUTER_FREE_EMERGENCY_MODELS.every((m) => isQualifiedOpenRouterFreeModel(m)));
+  assert.equal(isQualifiedOpenRouterFreeModel('deepseek/deepseek-chat'), false, 'Non-:free paid model must never qualify in free gateway');
+  assert.equal(planOpenRouterEmergencyTimeoutMs(20000, { reserveForGeminiBackupMs: 22000 }), 0, 'Must skip OpenRouter when remaining budget is below Gemini Backup reserve');
+  assert.ok(planOpenRouterEmergencyTimeoutMs(65000, { reserveForGeminiBackupMs: 22000 }) >= 15000);
+
+  const db = createSqliteD1();
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await db.prepare(
+    `INSERT OR REPLACE INTO omega_control_state (id, omega_enabled, kill_switch_active, kill_epoch, updated_at)
+     VALUES ('global', 1, 0, 0, datetime('now'))`
+  ).run();
+
+  // 2) Additive guarantee: when OPENROUTER_API_KEY is absent, returns null with 0 fetch calls
+  let noKeyCalls = 0;
+  const noKeyRes = await callOpenRouterEmergency(db, {}, {
+    prompt: 'اختبار بدون مفتاح',
+    fetchImpl: async () => { noKeyCalls += 1; throw new Error('MUST_NOT_CALL'); },
+  });
+  assert.equal(noKeyRes, null);
+  assert.equal(noKeyCalls, 0);
+
+  // 3) Model rotation on HTTP 429 + data_collection='deny' + zero-cost receipt verification
+  const triedModels = [];
+  let sawDenyPolicy = false;
+  const diag = {};
+  const okRes = await callOpenRouterEmergency(
+    db,
+    { OPENROUTER_API_KEY: 'sk-or-v1-test-fake-key-0000000000000000' },
+    {
+      prompt: 'اكتب ملخص JSON قصير',
+      channelId: 'tamanina_space',
+      employeeId: 'AGT-07',
+      capability: 'production_workday_episode_review',
+      jsonMode: true,
+      diagnosticsOut: diag,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        triedModels.push(body.model);
+        if (body?.provider?.data_collection === 'deny') sawDenyPolicy = true;
+        if (triedModels.length === 1) {
+          return new Response('rate limited', { status: 429 });
+        }
+        return Response.json({
+          id: 'gen-openrouter-verified-123',
+          model: body.model,
+          choices: [{ message: { content: '{"ok":true,"summary_ar":"تم الفحص بنجاح"}' } }],
+          usage: { prompt_tokens: 120, completion_tokens: 45, total_tokens: 165, cost: 0 },
+        });
+      },
+    },
+  );
+  assert.ok(okRes?.ok, 'OpenRouter failover must succeed on second :free model after 429');
+  assert.equal(triedModels.length, 2);
+  assert.equal(sawDenyPolicy, true, 'Must enforce data_collection: deny privacy policy');
+  assert.equal(okRes.provider, 'openrouter_deepseek_free');
+  assert.equal(okRes.provider_response.usage.cost_usd, 0);
+  assert.equal(okRes.provider_response.usage.cost_evidence_source, 'OPENROUTER_FREE_TIER');
+  assert.equal(okRes.provider_response.response_id, 'gen-openrouter-verified-123');
+
+  // 4) Fail-closed on kill_switch_active = 1 (0 outbound calls!)
+  await db.prepare(`UPDATE omega_control_state SET kill_switch_active = 1 WHERE id = 'global'`).run();
+  let killCalls = 0;
+  const killRes = await callOpenRouterEmergency(
+    db,
+    { OPENROUTER_API_KEY: 'sk-or-v1-test-fake-key-0000000000000000' },
+    {
+      prompt: 'اختبار إيقاف طارئ',
+      fetchImpl: async () => { killCalls += 1; throw new Error('MUST_NOT_CALL_ON_KILL_SWITCH'); },
+    },
+  );
+  assert.equal(killRes, null);
+  assert.equal(killCalls, 0);
+});

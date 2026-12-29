@@ -83,6 +83,7 @@ import {
   callDeepSeekProvider,
 } from "../../_infrastructure/providers/sandbase-gateway.js";
 import { callBackupGeminiEmergency } from "../../_infrastructure/providers/gemini-emergency-and-arena-gateway.js";
+import { callOpenRouterEmergency } from "../../_infrastructure/providers/openrouter-emergency-gateway.js";
 
 export async function executeDualReasoning(db, env = {}, {
   prompt,
@@ -386,6 +387,31 @@ export async function executeDualReasoning(db, env = {}, {
       };
       const paidFirst = await tryPaidStudio();
       if (paidFirst) return paidFirst;
+      const hasStudioOpenRouter = Boolean(String(env?.OPENROUTER_API_KEY || '').trim());
+      if (hasStudioOpenRouter) {
+        const orBackup = await callOpenRouterEmergency(db, env, {
+          prompt: cleanPrompt.text,
+          systemPrompt: cleanSystem?.text || '',
+          channelId: cleanChannel,
+          employeeId: canonEmp.id,
+          capability,
+          maxTokens: capability === 'production_workday_episode_release' ? 4096 : 3072,
+          jsonMode,
+          fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
+        }).catch(() => null);
+        if (orBackup?.ok && orBackup.text) {
+          const reason = typeof statusOrReason === 'number' ? 'SANDBASE_HTTP_' + statusOrReason : statusOrReason;
+          const persisted = await writeDualTrace(db, {
+            executionId: traceId, employeeId: canonEmp.id, channelId: cleanChannel,
+            capability, provider: orBackup.provider, model: orBackup.model, responseId: orBackup.provider_response.response_id,
+            latencyMs: orBackup.latency_ms, usage: orBackup.provider_response.usage, failoverTriggered: true,
+            provenanceClass: 'PARTIAL_OMEGA', fallbackReason: `EMERGENCY_OPENROUTER_FREE_AFTER:${reason}`,
+            operatingMode: effectiveOperatingMode, correlationId: corr, llmCalls: attempts() + 1, executed: true,
+          });
+          if (!persisted) return { ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED', trace_id: traceId, correlation_id: corr };
+          return { ...orBackup, failover_triggered: true, failover_reason: `EMERGENCY_OPENROUTER_FREE_AFTER:${reason}`, trace_id: traceId, correlation_id: corr, llm_calls: attempts() + 1 };
+        }
+      }
       if (hasStudioBackupGemini) {
         const gemBackup = await callBackupGeminiEmergency(db, env, {
           prompt: cleanPrompt.text,
@@ -446,7 +472,8 @@ export async function executeDualReasoning(db, env = {}, {
     const dsHealthFirst = await getProviderHealth(db, 'deepseek_free');
     const isStudioTierFirst = ['production_workday_episode_release', 'production_workday_episode_review'].includes(capability) && cleanChannel === 'tamanina_space';
     const hasStudioReserveBackup = Boolean(
-      String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim()
+      String(env?.OPENROUTER_API_KEY || '').trim()
+      || String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim()
       || (String(env?.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true' && String(env?.SANDBASE_API_KEY || '').trim())
     );
     const liveCtxFirst = requestContext();

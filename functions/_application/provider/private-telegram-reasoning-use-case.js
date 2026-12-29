@@ -52,6 +52,7 @@ import {
 } from "../../_infrastructure/d1/dual-state-and-quota-repository.js";
 import { callDeepSeekProvider } from "../../_infrastructure/providers/sandbase-gateway.js";
 import { callBackupGeminiEmergency } from "../../_infrastructure/providers/gemini-emergency-and-arena-gateway.js";
+import { callOpenRouterEmergency } from "../../_infrastructure/providers/openrouter-emergency-gateway.js";
 
 export async function runPrivateTelegramGemini(env, prompt, {
   channelId, correlationId, employeeId, capability = 'telegram_executive_reasoning', userText = '', fetchImpl, model, models = null, thinking, qualification, hosted = false, deadline = inferenceDeadline(),
@@ -314,6 +315,39 @@ export async function runPrivateTelegramGemini(env, prompt, {
     } catch {}
     return null;
   };
+  const hasOpenRouterPrivate = Boolean(String(env?.OPENROUTER_API_KEY || '').trim());
+  const lastOpenRouterDiag = {};
+  const tryOpenRouterPrivateBackup = async (reasonCode, priorCalls) => {
+    if (!hasOpenRouterPrivate) return null;
+    try {
+      const orRes = await callOpenRouterEmergency(env.DB, env, {
+        prompt: clean.text,
+        channelId,
+        employeeId: employeeId || 'AGT-10',
+        capability: 'private_telegram_conversation',
+        maxTokens: 3072,
+        jsonMode: true,
+        fetchImpl,
+        diagnosticsOut: lastOpenRouterDiag,
+      });
+      if (orRes?.ok && orRes.text) {
+        return {
+          calls: priorCalls + 1,
+          text: orRes.text,
+          executionKind: 'QUALIFIED_FALLBACK',
+          metadata: {
+            ...orRes.provider_response,
+            failover_triggered: true,
+            failover_reason: `EMERGENCY_OPENROUTER_FREE_AFTER:${reasonCode}`,
+            ...(deepseekFirstReason ? { deepseek_primary_reason: deepseekFirstReason } : {}),
+            cost_usd: 0,
+            latency_ms: Date.now() - start,
+          },
+        };
+      }
+    } catch {}
+    return null;
+  };
   const tryBackupGeminiPrivateBackup = async (reasonCode, priorCalls) => {
     if (!hasBackupGeminiPrivate) return null;
     try {
@@ -353,7 +387,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
   if (isGeminiVisionOnlyPolicy(env)) {
     const liveCtxVo = requestContext();
     const remVo = liveCtxVo ? (104000 - (Date.now() - liveCtxVo.start)) : null;
-    const hasVoBackup = Boolean(emergencyPaidReady || hasBackupGeminiPrivate || (!strictStrongPrivate && workersAiEmergencyOn));
+    const hasVoBackup = Boolean(emergencyPaidReady || hasOpenRouterPrivate || hasBackupGeminiPrivate || (!strictStrongPrivate && workersAiEmergencyOn));
     const skipSlowVoForReserve = Boolean(liveCtxVo && remVo !== null && remVo < 42000 && hasVoBackup);
     const fb = skipSlowVoForReserve
       ? { skipped_for_fallback: true, calls: 0, reason: 'SANDBASE_SKIPPED_RESERVE_BUDGET' }
@@ -374,6 +408,9 @@ export async function runPrivateTelegramGemini(env, prompt, {
       if (lastPaidAttempted && lastPaidErrorCode !== 'OMEGA_KILL_SWITCH_OR_DISABLED' && lastPaidErrorCode !== 'EMERGENCY_CONTROL_STATE_UNVERIFIED') {
         totalVoCalls += 1;
       }
+      const orVo = await tryOpenRouterPrivateBackup(deepseekFirstReason, totalVoCalls);
+      if (orVo) return orVo;
+      totalVoCalls += Array.isArray(lastOpenRouterDiag.attempts) ? lastOpenRouterDiag.attempts.length : 0;
       const gemVo = await tryBackupGeminiPrivateBackup(deepseekFirstReason, totalVoCalls);
       if (gemVo) return gemVo;
       totalVoCalls += Array.isArray(lastBackupGeminiDiag.attempts) ? lastBackupGeminiDiag.attempts.length : 0;

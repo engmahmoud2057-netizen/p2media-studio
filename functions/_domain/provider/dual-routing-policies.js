@@ -684,6 +684,39 @@ export const DUAL_INTELLIGENCE_CAPABILITIES = Object.freeze([
 export const DUAL_CAPABILITY_SET = new Set(DUAL_INTELLIGENCE_CAPABILITIES);
 
 /**
+ * Curated live OpenRouter `:free` high-capacity models ($0.00 verified, 262K-1M context).
+ * Strictly additive emergency failover lane — never touches primary SandBase routing when key is absent.
+ */
+export const OPENROUTER_FREE_EMERGENCY_MODELS = Object.freeze([
+  'z-ai/glm-5.3:free',
+  'google/gemma-4-31b-it:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'nvidia/nemotron-3.5-lightning:free',
+]);
+
+export function isQualifiedOpenRouterFreeModel(model) {
+  const m = String(model || '').trim();
+  return Boolean(m && m.endsWith(':free') && /^[a-z0-9_./~-]+:free$/i.test(m));
+}
+
+/**
+ * Budget-aware timeout slicer for OpenRouter Free emergency attempts.
+ * Always reserves >= reserveForGeminiBackupMs for independent Gemini Backup when configured
+ * so OpenRouter can never starve Gemini Backup or hit the 104s Cloudflare Worker ceiling.
+ */
+export function planOpenRouterEmergencyTimeoutMs(budgetLeftMs, {
+  reserveForGeminiBackupMs = 22000,
+  minAttemptMs = 7000,
+  maxAttemptMs = 26000,
+} = {}) {
+  const left = Number(budgetLeftMs);
+  if (!Number.isFinite(left) || left <= 0) return 0;
+  const available = left - Math.max(0, Number(reserveForGeminiBackupMs || 0));
+  if (available < minAttemptMs) return 0;
+  return Math.min(maxAttemptMs, Math.max(minAttemptMs, Math.floor(available)));
+}
+
+/**
  * Shared typed entry point for all Phases 1-11 capabilities (Collective Brain, Curiosity,
  * Creative Evolution, Artificial Scientist, Recursive Meta-Learning, SYNAPSE, FRACTAL, Continuous Assurance).
  */

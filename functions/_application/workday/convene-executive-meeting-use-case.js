@@ -83,6 +83,9 @@ import { probeLiveCapabilities } from "../../_infrastructure/providers/live-capa
 import { syncLiveYouTubeChannelStats } from "../../_infrastructure/youtube/channel-stats-sync.js";
 import { parsePublicCouncilDecision } from "./council-decision-parser.js";
 import {
+  isQualifiedOpenRouterFreeModel,
+} from "../../_domain/provider/dual-routing-policies.js";
+import {
   SHORTS_ONLY_POLICY,
   enforceShortsOnly2PerDayPolicy,
   describePinnedCouncilFailure,
@@ -361,10 +364,18 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       && receipt.usage?.cost_usd===0
       && receipt.usage?.cost_evidence_source==='GOOGLE_GEMINI_BACKUP_FREE_TIER'
       && result.prior_trace_id;
-    if ((!geminiPrimary && !deepseekSecondary && !protectedCouncil && !emergencyPaidCouncil && !geminiBackupCouncil) || result.provider !== receipt.provider
+    const openRouterBackupCouncil=(scheduled || founderFollowup) && result.scheduled_backup===true && result.failover_triggered===true
+      && receipt?.provider==='openrouter_deepseek_free'
+      && isQualifiedOpenRouterFreeModel(receipt.model)
+      && receipt.provider_returned===true
+      && receipt.usage?.cost_usd===0
+      && receipt.usage?.cost_evidence_source==='OPENROUTER_FREE_TIER'
+      && result.prior_trace_id;
+    if ((!geminiPrimary && !deepseekSecondary && !protectedCouncil && !emergencyPaidCouncil && !geminiBackupCouncil && !openRouterBackupCouncil) || result.provider !== receipt.provider
         || result.model !== receipt.model || (!emergencyPaidCouncil && receipt.usage?.cost_usd !== 0) || !result.trace_id
         || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '') || containsCredentialPattern(receipt.response_id)
         || receipt.response_id === env.SANDBASE_API_KEY
+        || receipt.response_id === env.OPENROUTER_API_KEY
         || receipt.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY
         || receipt.response_id === env.GEMINI_API_KEY_BACKUP
         || receipt.response_id === env.GEMINI_API_KEY_BACKUP_2) return blocked('COUNCIL_PUBLIC_RECEIPT_UNVERIFIED');
@@ -417,8 +428,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       provenance: { model: result.model, provider: receipt.provider, response_id: receipt.response_id,
         trace_id: result.trace_id, cost_usd: emergencyPaidCouncil ? receipt.usage.cost_usd : 0, llm_calls: result.llm_calls,
         ...(result.resumed_public_council ? { source_snapshot_refreshed: true } : {}),
-        ...(protectedCouncil || emergencyPaidCouncil || geminiBackupCouncil ? { prior_trace_id: result.prior_trace_id, failover_reason: result.failover_reason } : {}),
-        routing: emergencyPaidCouncil ? 'EMERGENCY_PAID_SANDBASE' : geminiBackupCouncil ? 'EMERGENCY_BACKUP_GEMINI_FREE' : protectedCouncil?'PROTECTED_WORKERS_AI':receipt.provider==='runcrate'?'RUNCRATE_FREE':result.resumed_public_council ? 'RESUMED_WITH_DEEPSEEK' : geminiPrimary ? 'GEMINI_PRIMARY'
+        ...(protectedCouncil || emergencyPaidCouncil || geminiBackupCouncil || openRouterBackupCouncil ? { prior_trace_id: result.prior_trace_id, failover_reason: result.failover_reason } : {}),
+        routing: emergencyPaidCouncil ? 'EMERGENCY_PAID_SANDBASE' : openRouterBackupCouncil ? 'EMERGENCY_OPENROUTER_FREE' : geminiBackupCouncil ? 'EMERGENCY_BACKUP_GEMINI_FREE' : protectedCouncil?'PROTECTED_WORKERS_AI':receipt.provider==='runcrate'?'RUNCRATE_FREE':result.resumed_public_council ? 'RESUMED_WITH_DEEPSEEK' : geminiPrimary ? 'GEMINI_PRIMARY'
           : result.gemini_skipped_cooldown ? 'DEEPSEEK_AFTER_GEMINI_COOLDOWN'
             : result.gemini_skipped_reason ? 'DEEPSEEK_WITHOUT_GEMINI_ATTEMPT' : 'GEMINI_TO_DEEPSEEK',
         ...(result.gemini_skipped_reason ? { gemini_skipped_reason: result.gemini_skipped_reason } : {}),
