@@ -1652,3 +1652,75 @@ test('Chaos #22: OpenRouter Free Emergency Gateway ($0.00) — additive zero-reg
   assert.equal(killRes, null);
   assert.equal(killCalls, 0);
 });
+
+test('Chaos #23: Telegram Executive Tools (inspect_shorts_performance & inspect_audience_comments) join Arabic episode titles, compute engaged_view_ratio_pct + full-sample highlights, fit >=8 rows under 3200B cap, and filter self-comments', async () => {
+  const { EXECUTIVE_TOOL_REGISTRY } = await import('../functions/_omega-executive-tools.js');
+  const { compactToolResultForSynthesis } = await import('../functions/_domain/tools/executive-tool-policies.js');
+  const { ensureAudienceIntelligenceTables } = await import('../functions/_infrastructure/youtube/youtube-analytics-gateway.js');
+
+  const db = createSqliteD1();
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await ensureAudienceIntelligenceTables(db);
+  await db.prepare(
+    `UPDATE creator_channels SET handle = '@tamen94', name = 'مساحة طمأنينة' WHERE id = 'tamanina_space'`
+  ).run();
+
+  const samples = [
+    ['EP-T1', 'D5ns1bN5AEI', 'ثانيتين سكوت… أنقذوا البيت', 845, 239, 11, 37.3],
+    ['EP-T2', 'gsWqjmnSsLw', 'اللي في ضهر الكرسي… محدش بيشوفه', 440, 162, 20, 54.66],
+    ['EP-T3', '7dzbeIdv7VE', 'لما الفقد يوجعك… شوف تدبير ربنا', 326, 148, 23, 48.02],
+    ['EP-T4', '3Eh7mU9h5bc', 'عمرك سألت نفسك ليه قلبك مش بيهدى؟', 1142, 380, 20, 46.44],
+    ['EP-T5', 'aH8tGwIqbtw', 'حاسس إن الطرق كلها مقفولة؟', 476, 103, 20, 35.14],
+    ['EP-T6', 'ZiD6Vm_qVM4', 'علبة قديمة… خدت مكان في قلبي', 306, 69, 11, 50.02],
+    ['EP-T7', 'ZB1835Dyh_0', 'ليه بنخاف من الفقد في برد الشتاء؟', 273, 91, 23, 40.04],
+    ['EP-T8', 'r0Z_zW8ubws', 'ليه بكرة لسه مش باين له ملامح؟', 232, 60, 14, 32.63],
+    ['EP-T9', 'mpxTQmw-d38', 'الطابور مش عقاب… ده توقيت', 252, 130, 25, 58.1],
+  ];
+  for (const [epId, vid, title, views, engaged, dur, avp] of samples) {
+    await db.prepare(
+      `INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, youtube_video_id, views_count, avg_pct_viewed, created_at, updated_at)
+       VALUES (?, 'tamanina_space', 'short', ?, 'هوك', 'وصف', '{}', '{}', '{}', 'published_youtube_verified', ?, ?, ?, '2026-12-28T10:00:00Z', '2026-12-28T10:00:00Z')`
+    ).bind(epId, title, vid, views, avp).run();
+    await db.prepare(
+      `INSERT INTO yt_shorts_intelligence (id, channel_id, video_id, window_label, views, engaged_views, avg_view_duration_sec, avg_pct_viewed, retention_curve_json, traffic_sources_json, source, evaluated_at)
+       VALUES (?, 'tamanina_space', ?, 'rolling_28d', ?, ?, ?, ?, '[]', '[]', 'youtube_analytics_v2', '2026-12-28T20:00:00Z')`
+    ).bind(`SI-${vid}`, vid, views, engaged, dur, avp).run();
+  }
+
+  const shortsRes = await EXECUTIVE_TOOL_REGISTRY.inspect_shorts_performance.execute(
+    { db, channelId: 'tamanina_space' },
+    { limit: 15 },
+  );
+  assert.equal(shortsRes.ok, true);
+  assert.equal(shortsRes.data.sample_size, 9);
+  const weakRow = shortsRes.data.shorts_intelligence_rows.find((r) => r.video_id === 'D5ns1bN5AEI');
+  assert.equal(weakRow?.title_ar, 'ثانيتين سكوت… أنقذوا البيت', 'Must join Arabic episode title');
+  assert.equal(weakRow?.engaged_view_ratio_pct, 28.3, 'Must compute engaged_views / views %');
+  assert.equal(shortsRes.data.highlights?.best_retention_video?.title_ar, 'الطابور مش عقاب… ده توقيت');
+  assert.equal(shortsRes.data.highlights?.highest_views_video?.title_ar, 'عمرك سألت نفسك ليه قلبك مش بيهدى؟');
+
+  // Even after compactToolResultForSynthesis (strict 3200B budget), >=8 rows + full highlights must survive intact!
+  const compacted = compactToolResultForSynthesis({ tool: 'inspect_shorts_performance', ...shortsRes });
+  assert.ok(compacted.data.highlights?.best_retention_video?.title_ar, 'Highlights must survive compaction intact');
+  assert.ok(compacted.data.shorts_intelligence_rows.length >= 8, `Expected >=8 compacted rows with titles, got ${compacted.data.shorts_intelligence_rows.length}`);
+
+  // inspect_audience_comments must exclude channel self-comments (@Tamen94 / viewer_73b33c) and join title_ar
+  await db.prepare(`CREATE TABLE IF NOT EXISTS yt_recent_comments (
+    id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, video_id TEXT NOT NULL, viewer_anon_id TEXT NOT NULL,
+    comment_text TEXT NOT NULL, likes_count INTEGER DEFAULT 0, published_at TEXT, fetched_at TEXT NOT NULL
+  )`).run();
+  await db.prepare(
+    `INSERT INTO yt_recent_comments (id, channel_id, video_id, viewer_anon_id, comment_text, likes_count, published_at, fetched_at)
+     VALUES
+     ('c_self', 'tamanina_space', 'D5ns1bN5AEI', 'viewer_73b33c', 'تعليق القناة المثبت الذاتي', 1, '2026-12-28T12:00:00Z', '2026-12-28T12:05:00Z'),
+     ('c_human', 'tamanina_space', 'D5ns1bN5AEI', 'viewer_real99', 'ربنا يطمن قلوبنا جميعاً', 5, '2026-12-28T13:00:00Z', '2026-12-28T13:05:00Z')`
+  ).run();
+  const cmtRes = await EXECUTIVE_TOOL_REGISTRY.inspect_audience_comments.execute(
+    { db, env: {}, channelId: 'tamanina_space' },
+    { limit: 15 },
+  );
+  assert.equal(cmtRes.data.sample_size, 1, 'inspect_audience_comments must filter out channel self-comments');
+  assert.equal(cmtRes.data.self_comments_filtered, 1);
+  assert.equal((cmtRes.data.recent_comments || cmtRes.data.comments)[0].title_ar, 'ثانيتين سكوت… أنقذوا البيت');
+});

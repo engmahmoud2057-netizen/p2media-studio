@@ -23,6 +23,8 @@ import {
   listVerifiedFractalSkills,
 } from '../../_omega-fractal-engine.js';
 import {
+  buildKnownSelfViewerAnonIds,
+  computeStayedToWatchPct,
   syncYouTubeAudienceComments,
 } from '../../_audience-intelligence.js';
 import {
@@ -41,40 +43,84 @@ export const INTELLIGENCE_AND_DELEGATION_TOOLS = {
     layer: 'L9+L12',
     mode: 'read_live',
     allowed_on_paused: true,
-    description: 'READ_ONLY Evidence-First inspection of per-video yt_shorts_intelligence rows (views, avg_pct_viewed, retention_curve / audienceWatchRatio, insightTrafficSourceType). Strictly forbids unbacked claims when sample_size = 0. Optional args: {"limit":15}.',
+    description: 'READ_ONLY Evidence-First inspection of per-video yt_shorts_intelligence rows joined with Arabic episode titles (title_ar), views, engaged_views, engaged_view_ratio_pct, avg_pct_viewed, full-sample highlights, and optional official Studio CSV stayed_to_watch_pct. Strictly forbids unbacked claims when sample_size = 0. Optional args: {"limit":15}.',
     async execute({ db, channelId }, args = {}) {
       const limit = Math.min(30, Math.max(1, Number(args.limit || 15)));
-      const res = await db.prepare(`
-        SELECT video_id, window_label, views, engaged_views, avg_view_duration_sec, avg_pct_viewed,
-               retention_curve_json, traffic_sources_json, shares, comments, subscribers_gained,
-               thumbnail_impressions, impression_weighted_ctr, stayed_to_watch_pct, evaluated_at
-        FROM yt_shorts_intelligence
-        WHERE channel_id = ?
-        ORDER BY evaluated_at DESC, views DESC
+      let res = await db.prepare(`
+        SELECT s.video_id,
+               COALESCE(NULLIF(TRIM(e.title_ar), ''), s.video_id) AS title_ar,
+               s.window_label, s.views, s.engaged_views, s.avg_view_duration_sec, s.avg_pct_viewed,
+               s.retention_curve_json, s.traffic_sources_json, s.shares, s.comments, s.subscribers_gained,
+               s.thumbnail_impressions, s.impression_weighted_ctr, s.stayed_to_watch_pct, s.evaluated_at
+        FROM yt_shorts_intelligence s
+        LEFT JOIN creator_episodes e
+          ON e.channel_id = s.channel_id AND e.youtube_video_id = s.video_id
+        WHERE s.channel_id = ?
+        ORDER BY s.views DESC, s.evaluated_at DESC
         LIMIT ?
-      `).bind(channelId, limit).all().catch(() => ({ results: [] }));
-      const rows = (res?.results || []).map((r) => {
-        const retentionCurve = extractJsonSafe(r.retention_curve_json) || [];
-        const trafficSources = extractJsonSafe(r.traffic_sources_json) || [];
-        return {
-          video_id: r.video_id,
-          window_label: r.window_label,
+      `).bind(channelId, limit).all().catch(() => null);
+      if (!res) {
+        res = await db.prepare(`
+          SELECT video_id, window_label, views, engaged_views, avg_view_duration_sec, avg_pct_viewed,
+                 retention_curve_json, traffic_sources_json, shares, comments, subscribers_gained,
+                 thumbnail_impressions, impression_weighted_ctr, stayed_to_watch_pct, evaluated_at
+          FROM yt_shorts_intelligence
+          WHERE channel_id = ?
+          ORDER BY views DESC, evaluated_at DESC
+          LIMIT ?
+        `).bind(channelId, limit).all().catch(() => ({ results: [] }));
+      }
+      const seenVid = new Set();
+      const rows = [];
+      for (const r of (res?.results || [])) {
+        const vid = String(r.video_id || '').trim();
+        if (!vid || seenVid.has(vid)) continue;
+        seenVid.add(vid);
+        const retentionCurve = extractJsonSafe(r.retention_curve_json);
+        const trafficSources = extractJsonSafe(r.traffic_sources_json);
+        const engagedRatioPct = computeStayedToWatchPct(r.views, r.engaged_views);
+        const compactRow = {
+          video_id: vid,
+          title_ar: String(r.title_ar || vid).trim().slice(0, 68),
           views: r.views,
           engaged_views: r.engaged_views,
-          avg_view_duration_sec: r.avg_view_duration_sec,
+          engaged_view_ratio_pct: engagedRatioPct,
           avg_pct_viewed: r.avg_pct_viewed,
-          audience_watch_ratio_points: Array.isArray(retentionCurve) ? retentionCurve.slice(0, 6) : [],
-          insight_traffic_source_types: Array.isArray(trafficSources) ? trafficSources : [],
-          shares: r.shares,
-          comments: r.comments,
-          subscribers_gained: r.subscribers_gained,
-          thumbnail_impressions: r.thumbnail_impressions,
-          impression_weighted_ctr: r.impression_weighted_ctr,
-          stayed_to_watch_pct: r.stayed_to_watch_pct,
-          evaluated_at: r.evaluated_at,
+          avg_sec: r.avg_view_duration_sec,
+          ...(r.impression_weighted_ctr != null ? { ctr_pct: r.impression_weighted_ctr } : {}),
+          ...(r.thumbnail_impressions ? { impressions: r.thumbnail_impressions } : {}),
+          ...(r.stayed_to_watch_pct != null ? { stayed_to_watch_pct: r.stayed_to_watch_pct } : {}),
+          ...(r.subscribers_gained ? { subs: r.subscribers_gained } : {}),
+          ...(r.shares ? { shares: r.shares } : {}),
+          ...(Array.isArray(retentionCurve) && retentionCurve.length ? { audience_watch_ratio_points: retentionCurve.slice(0, 4) } : {}),
+          ...(Array.isArray(trafficSources) && trafficSources.length ? { insight_traffic_source_types: trafficSources.slice(0, 3) } : {}),
         };
-      });
+        rows.push(compactRow);
+      }
       const sampleSize = rows.length;
+      const withViews = rows.filter((r) => Number(r.views || 0) > 0);
+      const withAvp = withViews.filter((r) => Number.isFinite(Number(r.avg_pct_viewed)) && Number(r.avg_pct_viewed) > 0);
+      const withEngagedRatio = withViews.filter((r) => r.engaged_view_ratio_pct !== null);
+      const pickBrief = (r) => r ? {
+        video_id: r.video_id,
+        title_ar: r.title_ar,
+        views: r.views,
+        avg_pct_viewed: r.avg_pct_viewed,
+        engaged_view_ratio_pct: r.engaged_view_ratio_pct,
+        avg_sec: r.avg_sec,
+      } : null;
+      const bestRet = withAvp.length ? [...withAvp].sort((a, b) => Number(b.avg_pct_viewed) - Number(a.avg_pct_viewed))[0] : null;
+      const worstRet = withAvp.length >= 2 ? [...withAvp].sort((a, b) => Number(a.avg_pct_viewed) - Number(b.avg_pct_viewed))[0] : null;
+      const highestViews = withViews.length ? [...withViews].sort((a, b) => Number(b.views) - Number(a.views))[0] : null;
+      const highlights = sampleSize > 0 ? {
+        avg_pct_viewed: withAvp.length ? Number((withAvp.reduce((s, r) => s + Number(r.avg_pct_viewed), 0) / withAvp.length).toFixed(1)) : null,
+        avg_engaged_view_ratio_pct: withEngagedRatio.length ? Number((withEngagedRatio.reduce((s, r) => s + Number(r.engaged_view_ratio_pct), 0) / withEngagedRatio.length).toFixed(1)) : null,
+        studio_csv_stayed_to_watch_available: rows.some((r) => r.stayed_to_watch_pct != null),
+        best_retention_video: pickBrief(bestRet),
+        worst_retention_video: pickBrief(worstRet),
+        highest_views_video: pickBrief(highestViews),
+      } : null;
+
       return {
         ok: true,
         data: {
@@ -82,10 +128,11 @@ export const INTELLIGENCE_AND_DELEGATION_TOOLS = {
           sample_size: sampleSize,
           evidence_first_rule: true,
           evidence_empty_no_claims_allowed: sampleSize === 0,
+          highlights,
           shorts_intelligence_rows: rows,
         },
         summary_ar: sampleSize > 0
-          ? `تمت قراءة ${sampleSize} صفًا موثّقًا من yt_shorts_intelligence (الاحتفاظ audienceWatchRatio ومصادر الزيارات insightTrafficSourceType).`
+          ? `تمت قراءة ${sampleSize} فيديو موثّقاً بالعناوين العربية الكاملة من yt_shorts_intelligence (أعلى احتفاظ: «${bestRet?.title_ar || '—'}» ${bestRet?.avg_pct_viewed ?? '—'}% | أضعف احتفاظ: «${worstRet?.title_ar || '—'}» ${worstRet?.avg_pct_viewed ?? '—'}%).`
           : 'لا توجد صفوف موثّقة في yt_shorts_intelligence حالياً (sample_size=0) — ممنوع تقديم أي استنتاجات رقمية غير مدعومة ببيانات.',
       };
     },
@@ -97,35 +144,68 @@ export const INTELLIGENCE_AND_DELEGATION_TOOLS = {
     layer: 'L9+L12',
     mode: 'read_live',
     allowed_on_paused: true,
-    description: 'READ_ONLY Evidence-First inspection of PII-stripped, prompt-injection-sanitized recent audience comments from yt_recent_comments (auto-syncs top-10 published videos via YouTube Data API when empty or refresh=true; never replies to comments). Optional args: {"limit":15,"refresh":false}.',
+    description: 'READ_ONLY Evidence-First inspection of PII-stripped, prompt-injection-sanitized recent human viewer comments from yt_recent_comments joined with Arabic episode titles (excludes channel self-comments; auto-syncs top-10 published videos via YouTube Data API when empty or refresh=true; never replies to comments). Optional args: {"limit":15,"refresh":false}.',
     async execute({ db, env, channelId }, args = {}) {
       const limit = Math.min(25, Math.max(1, Number(args.limit || 15)));
-      const loadComments = async () => (await db.prepare(`
-        SELECT id, video_id, viewer_anon_id, comment_text, likes_count, published_at, fetched_at
-        FROM yt_recent_comments
-        WHERE channel_id = ?
-        ORDER BY published_at DESC, fetched_at DESC, likes_count DESC
-        LIMIT ?
-      `).bind(channelId, limit).all().catch(() => ({ results: [] })))?.results || [];
+      const chMeta = await db.prepare('SELECT handle, name FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
+      const selfAnonSet = new Set(buildKnownSelfViewerAnonIds({
+        channelId,
+        channelHandle: chMeta?.handle || '',
+        channelName: chMeta?.name || '',
+      }));
+      const loadComments = async () => {
+        let q = await db.prepare(`
+          SELECT c.id, c.video_id, COALESCE(NULLIF(TRIM(e.title_ar), ''), c.video_id) AS title_ar,
+                 c.viewer_anon_id, c.comment_text, c.likes_count, c.published_at, c.fetched_at
+          FROM yt_recent_comments c
+          LEFT JOIN creator_episodes e
+            ON e.channel_id = c.channel_id AND e.youtube_video_id = c.video_id
+          WHERE c.channel_id = ?
+          ORDER BY c.published_at DESC, c.fetched_at DESC, c.likes_count DESC
+          LIMIT ?
+        `).bind(channelId, limit * 2).all().catch(() => null);
+        if (!q) {
+          q = await db.prepare(`
+            SELECT id, video_id, viewer_anon_id, comment_text, likes_count, published_at, fetched_at
+            FROM yt_recent_comments
+            WHERE channel_id = ?
+            ORDER BY published_at DESC, fetched_at DESC, likes_count DESC
+            LIMIT ?
+          `).bind(channelId, limit * 2).all().catch(() => ({ results: [] }));
+        }
+        return q?.results || [];
+      };
 
-      let rows = await loadComments();
+      let rawRows = await loadComments();
       let syncDiagnostics = null;
-      const shouldRefresh = Boolean(args.refresh === true || (rows.length === 0 && env && (env.YOUTUBE_API_KEY || env.GEMINI_YOUTUBE_API_KEY || env.GOOGLE_API_KEY || env.TAMANINA_YOUTUBE_REFRESH_TOKEN || env.YOUTUBE_REFRESH_TOKEN)));
+      const shouldRefresh = Boolean(args.refresh === true || (rawRows.length === 0 && env && (env.YOUTUBE_API_KEY || env.GEMINI_YOUTUBE_API_KEY || env.GOOGLE_API_KEY || env.TAMANINA_YOUTUBE_REFRESH_TOKEN || env.YOUTUBE_REFRESH_TOKEN)));
       if (shouldRefresh && env) {
         syncDiagnostics = await syncYouTubeAudienceComments(env, {
           channelId,
           maxVideos: 10,
           maxPagesPerVideo: 3,
         }).catch((e) => ({ ok: false, status: 'COMMENTS_SYNC_ERROR', errors: [{ reason: 'EXCEPTION', message: String(e?.message || e).slice(0, 140) }] }));
-        rows = await loadComments();
+        rawRows = await loadComments();
+      }
+
+      let selfCommentsFiltered = 0;
+      const rows = [];
+      for (const c of rawRows) {
+        if (selfAnonSet.has(String(c?.viewer_anon_id || ''))) {
+          selfCommentsFiltered += 1;
+          continue;
+        }
+        rows.push(c);
+        if (rows.length >= limit) break;
       }
 
       const { sanitizeUntrustedForgeSignal } = await import("../../_omega-forge-core.js");
       const comments = rows.map((c) => {
-        const clean = sanitizeUntrustedForgeSignal(c.comment_text, { maxLen: 260 });
+        const clean = sanitizeUntrustedForgeSignal(c.comment_text, { maxLen: 220 });
         return {
           id: c.id,
           video_id: c.video_id,
+          ...(c.title_ar ? { title_ar: String(c.title_ar).slice(0, 68) } : {}),
           viewer_anon_id: c.viewer_anon_id,
           text: clean.sanitized,
           likes: Number(c.likes_count || 0),
@@ -143,6 +223,7 @@ export const INTELLIGENCE_AND_DELEGATION_TOOLS = {
         data: {
           channel_id: channelId,
           sample_size: sampleSize,
+          self_comments_filtered: selfCommentsFiltered,
           evidence_first_rule: true,
           evidence_empty_no_claims_allowed: sampleSize === 0,
           recent_comments: comments,

@@ -114,7 +114,7 @@ export function compactToolResultForSynthesis(toolRes = {}) {
     const raw = JSON.stringify(toolRes.data);
     const TOTAL_CAP = 3200;
     const KEY_CAP = 800;
-    const ARRAY_KEY_CAP = 1400;
+    const ARRAY_KEY_CAP = 2100;
     if (raw.length <= TOTAL_CAP) {
       base.data = toolRes.data;
     } else if (typeof toolRes.data === 'object' && !Array.isArray(toolRes.data)) {
