@@ -29,8 +29,14 @@ export function verseChoice(channel, item, parse) {
 // The release claim owns the retry budget. A completed episode is never reopened.
 export const MAX_REVISIONS = 3;
 
+function effectiveRevisionAttempts(record) {
+  return Number.isInteger(record?.revision_attempts)
+    ? record.revision_attempts
+    : Number(record?.attempts || 0);
+}
+
 export function revisionCode(result) {
-  if (result?.error?.terminal || Number(result?.attempts || 0) >= MAX_REVISIONS) return null;
+  if (result?.error?.terminal || effectiveRevisionAttempts(result) >= MAX_REVISIONS) return null;
   if (result?.code === 'ANTI_REPETITION_BLOCKED'
       && result.reasons?.some(r => /^REPEATED_(?:VERSE|TOPIC)_(?:14|30)D:/.test(r))) return result.code;
   if (['COUNCIL_AYAH_LOCK','REJECT_IDEA','STUDIO_STEP_INTERRUPTED','MISSING_SURAH_AYAH_REF','VERSE_MODE_CONFLICT','UNVERIFIED_RECITATION','AGT07_REVISION_REQUIRED','SHARIA_REVIEW_REJECTED'].includes(result?.code)) return result.code;
@@ -114,16 +120,27 @@ export function eligibleStudioRevision(status, prior, slot, { allowPersistentTra
       && Number.isInteger(prior?.attempts) && prior.attempts >= 0 && prior.attempts < MAX_REVISIONS) {
     return true;
   }
+  // Bounded ONE-SHOT recovery when pre-draft transient interruptions (timeouts/503s -> STUDIO_STEP_INTERRUPTED)
+  // exhausted `attempts >= MAX_REVISIONS` BEFORE AGT-04 ever received a real content revision round after AGT-07.
+  // Never reopens HARD_HOLD, REJECT_IDEA, BILLING_BLOCKED, or already-recovered slots.
+  if (allowPersistentTransient && status === 'COMPLETED_REJECTED'
+      && prior?.slot === slot
+      && errCode === 'AGT07_REVISION_REQUIRED'
+      && prior?.initial_rejection?.code === 'STUDIO_STEP_INTERRUPTED'
+      && !prior?.transient_starvation_recovered) {
+    return true;
+  }
   if (prior?.error?.terminal) return false;
   // Resume the saved third draft for review only. Never grant a fourth writer call.
-  if (Number(prior?.attempts)>=MAX_REVISIONS) return status==='RETRYABLE_ERROR' && prior.slot===slot
-    && prior.attempts===MAX_REVISIONS && prior.failure==='REVIEW_DEFERRED' && prior.checkpoint?.resumeCount<2
+  const revAttempts = effectiveRevisionAttempts(prior);
+  if (revAttempts >= MAX_REVISIONS) return status==='RETRYABLE_ERROR' && prior.slot===slot
+    && revAttempts===MAX_REVISIONS && prior.failure==='REVIEW_DEFERRED' && prior.checkpoint?.resumeCount<2
     && Boolean(prior.checkpoint?.draft && prior.checkpoint?.episode);
   if (['RETRYABLE_TIMEOUT','RETRYABLE_ERROR','ABANDONED_STALE_LOCK'].includes(status) && prior?.slot===slot && prior?.code==='STUDIO_STEP_INTERRUPTED')
     return Number.isInteger(prior.attempts) && prior.attempts>=0;
   if (status==='ABANDONED_STALE_LOCK') {
     return prior?.slot===slot && Number.isInteger(prior.attempts)
-      && prior.attempts>0 && prior.attempts<MAX_REVISIONS
+      && prior.attempts>0 && revAttempts<MAX_REVISIONS
       && Boolean(revisionCode(prior.initial_rejection));
   }
   return ['COMPLETED_REJECTED','FAILED_RETRYABLE'].includes(status) && Boolean(revisionCode(prior));
@@ -297,9 +314,47 @@ export function planVerdicts(plan={},tasks=[]) {
 
 export function resumeData(prior,slot,reviews) {
   const same=Boolean(prior.checkpoint?.draft) && prior.checkpoint.resumeCount<2;
-  return {slot, attempts:same?prior.attempts:Number(prior.attempts||0)+1,
-    initial_rejection:prior.initial_rejection||{code:prior.code,reasons:prior.reasons},
-    notes:[...new Set([...reviews,...(prior.notes||[])])], references:prior.references||[],
-    code:prior.code||prior.initial_rejection?.code,reasons:prior.reasons||[],
-    ...(same?{checkpoint:{...prior.checkpoint,resumeCount:prior.checkpoint.resumeCount+1}}:{})};
+  const starvedRecovery = Boolean(
+    !same
+    && prior?.error?.terminal
+    && prior?.code === 'AGT07_REVISION_REQUIRED'
+    && prior?.initial_rejection?.code === 'STUDIO_STEP_INTERRUPTED'
+    && !prior?.transient_starvation_recovered
+  );
+  if (starvedRecovery) {
+    return {
+      slot,
+      attempts: 1,
+      revision_attempts: 0,
+      transient_starvation_recovered: true,
+      initial_rejection: { code: 'TRANSIENT_STARVATION_RECOVERY', prior_attempts: Number(prior?.attempts || 0) },
+      notes: [...new Set(reviews)],
+      references: prior.references || [],
+      code: 'TRANSIENT_STARVATION_RECOVERY',
+      reasons: [],
+    };
+  }
+  const priorCode = String(prior?.failure || prior?.code || '');
+  const priorTransientOnly = Boolean(
+    !same
+    && !prior?.checkpoint?.draft
+    && TRANSIENT_PERSISTENT_CODES.has(priorCode)
+    && !['AGT07_REVISION_REQUIRED', 'SHARIA_REVIEW_REJECTED', 'ANTI_REPETITION_BLOCKED', 'REJECT_IDEA'].includes(String(prior?.code || ''))
+  );
+  const prevRevAttempts = Number.isInteger(prior?.revision_attempts)
+    ? prior.revision_attempts
+    : (priorTransientOnly ? 0 : Number(prior?.attempts || 0));
+  const nextRevAttempts = same || priorTransientOnly ? prevRevAttempts : prevRevAttempts + 1;
+  return {
+    slot,
+    attempts: same ? prior.attempts : Number(prior.attempts || 0) + 1,
+    revision_attempts: nextRevAttempts,
+    ...(prior?.transient_starvation_recovered ? { transient_starvation_recovered: true } : {}),
+    initial_rejection: prior.initial_rejection || { code: prior.code, reasons: prior.reasons },
+    notes: [...new Set([...reviews, ...(prior.notes || [])])],
+    references: prior.references || [],
+    code: prior.code || prior.initial_rejection?.code,
+    reasons: prior.reasons || [],
+    ...(same ? { checkpoint: { ...prior.checkpoint, resumeCount: prior.checkpoint.resumeCount + 1 } } : {}),
+  };
 }

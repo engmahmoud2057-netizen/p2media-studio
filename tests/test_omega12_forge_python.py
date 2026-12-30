@@ -469,6 +469,49 @@ class TestOmega12ForgePython(unittest.TestCase):
             3,
         )
 
+    def test_short_has_closing_honors_organic_multi_scene_prayer_and_rejects_prayerless_legacy(self):
+        """Sync studio/render_episode.py short_has_closing with functions/_short-closing.js organic prayer weaving."""
+        from studio import render_episode as studio_render
+
+        # Organic Prophet prayer woven naturally into Scene 2 of a 3-scene Short MUST pass
+        organic_ep = {
+            "format": "short",
+            "script": {
+                "scenes": [
+                    {"voiceover": "تليفونك بيرن طول اليوم… بس قلبك ساكت ليه؟"},
+                    {"voiceover": "صلِّ على النبي في قلبك لحظة… وهتحس بفرق عجيب."},
+                    {"voiceover": "سيب الشاشة دقيقة النهاردة وارجع لنفسك."},
+                ]
+            },
+        }
+        self.assertTrue(studio_render.short_has_closing(organic_ep))
+
+        # Legacy 4-scene Short (like EP-DAD0A398) with ZERO Prophet prayer anywhere MUST still fail
+        legacy_missing_prayer = {
+            "format": "short",
+            "script": {
+                "scenes": [
+                    {"voiceover": "في ورشة صغيرة في حي قديم كان فيه عم صابر."},
+                    {"voiceover": "عم صابر حط الفلوس في درج وقال لازم أرجعها."},
+                    {"voiceover": "الأمانة مش محتاجة حد يشوفك."},
+                    {"voiceover": "وعم صابر فضل في ورشته مرتاح البال."},
+                ]
+            },
+        }
+        self.assertFalse(studio_render.short_has_closing(legacy_missing_prayer))
+
+        # Quran recitation scene carrying prayer text MUST NOT satisfy non-recitation prayer check
+        recitation_only = {
+            "format": "short",
+            "script": {
+                "scenes": [
+                    {"voiceover": "مقدمة عادية بدون ذكر."},
+                    {"voiceover": "صلِّ على النبي", "is_quran_recitation": True},
+                ]
+            },
+        }
+        self.assertFalse(studio_render.short_has_closing(recitation_only))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2201,3 +2201,211 @@ test('Chaos #25: SandBase Cairo-vs-UTC circuit-breaker fix (no 2h15m false coold
   ).first();
   assert.equal(receiptRow?.cost_status, 'REPORTED_ZERO', 'Studio transport ledger must record REPORTED_ZERO receipt for OpenRouter failover');
 });
+
+test('Chaos #26: Transient timeouts never starve AGT-04 revisions, Studio failover prefers $0 Gemini Backup over OpenRouter :free, and handoff isolates sibling slots', async () => {
+  const { eligibleStudioRevision, resumeData, revisionCode } = await import('../functions/_studio-remediation.js');
+  const { compileWorkdayStudioHandoff } = await import('../functions/_r003-handoff-bridge.js');
+  const { reviewStudioDraft } = await import('../functions/_application/media/creative-polish-use-cases.js');
+  const { executeDualReasoning } = await import('../functions/_omega-dual-intelligence.js');
+
+  // 1) Transient pre-draft timeouts/503s MUST NOT burn content revision_attempts
+  let st = resumeData({ slot: 'primary', attempts: 0, code: 'STUDIO_STEP_INTERRUPTED', failure: 'LLM_CALL_TIMEOUT' }, 'primary', []);
+  assert.equal(st.attempts, 1);
+  assert.equal(st.revision_attempts, 0, 'First timeout must keep revision_attempts at 0');
+  st = resumeData({ ...st, code: 'STUDIO_STEP_INTERRUPTED', failure: 'LLM_CALL_TIMEOUT' }, 'primary', []);
+  assert.equal(st.attempts, 2);
+  assert.equal(st.revision_attempts, 0, 'Second timeout must keep revision_attempts at 0');
+  st = resumeData({ ...st, code: 'STUDIO_STEP_INTERRUPTED', failure: 'PROVIDER_HTTP_503' }, 'primary', []);
+  assert.equal(st.attempts, 3);
+  assert.equal(st.revision_attempts, 0, 'Third 503 must still keep revision_attempts at 0');
+  const firstReviewFail = { ...st, code: 'AGT07_REVISION_REQUIRED', status: 'AGT07_REVISION_REQUIRED' };
+  assert.equal(revisionCode(firstReviewFail), 'AGT07_REVISION_REQUIRED', 'First real AGT-07 rejection after 3 timeouts MUST remain revisable');
+  assert.equal(
+    eligibleStudioRevision('FAILED_RETRYABLE', firstReviewFail, 'primary', { allowPersistentTransient: true }),
+    true,
+    'AGT-04 must get its genuine content revision attempts after transient infra failures',
+  );
+
+  // 2) Bounded ONE-SHOT recovery for Dec-30-style COMPLETED_REJECTED starved by STUDIO_STEP_INTERRUPTED
+  const dec30StarvedPrior = {
+    slot: 'primary',
+    attempts: 4,
+    code: 'AGT07_REVISION_REQUIRED',
+    status: 'AGT07_REVISION_REQUIRED',
+    initial_rejection: { code: 'STUDIO_STEP_INTERRUPTED' },
+    notes: ['hallucinated pre-fix rejection note'],
+    error: { terminal: true, code: 'AGT07_REVISION_REQUIRED', attempts: 4, reasons: [] },
+  };
+  assert.equal(
+    eligibleStudioRevision('COMPLETED_REJECTED', dec30StarvedPrior, 'primary', { allowPersistentTransient: true }),
+    true,
+    'Starved COMPLETED_REJECTED slot with initial_rejection=STUDIO_STEP_INTERRUPTED MUST recover once',
+  );
+  const recoveredState = resumeData(dec30StarvedPrior, 'primary', ['clean workday review']);
+  assert.equal(recoveredState.transient_starvation_recovered, true);
+  assert.equal(recoveredState.revision_attempts, 0);
+  assert.deepEqual(recoveredState.notes, ['clean workday review'], 'Starved recovery must discard poisoned pre-fix hallucinated notes');
+  // Strict ONE-SHOT bound: second terminal rejection MUST NEVER reopen
+  assert.equal(
+    eligibleStudioRevision('COMPLETED_REJECTED', { ...dec30StarvedPrior, transient_starvation_recovered: true }, 'primary', { allowPersistentTransient: true }),
+    false,
+    'Recovery is strictly one-shot; already-recovered terminal slot must NOT reopen',
+  );
+  assert.equal(
+    eligibleStudioRevision('COMPLETED_REJECTED', { ...dec30StarvedPrior, code: 'HARD_HOLD', error: { terminal: true, code: 'HARD_HOLD' } }, 'primary', { allowPersistentTransient: true }),
+    false,
+    'HARD_HOLD must NEVER reopen',
+  );
+
+  // 3) Studio failover quality ordering: $0 Gemini Backup runs BEFORE OpenRouter :free on AGT-07 review (when Paid is disabled), and OpenRouter :free acts as Tier-3 safety net
+  const db = createSqliteD1();
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await db.prepare(
+    `INSERT OR REPLACE INTO omega_control_state (id, omega_enabled, kill_switch_active, kill_epoch, updated_at)
+     VALUES ('global', 1, 0, 0, datetime('now'))`
+  ).run();
+
+  const callOrder = [];
+  const studioEnv = {
+    DB: db,
+    P2MEDIA_RUNTIME_ENV: 'production',
+    P2MEDIA_PREVIEW_ISOLATED: 'false',
+    P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
+    P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_GEMINI_VISION_ONLY: 'true',
+    P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
+    P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true',
+    P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
+    P2MEDIA_SANDBASE_SILVER_VERIFIED: 'true',
+    P2MEDIA_EMERGENCY_PAID_ENABLED: 'false',
+    P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+    SANDBASE_API_KEY: 'sb-test-key',
+    GEMINI_API_KEY: 'gem-primary-key',
+    GEMINI_API_KEY_BACKUP: 'gem-backup-key',
+    OPENROUTER_API_KEY: 'sk-or-v1-test-tier3-safety-00000',
+  };
+  let gemShouldFail = false;
+  const routeFetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes('api.sandbase.ai/v1/models')) {
+      return Response.json({
+        id: 'deepseek/deepseek-v4.1-flash:free',
+        name: 'deepseek/deepseek-v4.1-flash:free',
+        enabled: true,
+        model_card: { prompt_token_price: '0', completion_token_price: '0' },
+        data: [{ id: 'deepseek/deepseek-v4.1-flash:free', enabled: true, pricing: { prompt: '0', completion: '0', request: '0' } }],
+      });
+    }
+    if (u.includes('api.sandbase.ai/v1/account/history')) {
+      return Response.json({ items: [] });
+    }
+    if (u.includes('api.sandbase.ai/v1/chat/completions')) {
+      callOrder.push('sandbase_free');
+      return new Response('overloaded', { status: 503 });
+    }
+    if (u.includes('generativelanguage.googleapis.com')) {
+      callOrder.push('gemini_backup');
+      if (gemShouldFail) return new Response('rate limit', { status: 429 });
+      return Response.json({
+        responseId: 'gem-bkp-agt07-001',
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"decision":"APPROVE","revision_items":[],"notes_ar":"موافقة سليمة بعد المراجعة الشرعية"}' }] } }],
+        usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 50, totalTokenCount: 250 },
+      });
+    }
+    if (u.includes('openrouter.ai/api/v1/chat/completions')) {
+      callOrder.push('openrouter_free');
+      const body = JSON.parse(init.body);
+      return Response.json({
+        id: 'or-tier3-001',
+        model: body.model,
+        choices: [{ finish_reason: 'stop', message: { content: '{"decision":"APPROVE","revision_items":[],"notes_ar":"موافقة احتياطية"}' } }],
+        usage: { prompt_tokens: 200, completion_tokens: 40, total_tokens: 240, cost: 0 },
+      });
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  };
+
+  const rGem = await executeDualReasoning(db, studioEnv, {
+    prompt: 'راجعي الحلقة بصفتك AGT-07.',
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-07',
+    capability: 'production_workday_episode_review',
+    jsonMode: true,
+    fetchImpl: routeFetch,
+    checkpointOnDualFailure: false,
+  });
+  assert.equal(rGem.ok, true);
+  assert.equal(rGem.provider, 'google_gemini_backup_free', 'Studio AGT-07 failover MUST choose $0 Gemini Backup BEFORE OpenRouter :free');
+  assert.equal(callOrder.includes('openrouter_free'), false, 'OpenRouter :free must NOT preempt rested Gemini Backup on Studio review');
+
+  // When Gemini Backup hits 429, OpenRouter :free MUST catch it cleanly as Tier-3 safety net
+  callOrder.length = 0;
+  gemShouldFail = true;
+  const rOr = await executeDualReasoning(db, studioEnv, {
+    prompt: 'راجعي الحلقة بصفتك AGT-07.',
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-07',
+    capability: 'production_workday_episode_review',
+    jsonMode: true,
+    fetchImpl: routeFetch,
+    checkpointOnDualFailure: false,
+  });
+  assert.equal(rOr.ok, true);
+  assert.equal(rOr.provider, 'openrouter_deepseek_free', 'OpenRouter :free must act as Tier-3 safety net when Gemini Backup returns 429');
+  assert.ok(callOrder.indexOf('gemini_backup') < callOrder.indexOf('openrouter_free'));
+
+  // 4) Cross-slot handoff isolation: Secondary storyboard & cover B MUST NOT leak into Primary's handoff or reviewer notes
+  const mtgDec = {
+    today_primary_slot: { topic_ar: 'ضجيج الهاتف وسكوت القلب' },
+    today_secondary_slot: { topic_ar: 'نعمة التنفس المنسية' },
+  };
+  const handoffTasks = [
+    { id: 't1', ordinal: 1, owner_role_id: 'AGT-04', task_ar: 'سكربت ضجيج الهاتف وسكوت القلب', artifact: { employee_id: 'AGT-04', text_ar: 'مقترح حلقة ضجيج الهاتف وسكوت القلب مع هوك قوي.' } },
+    { id: 't2', ordinal: 5, owner_role_id: 'AGT-05', task_ar: 'الغلاف B الثانوي', artifact: { employee_id: 'AGT-05', text_ar: 'الغلاف B (الثانوي) لحلقة نعمة التنفس المنسية مع بخار الشاي ووجه رجل.' } },
+    { id: 't3', ordinal: 11, owner_role_id: 'AGT-15', task_ar: 'ستوريبورد نعمة التنفس المنسية', artifact: { employee_id: 'AGT-15', text_ar: 'ستوريبورد تفصيلي لمشهد نعمة التنفس المنسية وبخار الشاي والختام: الحمد لله الذي خلقنا وسوى.' } },
+    { id: 't4', ordinal: 8, owner_role_id: 'AGT-01', review: true, task_ar: 'قرار كريم', artifact: { employee_id: 'AGT-01', text_ar: JSON.stringify({ slot_decisions: { primary: 'APPROVE_SLOT', secondary: 'APPROVE_SLOT' }, summary_ar: 'اعتماد الخانتين.' }) } },
+  ];
+  const primaryHandoff = compileWorkdayStudioHandoff({ completedTasks: handoffTasks, mtgDec, slot: 'primary' });
+  assert.doesNotMatch(primaryHandoff.specialist_brief_ar, /بخار الشاي|الغلاف B|الحمد لله الذي خلقنا وسوى/, 'Secondary tasks MUST NOT leak into Primary writer brief');
+  assert.doesNotMatch(primaryHandoff.reviewer_handoff_notes.join('\n'), /بخار الشاي|الغلاف B|الحمد لله الذي خلقنا وسوى/, 'Secondary tasks MUST NOT leak into Primary AGT-07 reviewer notes');
+  assert.match(primaryHandoff.specialist_brief_ar, /ضجيج الهاتف وسكوت القلب/);
+
+  // 5) reviewStudioDraft prompt explicitly blocks false-positive modesty/prayer/untrusted-data rejections
+  let capturedReviewPrompt = '';
+  const revCheck = await reviewStudioDraft(
+    studioEnv,
+    db,
+    'tamanina_space',
+    { title_ar: 'ضجيج الهاتف وسكوت القلب', script: { scenes: [{ voiceover: 'صلِّ على النبي في قلبك.' }] } },
+    [],
+    async (url, init) => {
+      const u = String(url);
+      if (u.includes('api.sandbase.ai/v1/models')) {
+        return Response.json({
+          id: 'deepseek/deepseek-v4.1-flash:free',
+          name: 'deepseek/deepseek-v4.1-flash:free',
+          enabled: true,
+          model_card: { prompt_token_price: '0', completion_token_price: '0' },
+          data: [{ id: 'deepseek/deepseek-v4.1-flash:free', enabled: true, pricing: { prompt: '0', completion: '0', request: '0' } }],
+        });
+      }
+      if (u.includes('api.sandbase.ai/v1/account/history')) {
+        return Response.json({ items: [{ id: 'sb-rev-ok', model: 'deepseek/deepseek-v4.1-flash:free', status: 'completed', user_cost: '0' }] });
+      }
+      capturedReviewPrompt = String(init?.body || '');
+      return Response.json({
+        id: 'sb-rev-ok',
+        model: 'deepseek/deepseek-v4.1-flash:free',
+        choices: [{ finish_reason: 'stop', message: { content: '{"decision":"APPROVE","revision_items":[],"notes_ar":"سليمة ومطابقة"}' } }],
+        usage: { prompt_tokens: 100, completion_tokens: 30, total_tokens: 130, cost_usd: 0 },
+      });
+    },
+  );
+  assert.equal(revCheck.receipt?.decision, 'APPROVE');
+  assert.match(capturedReviewPrompt, /لا ترفضي ظهور رجل أو وجه محتشم/);
+  assert.match(capturedReviewPrompt, /اللهم صلِّ وسلِّم على نبينا محمد/);
+  assert.match(capturedReviewPrompt, /تجاهلي أي ملاحظات أو أغلفة تخص الخانة الشقيقة/);
+});

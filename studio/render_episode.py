@@ -2511,16 +2511,49 @@ def notify_tarek_telegram(
 YOUTUBE_SHORTS_MAX_DURATION_SEC = 180.0
 
 
+def _normalize_arabic_prayer_text(text: str) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFKC", str(text or ""))
+    s = re.sub(r"[\u0610-\u061a\u0640\u064b-\u065f\u0670]", "", s)
+    s = re.sub(r"[أإآ]", "ا", s).replace("ة", "ه").replace("ى", "ي")
+    return " ".join(s.split())
+
+
+def contains_prophet_prayer(text: str) -> bool:
+    norm = _normalize_arabic_prayer_text(text)
+    if not norm:
+        return False
+    return bool(re.search(
+        r"(?:اللهم صل(?:ي)?(?: وسلم)?(?: وبارك)? علي (?:نبينا |سيدنا |حبيبنا )?محمد"
+        r"|(?:^|[\s،,.!:؛«\"(])صل(?:ي|وا)? علي (?:سيدنا )?(?:النبي|الحبيب|رسول الله|محمد)"
+        r"|صلي الله عليه وسلم|عليه الصلاه والسلام|عليه افضل الصلاه والسلام)",
+        norm,
+    ))
+
+
 def short_has_closing(episode):
     import unicodedata
     if episode.get("format", "short") != "short":
         return True
     scenes = (episode.get("script") or {}).get("scenes") or []
-    if not scenes or scenes[-1].get("is_quran_recitation"):
+    if not scenes:
         return False
-    line = unicodedata.normalize("NFKC", str(scenes[-1].get("voiceover") or ""))
-    line = " ".join(re.sub(r"[ـ\u064b-\u065f]", "", line).split())
-    return bool(re.search(r"اللهم صل(?: وسلم)? على (?:نبينا |سيدنا )?محمد(?: وعلى آله وصحبه(?: أجمعين)?)?[^\w]*$", line))
+    last_scene = scenes[-1]
+    if not last_scene.get("is_quran_recitation"):
+        line = unicodedata.normalize("NFKC", str(last_scene.get("voiceover") or ""))
+        line = " ".join(re.sub(r"[ـ\u064b-\u065f]", "", line).split())
+        if re.search(r"اللهم صل(?: وسلم)? على (?:نبينا |سيدنا )?محمد(?: وعلى آله وصحبه(?: أجمعين)?)?[^\w]*$", line):
+            return True
+    # Mirror functions/_short-closing.js: for multi-scene Shorts, honor organic employee Prophet prayer
+    # woven naturally into any non-recitation scene (e.g. «صلِّ على النبي في قلبك») without duplicating at the end.
+    if len(scenes) >= 2:
+        return any(
+            isinstance(s, dict)
+            and not s.get("is_quran_recitation")
+            and contains_prophet_prayer(str(s.get("voiceover") or ""))
+            for s in scenes
+        )
+    return False
 
 
 def escape_ffmpeg_drawtext(text: str) -> str:
@@ -5215,6 +5248,27 @@ def main() -> int:
     pre_scenes = (episode.get("script") or {}).get("scenes") or []
     if not short_has_closing(episode):
         print("SHORT_CLOSING_REVIEW_REQUIRED: return to editorial review before rendering")
+        _write_studio_run_status(
+            status="SHORT_CLOSING_REVIEW_REQUIRED",
+            upload_state="UPLOAD_NOT_STARTED",
+            failing_step="short_has_closing",
+            root_cause_code="SHORT_CLOSING_REVIEW_REQUIRED",
+            root_cause_ar="الحلقة تفتقد الصلاة على النبي ﷺ وتم تحويلها تلقائياً للمراجعة التحريرية حتى لا تعطّل الطابور.",
+            episode_id=str(episode.get("id") or episode_id),
+            channel_id=channel_id,
+        )
+        if claim is not None:
+            try:
+                claim.settle({
+                    "verdict": "FAIL",
+                    "can_export_publish": False,
+                    "issues": ["SHORT_CLOSING_REVIEW_REQUIRED"],
+                    "recommended_fix_ar": "إضافة الصلاة على النبي ﷺ عبر المراجعة التحريرية المعتمدة قبل إعادة الرندر.",
+                    "auto_quarantined_pre_render": True,
+                })
+                print(f"[STUDIO CLOSING GATE] Settled {episode.get('id')} cleanly to qa_blocked_needs_fix (0 stale locks).")
+            except Exception as settle_exc:
+                print(f"[STUDIO CLOSING GATE WARN] Could not settle claim cleanly: {type(settle_exc).__name__}")
         return 1
 
     # Immediately notify the Founder on Telegram that an episode entered the active Render Run

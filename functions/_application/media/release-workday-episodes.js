@@ -484,17 +484,25 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     let rejectedPayload=savedStep.draft;
     const reject = async (payload, extraNotes=[], uncertain=false) => {
       const transientCode = String(payload?.code || '');
+      const revAttempts = Number.isInteger(state?.revision_attempts) ? state.revision_attempts : (state?.attempts || 0);
       const persistentDefer = !uncertain && canRevise && persistentOpts.allowPersistentTransient
         && TRANSIENT_PERSISTENT_CODES.has(transientCode)
         && (flight.attempt || 0) < PERSISTENT_TRANSIENT_MAX_ATTEMPTS;
-      const retry = !uncertain && canRevise && Boolean(revisionCode(payload)) && (state?.attempts || 0)<MAX_REVISIONS;
-      const result = {...state,...payload,slot,rejected:true,notes:[...new Set([...(state?.notes || reviews),...extraNotes])]};
+      const retry = !uncertain && canRevise && Boolean(revisionCode(payload)) && revAttempts < MAX_REVISIONS;
+      const result = {
+        ...state,
+        ...payload,
+        slot,
+        revision_attempts: revAttempts,
+        rejected: true,
+        notes: [...new Set([...(state?.notes || reviews), ...extraNotes])],
+      };
       if (persistentDefer) {
         result.attempts = flight.attempt || 0;
         result.retryAt = Date.now() + Math.min(720000, 180000 * (2 ** Math.min(flight.attempt || 0, 3)));
       }
       delete result.checkpoint;
-      if (!retry && !persistentDefer) result.error = {terminal:true,code:payload.code,attempts:state?.attempts || 0,reasons:payload.reasons || []};
+      if (!retry && !persistentDefer) result.error = {terminal:true,code:payload.code,attempts:state?.attempts || 0,revision_attempts:revAttempts,reasons:payload.reasons || []};
       const status = uncertain ? 'OUTCOME_UNVERIFIED' : (retry || persistentDefer) ? 'FAILED_RETRYABLE' : 'COMPLETED_REJECTED';
       const settle = db.prepare(`UPDATE omega_idempotency_keys SET status=?,response_json=?,updated_at=?
         WHERE idempotency_key=? AND correlation_id=? AND status='IN_PROGRESS'`)
@@ -1067,7 +1075,7 @@ ${shariaRules}
       finalEpData=savedStep.episode;
       finishDraft(finalEpData.script, finalEpData.format);
       yppT=runYppMonetizationAudit({channel:chRow,episode:{...finalEpData,seo:seoT},recentTitles});
-    } else if (!state && !yppT.can_auto_publish) {
+    } else if ((!state || (Number.isInteger(state.revision_attempts) && state.revision_attempts === 0)) && !yppT.can_auto_publish) {
       let healedRes;
       for (let n=0;n<2;n++) {
         try {

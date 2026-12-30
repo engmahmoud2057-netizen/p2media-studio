@@ -747,14 +747,37 @@ export function compileWorkdayStudioHandoff({
   maxBindingChars = 24000,
   maxReviewNotesChars = 7000,
 } = {}) {
+  const mtgSlot = mtgDec?.['today_' + slot + '_slot'] || workdayJson?.agenda?.[slot === 'secondary' ? 1 : 0] || null;
+  const siblingSlot = slot === 'secondary' ? 'primary' : 'secondary';
+  const siblingMtgSlot = mtgDec?.['today_' + siblingSlot + '_slot'] || workdayJson?.agenda?.[siblingSlot === 'secondary' ? 1 : 0] || null;
+  const morningTopicAr = String(mtgSlot?.topic_ar || '').trim();
+  const siblingTopicAr = String(siblingMtgSlot?.topic_ar || '').trim();
+  const hasDistinctSiblingTopic = Boolean(
+    siblingTopicAr
+    && normalizeArabicSearchText(siblingTopicAr) !== normalizeArabicSearchText(morningTopicAr)
+  );
+  const isSiblingOnlyUnscopedTask = (t) => {
+    if (!hasDistinctSiblingTopic) return false;
+    if (CRITICAL_GATE_ROLES.has(t.role) || t.review) return false;
+    const combined = `${t.task_ar || ''}\n${t.text_ar || ''}`;
+    const sibScore = topicTokenOverlap(siblingTopicAr, combined);
+    const ownScore = morningTopicAr ? topicTokenOverlap(morningTopicAr, combined) : 0;
+    if (sibScore >= 0.5 && ownScore < 0.34) return true;
+    const head = combined.slice(0, 320);
+    const explicitPrimaryTag = /(?:الغلاف\s*A|الخانة\s*(?:الأولى|الاساسية|الأساسية)|primary\s+slot)/iu.test(head);
+    const explicitSecondaryTag = /(?:الغلاف\s*B|الخانة\s*(?:الثانية|الثانوية)|secondary\s+slot)/iu.test(head);
+    if (slot === 'primary' && explicitSecondaryTag && !explicitPrimaryTag && ownScore < 0.34) return true;
+    if (slot === 'secondary' && explicitPrimaryTag && !explicitSecondaryTag && ownScore < 0.34) return true;
+    return false;
+  };
+
   const tasks = normalizeWorkdayTasks(completedTasks, workdayHistory, workdayJson)
     .filter((t) => {
       const parsed = extractJsonObjectSafe(t.text_ar);
       const taskSlot = t.slot || parsed?.slot || null;
-      return !taskSlot || taskSlot === slot;
+      if (taskSlot) return taskSlot === slot;
+      return !isSiblingOnlyUnscopedTask(t);
     });
-  const mtgSlot = mtgDec?.['today_' + slot + '_slot'] || workdayJson?.agenda?.[slot === 'secondary' ? 1 : 0] || null;
-  const morningTopicAr = String(mtgSlot?.topic_ar || '').trim();
 
   const topicResolution = resolveEffectiveWorkdayTopic({
     morningTopicAr,
@@ -958,38 +981,4 @@ export function compactWorkdayPeerIfCritical(entry, text, remainingChars) {
   return { text: compacted.text, serializedLength: serialized };
 }
 
-/**
- * Computes a deterministic SHA-256 hex digest over the material creative/compliance fields
- * of an episode (format, title, hook, description, topic, verse_mode, surah_ayah_ref,
- * reciter_edition, scenes). Used to bind AGT-07 (Hajar) review approvals to the exact
- * reviewed revision and revoke approval immediately upon any material change.
- */
-export async function computeEpisodeMaterialDigest(episode) {
-  if (!episode || typeof episode !== 'object') return null;
-  const script = (episode.script && typeof episode.script === 'object') ? episode.script : {};
-  const scenes = (Array.isArray(script.scenes) ? script.scenes : []).map((s) => ({
-    scene_role: s?.scene_role ?? null,
-    is_quran_recitation: Boolean(s?.is_quran_recitation),
-    surah_ayah_ref: s?.surah_ayah_ref ?? null,
-    reciter_edition: s?.reciter_edition ?? null,
-    locked_voice: s?.locked_voice ?? null,
-    visual_source: s?.visual_source ?? null,
-    voiceover: String(s?.voiceover ?? ''),
-    on_screen_title_ar: String(s?.on_screen_title_ar ?? ''),
-    on_screen_subtitle_ar: String(s?.on_screen_subtitle_ar ?? ''),
-  }));
-  const canonical = JSON.stringify({
-    format: String(episode.format || ''),
-    title_ar: String(episode.title_ar || ''),
-    hook_ar: String(episode.hook_ar || ''),
-    description_ar: String(episode.description_ar || ''),
-    pinned_comment_ar: String(episode.pinned_comment_ar || script.pinned_comment_ar || ''),
-    topic_ar: String(script.topic_ar || ''),
-    verse_mode: String(script.verse_mode || ''),
-    surah_ayah_ref: script.surah_ayah_ref ?? null,
-    reciter_edition: script.reciter_edition ?? null,
-    scenes,
-  });
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
+export { computeEpisodeMaterialDigest } from './_domain/media/episode-pure-policies.js';
