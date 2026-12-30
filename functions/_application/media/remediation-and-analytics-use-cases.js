@@ -248,6 +248,11 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
     // (B) Zero-progress guard & max-2 substantive cycle cap -> escalate cleanly to `qa_exhausted_escalated`
     const prevHistory = Array.isArray(script.remediation_history) ? script.remediation_history : [];
     const lastFailedChecks = prevHistory.length ? prevHistory[prevHistory.length - 1]?.failed_checks : null;
+    const needsClosingPrayer = issues.some((x) => /SHORT_CLOSING_REVIEW_REQUIRED/i.test(String(x || '')))
+      || (structured.failed_checks || []).some((x) => /SHORT_CLOSING_REVIEW_REQUIRED/i.test(String(x || '')));
+    if (needsClosingPrayer && script?.workday_provenance?.agt07_review?.reviewed_episode_sha256) {
+      structured.unresolvable_policy = true;
+    }
     const identicalRepeat = Boolean(
       Array.isArray(lastFailedChecks)
       && lastFailedChecks.length > 0
@@ -324,6 +329,11 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
     }
 
     const newFormat = row.format || 'short';
+    if (needsClosingPrayer && newFormat === 'short' && Array.isArray(script.scenes) && script.scenes.length) {
+      if (finishDraft(script, 'short')) {
+        actionsTaken.push('إضافة خاتمة الصلاة على النبي ﷺ المعتمدة للحلقة القصيرة عبر finishDraft');
+      }
+    }
     let updatedTitleAr = String(row.title_ar || '');
 
     // 2.5 Route structured defects cleanly for tamanina_space & general channels

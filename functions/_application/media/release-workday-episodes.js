@@ -710,11 +710,9 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
 
     const siblingSlotTopicAr = slot === 'secondary'
       ? String(mtgDec?.today_primary_slot?.topic_ar || '').trim()
-      : String(mtgDec?.today_secondary_slot?.topic_ar || '').trim();
-    const slotLabelAr = slot === 'secondary' ? 'الثانية (secondary)' : 'الأولى (primary)';
-    const siblingLabelAr = slot === 'secondary' ? 'الأولى' : 'الثانية';
-    const secondaryIsolationHintAr = (siblingSlotTopicAr && siblingSlotTopicAr !== effTopic)
-      ? `\nتنبيه عزل الخانة ${slotLabelAr}: هذه الحلقة مخصّصة حصراً لموضوع الخانة ${slotLabelAr} («${effTopic}»)، وممنوع تماماً كتابة أو تكرار موضوع الخانة ${siblingLabelAr} («${siblingSlotTopicAr}»).`
+      : '';
+    const secondaryIsolationHintAr = siblingSlotTopicAr
+      ? `\nتنبيه عزل الخانة الثانية (secondary): هذه الحلقة مخصّصة حصراً لموضوع الخانة الثانية («${effTopic}»)، وممنوع تماماً كتابة أو تكرار موضوع الخانة الأولى («${siblingSlotTopicAr}»).`
       : '';
 
     const builtPrompt = buildBoundedStudioWriterPrompt({
