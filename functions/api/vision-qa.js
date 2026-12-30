@@ -421,7 +421,7 @@ export async function onRequestPost(context) {
         '4. YouTube Shorts Safe Zone: Is ALL text clear of the bottom 300px title/channel overlay and right-edge action buttons?',
         '5. Scene Visual Variety & Depth: Do scenes have distinct visual mood/lighting depth rather than feeling repetitive?',
         '6. Viral Thumbnail Magnetism: Is Panel 4 ultra-punchy (short 3-6 word curiosity hook, high contrast, zero clutter)?',
-        'If art_score < 85 OR any panel looks like a blank/empty solid-color or flat-gradient slide with plain text and no visual art/design, set needs_art_upgrade: true and propose exact concrete fixes in art_upgrade_overrides (you may ALSO author raw inline SVG art in `custom_svg_art` to rescue empty scenes, or `custom_thumbnail_html` for covers — ZERO <script>, ZERO external URLs!).',
+        'If art_score < 85 OR any panel looks like a blank/empty solid-color or flat-gradient slide, primitive wireframe SVG (bare shapes with no lighting/depth), or a cover whose opaque gradient accidentally buried its background photo, set needs_art_upgrade: true and propose exact concrete fixes in art_upgrade_overrides (you may author upgraded rich inline SVG art in `custom_svg_art` keeping the episode story metaphor & palette with gradients/glow, or `custom_thumbnail_html` using `{{BG_IMAGE}}` when a photo is desired — ZERO <script>, ZERO external URLs!).',
         'If you discover a recurring systemic design gap needing a new autonomous tool, describe it briefly in `forge_tool_suggestion_ar` (else leave empty string).',
         'Allowed graphic_style values: "editorial_luxury", "modern_bento_glass", "kinetic_spotlight", "split_cinematic", "centered_card".',
         'Allowed thumbnail_style values: "modern_minimal_clean", "asymmetric_editorial", "bold_contrast_card", "cinematic_minimal_glow", "editorial_poster", "split_contrast_badge", "curiosity_spotlight".',
@@ -441,17 +441,18 @@ export async function onRequestPost(context) {
       ].join('\n');
 
   try {
+    // Put fast multimodal Flash cascade BEFORE slower gemini-4-hydrogen so Yara's 2x2 review responds reliably under Worker budgets!
     const rawVisionModels = [
       env.GEMINI_VISION_MODEL,
-      'gemini-4-hydrogen',
       ...APPROVED_GEMINI_CASCADE,
+      'gemini-4-hydrogen',
     ].filter(Boolean);
     const visionModels = [...new Set(
       isCognitivePolicyEnforced(env)
         ? rawVisionModels.filter((m) => m === 'gemini-4-hydrogen' || isApprovedProductionCognitiveModel(m))
         : rawVisionModels
     )];
-    if (!visionModels.length) visionModels.push('gemini-4-hydrogen', ...APPROVED_GEMINI_CASCADE);
+    if (!visionModels.length) visionModels.push(...APPROVED_GEMINI_CASCADE, 'gemini-4-hydrogen');
     const recordYaraForgeGapIfProposed = async (verdict) => {
       const suggestion = String(verdict?.forge_tool_suggestion_ar || '').trim();
       if (!isArtDirectorReview || !env?.DB || suggestion.length < 18) return;
@@ -495,6 +496,7 @@ export async function onRequestPost(context) {
     }
     geminiLoop:
     for (const activeKey of (skipGeminiVision ? [] : geminiKeys)) {
+      let keyTransientErrors = 0;
       for (const model of visionModels) {
         const remGeminiMs = geminiDeadlineMs - Date.now();
         if (remGeminiMs < 2500) break geminiLoop;
@@ -504,7 +506,7 @@ export async function onRequestPost(context) {
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'x-goog-api-key': activeKey },
-              signal: AbortSignal.timeout(Math.min(12000, remGeminiMs)),
+              signal: AbortSignal.timeout(Math.min(9500, remGeminiMs)),
               body: JSON.stringify({
                 contents: [
                   {
@@ -531,6 +533,10 @@ export async function onRequestPost(context) {
           if (!resp.ok) {
             lastStatus = resp.status;
             lastErr = (await resp.text().catch(() => '')).slice(0, 300);
+            if (resp.status >= 500) {
+              keyTransientErrors += 1;
+              if (keyTransientErrors >= 2 && geminiKeys.length > 1) break;
+            }
             continue;
           }
           const data = await resp.json().catch(() => null);
@@ -557,6 +563,8 @@ export async function onRequestPost(context) {
           // Catch per-model timeout / AbortError inside the loop so we NEVER crash straight to HTTP 500!
           lastStatus = 504;
           lastErr = String(attemptErr?.message || attemptErr || 'VISION_ATTEMPT_TIMEOUT').slice(0, 260);
+          keyTransientErrors += 1;
+          if (keyTransientErrors >= 2 && geminiKeys.length > 1) break;
           continue;
         }
       }
@@ -568,16 +576,17 @@ export async function onRequestPost(context) {
         cooldownSeconds: lastStatus === 429 ? 600 : 180,
       }).catch(() => {});
     }
-    // Tier 2: SandBase Free Vision ($0.00) fallback before Workers AI
-    const remSandBaseMs = overallDeadlineMs - Date.now() - 4000;
-    if (hasSandBase && remSandBaseMs >= 3000) {
+    // Tier 2: Only call SandBase Vision when an explicit multimodal vision model is configured (never waste 12s sending images to text-only DeepSeek!)
+    const sandbaseVisionModel = String(env?.SANDBASE_VISION_MODEL || '').trim();
+    const remSandBaseMs = overallDeadlineMs - Date.now() - 5000;
+    if (hasSandBase && sandbaseVisionModel && remSandBaseMs >= 3000) {
       try {
         const sbResp = await globalThis.fetch('https://api.sandbase.ai/v1/chat/completions', {
           method: 'POST',
           headers: { Authorization: `Bearer ${String(env.SANDBASE_API_KEY).trim()}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-          signal: AbortSignal.timeout(Math.min(12000, remSandBaseMs)),
+          signal: AbortSignal.timeout(Math.min(8000, remSandBaseMs)),
           body: JSON.stringify({
-            model: 'deepseek/deepseek-v4.1-flash:free',
+            model: sandbaseVisionModel,
             max_tokens: 1200,
             temperature: 0.15,
             messages: [{
@@ -597,7 +606,7 @@ export async function onRequestPost(context) {
             await recordYaraForgeGapIfProposed(sbVerdict);
             return buildVisionSuccessResponse(sbVerdict, {
               isArtDirectorReview,
-              model: 'deepseek/deepseek-v4.1-flash:free',
+              model: sandbaseVisionModel,
               provider: 'sandbase_free_vision',
               channelId,
               episodeId,

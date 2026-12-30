@@ -77,6 +77,8 @@ import {
   extractApprovedAgt08Title,
   extractAgt05DesignSpec,
   buildRecentVisualVoiceAntiCloneDirective,
+  normalizeEpisodePalette,
+  buildUnifiedVisualVoiceContractDirective,
   STUDIO_WRITER_MAX_PROMPT_CHARS,
   buildBoundedStudioWriterPrompt,
 } from '../../_domain/media/episode-pure-policies.js';
@@ -662,13 +664,6 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
           AND json_valid(script_json)
         ORDER BY created_at DESC LIMIT 3`
     ).bind(channelId).all().catch(() => ({ results: [] }));
-    const visualAntiClone = buildRecentVisualVoiceAntiCloneDirective(recentStyleRowsRes?.results || []);
-    const artDirectionDirectiveAr = [
-      agt05ArtSpec
-        ? `\nتوجيه التصميم المعتمد من AGT-05 (يارا) في وردية اليوم — التزم بألوانها وتكوينها فعلياً: ${JSON.stringify(agt05ArtSpec)}`
-        : '',
-      visualAntiClone.directive_ar || '',
-    ].filter(Boolean).join('');
     const occupiedSlotsRes = await db.prepare(
       `SELECT json_extract(script_json, '$.scheduled_publish_at') AS sched_utc,
               json_extract(script_json, '$.recommended_publish_time_cairo') AS sched_cairo
@@ -701,6 +696,17 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     ]);
     const liveAutocompleteTags = Array.isArray(liveYtAutocomplete?.youtube_tags) ? liveYtAutocomplete.youtube_tags.slice(0, 10) : [];
     const adamCraftBrief = getEmployeeCraftBrief('AGT-08', { maxChars: 340 })?.brief_ar || '';
+    const unifiedVisualVoice = buildUnifiedVisualVoiceContractDirective({
+      marwanBrief: marwanPodBrief,
+      salmaBriefAr: salmaSelfPodBrief?.brief_ar || '',
+      recentStyleRows: recentStyleRowsRes?.results || [],
+    });
+    const artDirectionDirectiveAr = [
+      agt05ArtSpec
+        ? `\nتوجيه التصميم المعتمد من AGT-05 (يارا) في وردية اليوم — التزم بألوانها وتكوينها فعلياً: ${JSON.stringify(agt05ArtSpec)}`
+        : '',
+      unifiedVisualVoice.directive_ar ? `\n${unifiedVisualVoice.directive_ar}` : '',
+    ].filter(Boolean).join('');
     const seoDirectiveAr = [
       (agt08BridgePreview?.source === 'agt08_workday_bridge' && agt08BridgePreview.youtube_tags.length > 1)
         ? `\nوسوم SEO المدروسة من AGT-08 (آدم) في الوردية: ${JSON.stringify(agt08BridgePreview.youtube_tags.slice(0, 12))}`
@@ -1012,7 +1018,7 @@ ${shariaRules}
       continue;
     }
     const normalizedFormat = pTam.format;
-    const rawPal = (pTam.script?.palette && typeof pTam.script.palette === 'object') ? pTam.script.palette : {};
+    const rawPal = normalizeEpisodePalette(pTam.script?.palette);
     const validHex = (v) => /^#[0-9A-Fa-f]{6}$/.test(String(v || '').trim()) ? String(v).trim().toUpperCase() : null;
     const modelPalBg = validHex(rawPal.bg);
     const modelPalAcc = validHex(rawPal.accent);

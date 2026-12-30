@@ -338,6 +338,7 @@ def build_acting_performance(
     character_ar: str,
     acting_style_override: str = "",
     dialect: str = "egyptian",
+    channel_id: str = "",
 ) -> tuple[str, str]:
     """AGT-06 (فارس): Builds dynamic per-line voice-acting direction + official Gemini 3.8 inline tags
     (<gasp>, <sigh>, <laugh>, <short pause>) dynamically matched to the channel's language/dialect (Egyptian, English, Gulf, Fusha, etc.)!"""
@@ -386,17 +387,33 @@ def build_acting_performance(
             "warm, natural, engaging human English storytelling voice; crisp articulation, natural breath pauses, zero robotic monotone"
         )
 
-    if character_ar in ("الراوي الهادئ", "الراوي", "المقدم", "المُقدِّم", "المتحدث") or "راوي" in character_ar:
+    ch_norm = str(channel_id or "").strip().lower()
+    is_reflective_channel = ch_norm == "tamanina_space" or (
+        bool(ch_norm) and ch_norm != "zozo_crew" and character_ar not in CHARACTER_TTS_STYLES
+    )
+    if (
+        is_reflective_channel
+        or character_ar in ("الراوي الهادئ", "الراوي", "المقدم", "المُقدِّم", "المتحدث")
+        or "راوي" in character_ar
+    ):
         tagged = _inject_pause_tags(tts_text)
+        t_ref = clean_text or tts_text
+        beat_add = ""
+        if re.search(r"(?:صل[ّيِ]|على\s+النبي|اللهم\s+صل|عليه\s+الصلاة\s+والسلام)", t_ref):
+            beat_add = ", soft heartfelt tranquil closing cadence with sincere spiritual warmth"
+        elif "؟" in t_ref:
+            beat_add = ", gentle curious reflective intonation inviting quiet thought, zero comedy, zero shouting"
+        elif "!" in t_ref:
+            beat_add = ", heartfelt expressive dramatic emphasis with grounded human warmth, zero comedy"
         if is_gulf:
-            return tagged, "warm, calm, compassionate Gulf/Saudi Arabic reflection voice; natural everyday Gulf pronunciation without formal tanween"
+            return tagged, f"warm, calm, compassionate Gulf/Saudi Arabic reflection voice; natural everyday Gulf pronunciation without formal tanween{beat_add}"
         if is_fusha:
-            return tagged, "warm, calm, clear Modern Standard Arabic reflection voice; measured pacing, natural pauses, zero shouting"
+            return tagged, f"warm, calm, clear Modern Standard Arabic reflection voice; measured pacing, natural pauses, zero shouting{beat_add}"
         calm_style = (
             "warm, calm, serene, deeply compassionate Cairo Egyptian spiritual reflection voice; "
             "speak natural everyday Egyptian Arabic without Classical Arabic tanween or formal case endings; "
             "crisp clear articulation, gentle measured pacing, natural breath pauses at commas, "
-            "intimate human warmth, zero monotone, zero comedy, zero shouting"
+            f"intimate human warmth, zero monotone, zero comedy, zero shouting{beat_add}"
         )
         return tagged, calm_style
 
@@ -505,7 +522,15 @@ def _try_opensource_acting_tts(clean_text: str, character_ar: str, out_wav: Path
     return None
 
 
-def synthesize_character_voice(text: str, voice_name: str, character_ar: str, dialect: str, out_wav: Path, acting_style_override: str = "") -> tuple[Path, str]:
+def synthesize_character_voice(
+    text: str,
+    voice_name: str,
+    character_ar: str,
+    dialect: str,
+    out_wav: Path,
+    acting_style_override: str = "",
+    channel_id: str = "",
+) -> tuple[Path, str]:
     """AGT-06 (فارس): V4.1 Theatrical Cairo Acting Voice Stack (0 EGP):
     - PRIMARY ALWAYS (TTS_ENGINE=gemini [default]):
       3 independent Free-Tier Gemini Acting TTS pools (gemini-3.8-flash-tts -> gemini-3.8-flash-lite-tts -> gemini-3.1-flash-tts-preview)
@@ -527,7 +552,12 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
     is_eg_tts = has_ar_tts and d_norm_tts in ("egyptian", "ar-eg", "cairo", "")
     tts_text = prepare_egyptian_tts_text(clean_text, character_ar) if is_eg_tts else clean_text
     tagged_text, style_desc = build_acting_performance(
-        tts_text, clean_text, character_ar, acting_style_override=acting_style_override, dialect=d_norm_tts
+        tts_text,
+        clean_text,
+        character_ar,
+        acting_style_override=acting_style_override,
+        dialect=d_norm_tts,
+        channel_id=channel_id,
     )
     plain_tts_text = re.sub(r"<[^>]+>", " ", tts_text).strip()
     plain_tts_text = re.sub(r"\s+", " ", plain_tts_text)
@@ -660,7 +690,7 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
                                 }],
                             }],
                         }],
-                        "response_format": {"type": "audio", "mime_type": "audio/wav", "sample_rate": 24000},
+                        "response_format": {"type": "audio"},
                         "generation_config": {"speech_config": [{"voice": voice_name}]},
                     }
                     try:
@@ -2690,6 +2720,58 @@ def check_short_duration_bounds(dur: float, is_short: bool) -> dict[str, Any] | 
     return None
 
 
+def evaluate_final_visual_coupling(render_meta: dict[str, Any] | None, qa_verdict: dict[str, Any]) -> dict[str, Any]:
+    """Smart Fail-Closed coupling between Cinema Lab self-repair diagnostics and Layla's final AV QA.
+    - NEVER false-blocks on API timeouts/503 (`status` skipped/unverified) OR moody dark scenes (`stddev 14-22`).
+    - Blocks rubber-stamp PASS ONLY on genuine severe defects left unresolved after self-repair:
+      (1) Dead/blank solid-color cover (`thumbnail_luminance_stddev < 10.0`), OR
+      (2) Unresolved `off_topic_visual_mismatch` where self-repair finished failing (`total_score < 80`)."""
+    out = dict(qa_verdict or {})
+    meta = render_meta if isinstance(render_meta, dict) else {}
+    cv = meta.get("cinema_vision_self_repair")
+    if not isinstance(cv, dict):
+        return out
+    status = str(cv.get("status") or "").strip().upper()
+    if not status or status in ("SKIPPED", "UNVERIFIED", "API_ERROR", "DISABLED"):
+        return out
+
+    coupling_issues: list[str] = []
+    tech = cv.get("technical_checks") if isinstance(cv.get("technical_checks"), dict) else {}
+    thumb_std = tech.get("thumbnail_luminance_stddev")
+    if isinstance(thumb_std, (int, float)) and float(thumb_std) < 10.0:
+        coupling_issues.append(
+            f"رفض بصري حتمي: الغلاف شاشة شبه ميتة/مصمتة بدون عمق أو تباين كافٍ (thumbnail_luminance_stddev={thumb_std:.1f} < 10.0)."
+        )
+
+    best_score = cv.get("total_score")
+    best_passed = cv.get("passed")
+    raw_defects = [str(d or "").lower() for d in (cv.get("defects") or [])]
+    if (
+        best_passed is False
+        and isinstance(best_score, (int, float))
+        and float(best_score) < 80.0
+        and any("off_topic_visual_mismatch" in d or "off-topic" in d for d in raw_defects)
+    ):
+        coupling_issues.append(
+            f"رفض بصري حتمي: بقاء لقطة غير متوافقة مع قصة المشهد (off_topic_visual_mismatch) بعد محاولات الإصلاح الذاتي (score={best_score}/100)."
+        )
+
+    if coupling_issues:
+        existing_issues = list(out.get("issues") or [])
+        for ci in coupling_issues:
+            if ci not in existing_issues:
+                existing_issues.append(ci)
+        out["issues"] = existing_issues
+        cur_score = out.get("score")
+        if isinstance(cur_score, (int, float)):
+            out["score"] = min(int(cur_score), 74)
+        if str(out.get("verdict") or "").upper() == "PASS":
+            out["verdict"] = "NEEDS_POLISH"
+        out["can_export_publish"] = False
+        out["visual_coupling_triggered"] = True
+    return out
+
+
 def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float, work_dir: Path, render_meta: dict[str, Any] | None = None, *, qualified_model: str | None = None) -> dict[str, Any]:
     """AGT-11 (ليلى): STRICT Multimodal Video, Lip-Sync & Egyptian Pronunciation QA Gatekeeper — ZERO rubber-stamping!"""
     # 1. Deterministic Hard Gates (Audio, Pacing, Frozen-Mouth Talking Portraits, Robotic TTS Fallback)
@@ -2812,13 +2894,20 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
     if qualified_model:
         ep_title_qa = str(episode.get("title_ar") or "").strip()[:120]
         ep_topic_qa = str((episode.get("script") or {}).get("topic_ar") or ep_title_qa).strip()[:140]
+        ep_scenes_qa = (episode.get("script") or {}).get("scenes") or []
+        story_lines_qa = " | ".join(
+            f"S{i+1}: {str(sc_item.get('voiceover') or '').strip()[:75]}"
+            for i, sc_item in enumerate(ep_scenes_qa[:8])
+            if isinstance(sc_item, dict) and str(sc_item.get("voiceover") or "").strip()
+        )[:460]
         qa_prompt = (
             f"Act as P2Media's final audiovisual quality reviewer. Review the complete attached {dur:.1f}s "
             f"short for مساحة طمأنينة (title: '{ep_title_qa}', topic: '{ep_topic_qa}'). "
+            f"{f'Spoken story beats: {story_lines_qa}. ' if story_lines_qa else ''}"
             "Watch and listen together. Inspect intelligibility, dropped or clipped audio, "
             "pronunciation, timing, readable Arabic captions, safe margins, clean visual cuts, synchronization "
             "where someone visibly speaks, AND visual-to-story relevance (flag jarring off-topic footage such as an "
-            "unrelated child, pet, or random seasonal clip that contradicts the spoken scene in issues_ar and set "
+            "unrelated sports car, child, pet, or random clip that contradicts the spoken scene in issues_ar and set "
             "verdict to NEEDS_POLISH or FAIL when visuals noticeably clash with the script). "
             "Human Quran recitation is not Egyptian dialogue; do not require lip sync "
             "for voiceover or off-screen recitation. Do not infer licensing from the footage. Describe concrete "
@@ -2926,7 +3015,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             if (score_val >= 80 and raw_v == "PASS" and lip_val and pron_val and parsed_obj["captions_ok"] and full_video and not parsed_obj["issues_ar"] and not hard_issues)
             else ("FAIL" if score_val < 65 or raw_v == "FAIL" else "NEEDS_POLISH")
         )
-        return {
+        verdict_obj = {
             "agent": f"AGT-11 ليلى ({model_used} {'full_mp4' if full_video else 'contact_sheet'})",
             "score": score_val,
             "verdict": verdict_val,
@@ -2944,6 +3033,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             "issues": hard_issues + list(parsed_obj.get("issues_ar") or []),
             "summary_ar": str(parsed_obj.get("summary_ar") or ""),
         }
+        return evaluate_final_visual_coupling(meta, verdict_obj)
 
     # Files API URIs are scoped to the uploading Google project; inlineData can rotate across all configured project keys.
     active_qa_keys = [api_key] if (file_uri and not inline_video) else qa_api_keys
@@ -3912,11 +4002,13 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         from studio.religious_content_guard import assert_tamanina_modesty_prompt_safe, audit_religious_content, fetch_verified_quran_verse
         from studio.engine_c_motion_board import (
             SUPPORTED_MOTION_MODES,
+            assess_custom_svg_richness,
             render_motion_board_mp4,
             render_tamanina_viral_thumbnail_jpg,
             render_transparent_arabic_overlay_png,
             sanitize_agent_custom_markup,
         )
+        from studio.engines.registry import run_registered_scene_engine
         from studio.engine_b_stock_footage import (
             download_licensed_media_file,
             select_best_licensed_clip,
@@ -3925,11 +4017,13 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         from religious_content_guard import assert_tamanina_modesty_prompt_safe, audit_religious_content, fetch_verified_quran_verse
         from engine_c_motion_board import (
             SUPPORTED_MOTION_MODES,
+            assess_custom_svg_richness,
             render_motion_board_mp4,
             render_tamanina_viral_thumbnail_jpg,
             render_transparent_arabic_overlay_png,
             sanitize_agent_custom_markup,
         )
+        from engines.registry import run_registered_scene_engine
         from engine_b_stock_footage import (
             download_licensed_media_file,
             select_best_licensed_clip,
@@ -4053,7 +4147,18 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     ]
     layout_styles_pool = ["editorial_luxury", "kinetic_spotlight", "modern_bento_glass", "split_cinematic"]
     thumbnail_styles_pool = ["modern_minimal_clean", "asymmetric_editorial", "bold_contrast_card", "cinematic_minimal_glow", "editorial_poster", "split_contrast_badge", "curiosity_spotlight"]
-    palette = sc.get("palette") if isinstance(sc.get("palette"), dict) else {}
+    raw_pal_obj = sc.get("palette")
+    if isinstance(raw_pal_obj, dict):
+        palette = raw_pal_obj
+    elif isinstance(raw_pal_obj, list):
+        hexes = [str(c).strip() for c in raw_pal_obj if re.match(r"^#[0-9a-fA-F]{6}$", str(c or "").strip())]
+        palette = {
+            **({"bg": hexes[0]} if len(hexes) >= 1 else {}),
+            **({"accent": hexes[1]} if len(hexes) >= 2 else {}),
+            **({"text": hexes[2]} if len(hexes) >= 3 else {}),
+        }
+    else:
+        palette = {}
     default_bg, default_acc = palettes_pool[ep_seed % len(palettes_pool)]
     raw_bg = str(palette.get("bg") or "").strip()
     raw_acc = str(palette.get("accent") or "").strip()
@@ -4164,7 +4269,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             try:
                 if ch_id != "tamanina_space" and scene_dialect == "egyptian":
                     os.environ["ALLOW_VOICE_FALLBACK"] = "1"
-                _, eng = synthesize_character_voice(line, scene_voice, scene_char, scene_dialect, raw_wav, acting_style_override=scene_acting)
+                _, eng = synthesize_character_voice(
+                    line, scene_voice, scene_char, scene_dialect, raw_wav,
+                    acting_style_override=scene_acting, channel_id=ch_id,
+                )
             finally:
                 os.environ["ALLOW_VOICE_FALLBACK"] = prev_fb
             wav_p = work / f"seg_{idx}_narration.wav"
@@ -4237,8 +4345,24 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "camera_motion": str(s.get("camera_motion") or sc.get("camera_motion") or "push_in"),
                 "custom_svg_art": str(s.get("custom_svg_art") or ""),
                 "custom_scene_html": str(s.get("custom_scene_html") or ""),
+                "custom_engine_id": str(s.get("custom_engine_id") or sc.get("custom_engine_id") or "").strip().lower(),
                 "is_quran_recitation": False,
             }
+            # Plug-and-Play Scene Engine Registry (studio/engines/ — isolated try/except sandbox for employee/FORGE engines!)
+            if scene_spec["custom_engine_id"] and not scene_spec["custom_scene_html"]:
+                eng_res = run_registered_scene_engine(
+                    scene_spec["custom_engine_id"],
+                    scene_spec,
+                    {"channel_id": ch_id, "accent_hex": accent_hex, "bg_hex": bg_hex},
+                )
+                if eng_res.get("ok"):
+                    if eng_res.get("custom_scene_html"):
+                        scene_spec["custom_scene_html"] = str(eng_res["custom_scene_html"])
+                    elif eng_res.get("custom_svg_art"):
+                        scene_spec["custom_svg_art"] = str(eng_res["custom_svg_art"])
+                    print(f"[SCENE ENGINE PLUGIN] scene={idx+1} engine={scene_spec['custom_engine_id']} ok ({eng_res.get('elapsed_ms')}ms)")
+                else:
+                    print(f"[WARN] Scene engine plugin fallback on scene={idx+1} ({scene_spec['custom_engine_id']}): {eng_res.get('error')}")
 
         # Decide this scene's visual source 100% freely from AGT-15/AGT-05's visual_mode + per-scene script (NEVER force hybrid over custom motion graphics!)
         explicit_src = str(s.get("visual_source") or "").strip().lower()
@@ -4760,6 +4884,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     thumb_cta_ar = str(sc["thumbnail_cta_ar"]).strip() if "thumbnail_cta_ar" in sc else ""
     thumb_show_ornament = bool(sc["show_ornament"]) if "show_ornament" in sc else False
     custom_thumb_html = str(sc.get("custom_thumbnail_html") or "").strip()
+    preserve_thumb_photo = bool(thumb_flux_prompt) and str(sc.get("thumbnail_bg_mode") or "").strip().lower() != "graphic_only"
     try:
         render_tamanina_viral_thumbnail_jpg(
             headline_ar=viral_headline,
@@ -4777,6 +4902,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             show_channel_badge=show_badge,
             font_family=ep_font_family or "Cairo",
             custom_thumbnail_html=custom_thumb_html or None,
+            preserve_requested_photo=preserve_thumb_photo,
         )
     except Exception as thumb_err:
         print(f"[WARN] Tamanina viral thumbnail render fallback to video frame: {thumb_err}")
@@ -4893,8 +5019,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                                 spec["headline_size_px"] = int(new_hsize)
                             if new_kws:
                                 spec["highlight_keywords_ar"] = new_kws
-                            # If Yara authored validated custom SVG rescue art for image-free motion_board scenes, inject it cleanly!
-                            if new_custom_svg and not spec.get("bg_image_data_uri") and not rec.get("stock_video_path"):
+                            # Allow Yara to rescue empty image-free scenes OR upgrade under-styled wireframe SVGs
+                            # (while preserving rich employee-drawn SVGs and stock/FLUX photography intact!)
+                            svg_richness = assess_custom_svg_richness(spec.get("custom_svg_art") or "")
+                            can_yara_upgrade_svg = (not spec.get("custom_svg_art")) or bool(svg_richness.get("under_styled_wireframe"))
+                            if new_custom_svg and can_yara_upgrade_svg and not spec.get("bg_image_data_uri") and not rec.get("stock_video_path"):
                                 spec["custom_svg_art"] = new_custom_svg
                                 spec["custom_scene_html"] = ""
                         spec["accent_hex"] = accent_hex
@@ -4941,6 +5070,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         show_channel_badge=show_badge,
                         font_family=ep_font_family or "Cairo",
                         custom_thumbnail_html=custom_thumb_html or None,
+                        preserve_requested_photo=preserve_thumb_photo,
                     )
                     art_review["upgraded"] = True
                     print(f"[AGT-05 YARA AUTO-UPGRADE DONE] style={ep_layout_style} | thumb={ep_thumb_style} | accent={accent_hex}")
@@ -5108,6 +5238,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 show_channel_badge=show_badge,
                 font_family=ep_font_family or "Cairo",
                 custom_thumbnail_html=custom_thumb_html or None,
+                preserve_requested_photo=preserve_thumb_photo,
             )
             cs_png = _build_4frame_contact_sheet_png(out_mp4, work / f"{ep_clean}_cinema_cs_{iter_num}.png")
             return {"mp4": out_mp4, "thumb_jpg": thumb_jpg, "contact_sheet_png": cs_png}

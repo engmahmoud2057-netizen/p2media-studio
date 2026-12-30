@@ -12,6 +12,7 @@ import {
   resolveYouTubeOAuthCredentialsAsync,
   uid,
 } from "../../_creator-core.js";
+import { evaluateYppEligibilityRadar } from "../../_domain/media/creator-core-policies.js";
 import { recordOmegaEvidence } from "../../_omega-foundation.js";
 import { upsertChannelWorldModel } from "../../_omega-artificial-scientist.js";
 import { syncYouTubeAudienceComments } from "../../_audience-intelligence.js";
@@ -176,10 +177,11 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
 
     let videosSynced = 0;
     let videoAnalyticsSynced = 0;
+    const videoPolicyAlerts = [];
     if (pubEps.length) {
       const vidIds = pubEps.map((e) => e.youtube_video_id).filter(Boolean);
       const vResp = await fetch(
-        `https://www.googleapis.com/youtube/v3/videos?part=statistics,snippet,status&fields=items(id,statistics(viewCount),snippet(channelId,publishedAt,title),status(privacyStatus))&id=${encodeURIComponent(vidIds.join(','))}`,
+        `https://www.googleapis.com/youtube/v3/videos?part=statistics,snippet,status&fields=items(id,statistics(viewCount),snippet(channelId,publishedAt,title),status(privacyStatus,madeForKids,uploadStatus,rejectionReason))&id=${encodeURIComponent(vidIds.join(','))}`,
         { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(10000) },
       );
       if (vResp.ok) {
@@ -201,6 +203,15 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
           if (!ep || seen.has(v.id) || !/^\d+$/.test(count) || !Number.isSafeInteger(Number(count))) continue;
           if (v.snippet?.channelId && ytChannelId !== v.snippet.channelId) continue;
           seen.add(v.id);
+          if (v.status?.madeForKids === true) {
+            videoPolicyAlerts.push({ video_id: v.id, episode_id: ep.id, issue: 'MADE_FOR_KIDS_FLAGGED', detail: 'COPPA kids flag enabled on YouTube (reduces ad revenue)' });
+          }
+          if (v.status?.rejectionReason || (v.status?.uploadStatus && !['processed', 'uploaded'].includes(String(v.status.uploadStatus).toLowerCase()))) {
+            videoPolicyAlerts.push({ video_id: v.id, episode_id: ep.id, issue: 'UPLOAD_OR_POLICY_REJECTION', detail: String(v.status?.rejectionReason || v.status?.uploadStatus) });
+          }
+          if (v.contentDetails?.licensedContent === true) {
+            videoPolicyAlerts.push({ video_id: v.id, episode_id: ep.id, issue: 'LICENSED_CONTENT_CLAIM_NOTICE', detail: 'YouTube contentDetails.licensedContent=true (inspect for Content ID claim)' });
+          }
           const vc = Number(count);
           await db.prepare('UPDATE creator_episodes SET views_count = ?, updated_at = ? WHERE id = ? AND channel_id = ? AND youtube_video_id = ?')
             .bind(vc, now, ep.id, channelId, v.id).run().catch(() => {});
@@ -277,12 +288,74 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
     const commentsSyncStatus = String(commentsSyncRes?.status || (commentsSyncRes?.ok ? 'OK' : 'COMMENTS_SYNC_ERROR'));
     const commentsSyncErrors = Array.isArray(commentsSyncRes?.errors) ? commentsSyncRes.errors.slice(0, 5) : [];
 
-    // Step 5: Pull LIVE Top Countries & LIVE Top-Performing Videos (28d) from YouTube Analytics API v2!
-    // Replaces all legacy hardcoded demographics/stats so AGT-01/03/04 decide strictly from real API data!
+    // Step 5: Pull LIVE Top Countries, Top-Performing Videos (28d), YPP 365d/90d Eligibility Radar,
+    // and Fail-Open Monetary Analytics probe (when yt-analytics-monetary.readonly is granted)!
     const topCountries = [];
     const topVideos = [];
+    let watchHours365d = null;
+    let views90d = null;
+    let monetaryAnalytics = {
+      scope_granted: false,
+      status: 'PRE_YPP_OR_SCOPE_NOT_GRANTED',
+      estimated_revenue_28d: null,
+      cpm_28d: null,
+      rpm_28d: null,
+      monetized_playbacks_28d: null,
+    };
     if (analyticsV2Synced) {
+      const start365d = new Date(Date.now() - 365 * 86400 * 1000).toISOString().slice(0, 10);
+      const start90d = new Date(Date.now() - 90 * 86400 * 1000).toISOString().slice(0, 10);
       await Promise.all([
+        (async () => {
+          try {
+            const r365 = await fetch(
+              `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${start365d}&endDate=${endDate}&metrics=estimatedMinutesWatched`,
+              { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(8000) },
+            );
+            if (r365.ok) {
+              const j365 = await r365.json();
+              const mins = Number((j365?.rows || [])[0]?.[0] ?? NaN);
+              if (Number.isFinite(mins) && mins >= 0) watchHours365d = Number((mins / 60).toFixed(2));
+            }
+          } catch (_) {}
+        })(),
+        (async () => {
+          try {
+            const r90 = await fetch(
+              `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${start90d}&endDate=${endDate}&metrics=views`,
+              { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(8000) },
+            );
+            if (r90.ok) {
+              const j90 = await r90.json();
+              const v90 = Number((j90?.rows || [])[0]?.[0] ?? NaN);
+              if (Number.isFinite(v90) && v90 >= 0) views90d = v90;
+            }
+          } catch (_) {}
+        })(),
+        (async () => {
+          try {
+            const mResp = await fetch(
+              `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${startDate}&endDate=${endDate}&metrics=estimatedRevenue,cpm,monetizedPlaybacks`,
+              { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(7000) },
+            );
+            if (mResp.ok) {
+              const mj = await mResp.json();
+              const mRow = (mj?.rows || [])[0];
+              const rev = Array.isArray(mRow) ? Number(mRow[0] || 0) : 0;
+              const cpm = Array.isArray(mRow) ? Number(mRow[1] || 0) : 0;
+              const mpb = Array.isArray(mRow) ? Number(mRow[2] || 0) : 0;
+              const v28 = Number(analytics28d?.views_28d || 0);
+              monetaryAnalytics = {
+                scope_granted: true,
+                status: 'LIVE_MONETARY_SYNCED',
+                estimated_revenue_28d: Number(rev.toFixed(2)),
+                cpm_28d: Number(cpm.toFixed(2)),
+                rpm_28d: v28 > 0 ? Number(((rev / v28) * 1000).toFixed(2)) : 0,
+                monetized_playbacks_28d: mpb,
+              };
+            }
+          } catch (_) {}
+        })(),
         (async () => {
           try {
             const geoUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${startDate}&endDate=${endDate}&dimensions=country&metrics=views,estimatedMinutesWatched&sort=-views&maxResults=6`;
@@ -352,7 +425,32 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
           importance: 9,
         }).catch(() => {});
       }
+      const yppRadarLive = evaluateYppEligibilityRadar({
+        subscribers: liveSubs,
+        watchHours365d,
+        shortsViews90d: views90d,
+        subsGained28d: analytics28d?.subscribers_gained_28d ?? null,
+        watchHours28d: analytics28d?.watch_hours_28d ?? null,
+        views28d: analytics28d?.views_28d ?? null,
+      });
+      await recordAgentMemory(db, {
+        channelId,
+        agentId: 'AGT-07',
+        memoryType: 'ypp_eligibility_radar',
+        titleAr: 'رادار تأهّل الأرباح YPP وسلامة الفيديوهات',
+        lessonAr: `${yppRadarLive.summary_ar} | تنبيهات سياسات الفيديوهات: ${videoPolicyAlerts.length}${monetaryAnalytics.scope_granted ? ` | أرباح 28 يوم: $${monetaryAnalytics.estimated_revenue_28d} (RPM $${monetaryAnalytics.rpm_28d})` : ''}.`,
+        importance: videoPolicyAlerts.length ? 10 : 8,
+      }).catch(() => {});
     }
+
+    const yppEligibilityRadar = evaluateYppEligibilityRadar({
+      subscribers: liveSubs,
+      watchHours365d,
+      shortsViews90d: views90d,
+      subsGained28d: analytics28d?.subscribers_gained_28d ?? null,
+      watchHours28d: analytics28d?.watch_hours_28d ?? null,
+      views28d: analytics28d?.views_28d ?? null,
+    });
 
     // Step 6 (Audit #11): Continuous Learning Loop at 24h, 72h, and 7d (168h) maturity windows!
     const learningWindowsEvaluated = [];
@@ -477,6 +575,9 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
       video_analytics_synced: videoAnalyticsSynced,
       top_countries: topCountries,
       top_videos: topVideos,
+      ypp_eligibility_radar: yppEligibilityRadar,
+      video_policy_alerts: videoPolicyAlerts,
+      monetary_analytics: monetaryAnalytics,
       learning_windows_evaluated: learningWindowsEvaluated,
       channel_world_model_version: worldModelRes?.model_version || null,
       tiktok_analytics: tiktokStatus,

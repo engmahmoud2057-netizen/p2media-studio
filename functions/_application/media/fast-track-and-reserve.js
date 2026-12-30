@@ -33,6 +33,10 @@ import {
   parseValidSurahAyahRef,
   detect14DayMeetingRepetition,
 } from '../../_domain/media/repetition-and-scripture-policy.js';
+import {
+  normalizeEpisodePalette,
+  buildUnifiedVisualVoiceContractDirective,
+} from '../../_domain/media/episode-pure-policies.js';
 import { loadRecent14DayTopicsAndVerses } from '../../_infrastructure/d1/repetition-repository.js';
 import {
   isProduction,
@@ -159,11 +163,24 @@ export async function releaseFastTrackZeroOutputEpisode(rawEnv, {
 
     // 2) Lean 2-Step Fast-Track Creative Generation (AGT-04) + Full Sharia/Modesty/Quran/YPP Gates + Independent AGT-07 Audit
     /* repetition & scripture helpers imported cleanly from _domain/_infrastructure */
-    const [recentRowsRes, recentRepWindow] = await Promise.all([
+    const [recentRowsRes, recentRepWindow, recentFastStyleRes, fastMarwanBrief, fastSalmaBrief] = await Promise.all([
       db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 12').bind(channelId).all().catch(() => ({ results: [] })),
       loadRecent14DayTopicsAndVerses(db, channelId, targetDate, { forEpisodeRelease: true }),
+      db.prepare(
+        `SELECT script_json FROM creator_episodes
+          WHERE channel_id = ? AND publish_status NOT IN ('cancelled','qa_exhausted_escalated')
+            AND json_valid(script_json)
+          ORDER BY created_at DESC LIMIT 3`
+      ).bind(channelId).all().catch(() => ({ results: [] })),
+      loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 720 }).catch(() => null),
+      loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 420 }).catch(() => null),
     ]);
     const recentTitles = (recentRowsRes?.results || []).map((r) => r.title_ar).filter(Boolean);
+    const fastUnifiedContract = buildUnifiedVisualVoiceContractDirective({
+      marwanBrief: fastMarwanBrief,
+      salmaBriefAr: fastSalmaBrief?.brief_ar || '',
+      recentStyleRows: recentFastStyleRes?.results || [],
+    });
     const bible = extractJsonSafe(chRow.character_bible_json) || {};
     const cairoSeasonT = getCairoSeasonContext(targetDate);
     const cairoClock = cairoNow();
@@ -176,7 +193,8 @@ export async function releaseFastTrackZeroOutputEpisode(rawEnv, {
 توجيه بصري موسمي للإضاءة والمشاهد فقط: ${cairoSeasonT.season_ar}
 عناوين ومواضيع الحلقات السابقة الممنوع تكرارها نهائياً: ${[...recentTitles.slice(0, 8), ...(recentRepWindow?.topics || []).slice(0, 6)].join(' | ') || 'لا يوجد'}
 
-المطلوب: ابتكار حلقة شورت (short) واحدة جديدة تماماً وخارج الصندوق بعدد مشاهد يناسب الفكرة بأسلوب مصري صادق ودافئ يوقف الإبهام من أول ثانيتين بموقف إنساني حقيقي أو قصة واقع يومي ملموسة، وينتهي بدعوة هادئة والصلاة على النبي ﷺ في التعليقات.
+المطلوب: ابتكار حلقة شورت (short) واحدة جديدة تماماً وخارج الصندوق بعدد مشاهد يناسب الفكرة بأسلوب مصري صادق ودافئ يوقف الإبهام من أول ثانيتين بموقف إنساني حقيقي أو قصة واقع يومي ملموسة، مع توظيف الصلاة على النبي ﷺ بعفوية في اللحظة الدرامية الأنسب داخل السرد بدون صيغة محفوظة.
+${fastUnifiedContract.directive_ar}
 • التزم حصراً بـ \`"verse_mode": "REFLECTION_ONLY"\` و\`"surah_ayah_ref": null\` بدون أي تلاوة أو اقتباس قرآني حرفي في هذا المسار السريع خارج محضر المجلس، وممنوع TTS للقرآن وممنوع الأحاديث غير الموثقة أو الفتاوى أو الموسيقى (\`music_allowed: false\`) أو النساء غير المحجبات.
 • اختر لمشاهد السرد صوت راوٍ رسمي مناسب من (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr\`)، واكتب \`on_screen_subtitle_ar\` مطابقاً حرفياً لـ \`voiceover\` بلا أي خطأ إملائي.
 أرجع JSON صالح فقط:
@@ -262,6 +280,7 @@ export async function releaseFastTrackZeroOutputEpisode(rawEnv, {
     });
     const baseFastDesc = String(pTam.description_ar || `${pTam.title_ar}`).trim();
     const missingFastHashes = (seoT.youtube_hashtags || []).filter((h) => !baseFastDesc.toLowerCase().includes(h.toLowerCase()));
+    const fastNormPalette = normalizeEpisodePalette(pTam.script?.palette);
     let finalEpData = {
       format: 'short',
       title_ar: String(pTam.title_ar).trim().slice(0, 90),
@@ -270,6 +289,7 @@ export async function releaseFastTrackZeroOutputEpisode(rawEnv, {
       pinned_comment_ar: String(pTam.pinned_comment_ar || 'صلِّ على النبي ﷺ في التعليقات 🤍').trim(),
       script: {
         ...pTam.script,
+        ...(Object.keys(fastNormPalette).length ? { palette: fastNormPalette } : {}),
         topic_ar: selectedTopic,
         seasonal_visual_mood_only: cairoSeasonT.season_ar,
         production_engine: pTam.script.production_engine || 'engine_d_hybrid',
@@ -507,9 +527,15 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
 
   try {
     /* repetition & scripture helpers imported cleanly from _domain/_infrastructure */
-    const [recentRowsRes, recentRepWindow] = await Promise.all([
+    const [recentRowsRes, recentRepWindow, recentEvStyleRes] = await Promise.all([
       db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 15').bind(channelId).all().catch(() => ({ results: [] })),
       loadRecent14DayTopicsAndVerses(db, channelId, targetDate, { forEpisodeRelease: true }),
+      db.prepare(
+        `SELECT script_json FROM creator_episodes
+          WHERE channel_id = ? AND publish_status NOT IN ('cancelled','qa_exhausted_escalated')
+            AND json_valid(script_json)
+          ORDER BY created_at DESC LIMIT 3`
+      ).bind(channelId).all().catch(() => ({ results: [] })),
     ]);
     const recentTitles = (recentRowsRes?.results || []).map((r) => r.title_ar).filter(Boolean);
     const bible = extractJsonSafe(chRow.character_bible_json) || {};
@@ -531,23 +557,29 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
     const evLiveAutoTags = Array.isArray(evLiveAuto?.youtube_tags) ? evLiveAuto.youtube_tags.slice(0, 8) : [];
     const yaraCraftBrief = getEmployeeCraftBrief('AGT-05', { maxChars: 340 })?.brief_ar || '';
     const adamEvBrief = getEmployeeCraftBrief('AGT-08', { maxChars: 300 })?.brief_ar || '';
+    const evUnifiedContract = buildUnifiedVisualVoiceContractDirective({
+      marwanBrief: marwanEvBrief,
+      salmaBriefAr: salmaSelfEvBrief?.brief_ar || '',
+      recentStyleRows: recentEvStyleRes?.results || [],
+    });
     const evPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
-أنت نور الكاتبة (AGT-04) + يارا المصممة (AGT-05) + مالك المخرج (AGT-15) + آدم التسويق والـ Growth Hacking SEO (AGT-08) لقناة «${chRow.name}» (${chRow.handle}).
+أنت نور الكاتبة (AGT-04) + يارا المصممة (AGT-05) + فارس الصوت (AGT-06) + مالك المخرج (AGT-15) + آدم التسويق والـ Growth Hacking SEO (AGT-08) لقناة «${chRow.name}» (${chRow.handle}).
 هوية القناة (بوصلة قيم لا قفص أفكار): ${bible.world_premise_ar || chRow.niche_ar}
 ${yaraCraftBrief}
 ${adamEvBrief}
 ${evLiveAutoTags.length ? `كلمات بحث YouTube Egypt Autocomplete الحية للاستلهام: ${JSON.stringify(evLiveAutoTags)}` : ''}
 ${marwanEvBrief?.brief_ar || ''}
 ${salmaSelfEvBrief?.brief_ar || ''}
-المطلوب: ابتكار حلقة شورت (short) **احتياطية دائمة الصلاحية (evergreen)** صالحة للنشر في أي يوم وأي فصل بدون إشارة للشتاء أو الصيف أو تاريخ معين، ومبتكرة خارج الصندوق (قصة إنسانية/حرفية/موقف يومي/علم نفس عن الأمانة، إتقان العمل، الكلمة الطيبة، جبر الخواطر، أو الحكمة الهادئة — ابتعد تماماً عن تكرار موضوع «الفقد» أو «الشتاء» أو أي عنوان سابق!).
+المطلوب: ابتكار حلقة شورت (short) **احتياطية دائمة الصلاحية (evergreen)** صالحة للنشر في أي يوم وأي فصل بدون إشارة للشتاء أو الصيف أو تاريخ معين، ومبتكرة خارج الصندوق (قصة إنسانية/حرفية/موقف يومي/علم نفس عن الأمانة، إتقان العمل، الكلمة الطيبة، جبر الخواطر، أو الحكمة الهادئة — ابتعد تماماً عن تكرار موضوع «الفقد» أو «الشتاء» أو أي عنوان سابق!). وظّفوا الصلاة على النبي ﷺ بعفوية في اللحظة الدرامية الأنسب داخل السرد بدون صيغة محفوظة.
 مواضيع وعناوين سابقة ممنوع تكرارها: ${[...recentTitles.slice(0, 10), ...(recentRepWindow?.topics || []).slice(0, 6)].join(' | ') || 'لا يوجد'}
+${evUnifiedContract.directive_ar}
 قواعد صارمة:
 • التزم حصراً بـ \`"verse_mode": "REFLECTION_ONLY"\` و\`"surah_ayah_ref": null\` بدون أي اقتباس قرآني حرفي أو أحاديث غير موثقة أو موسيقى (\`music_allowed: false\`).
 • إذا كانت القصة خيالية، اكتب إفصاحاً صريحاً في الوصف والتعليق المثبت وممنوع تماماً استخدام «قصص واقعية» أو «#قصص_من_الواقع».
-• **إخراج واستوديو حر 100% (بدون قالب ثابت ولا شرائح سادة فاضية):** امزجوا بحرية بين \`ai_video_gen\` (مع \`flux_prompt_en\` و\`motion_prompt_en\` لمشهد الهوك المبتكر)، و\`flux_ai_scenic\` (مع \`camera_motion\`)، و\`stock_footage\` (مع إمكانية تركيب \`custom_svg_art\` شفاف فوقه)، و\`motion_board\` (مع رسم أنيميشن حر أقل من 2500 حرف بعلامات \`'...'\` في \`custom_svg_art\` أو \`custom_scene_html\` بدون \`<script>\`)، واختاروا \`ambient_sound\` طبيعي حلال بدون موسيقى (\`none | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds\`). اختاروا ألوان \`palette\` أصلية، خط عربي عصري (\`font_family\`: \`Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria | Almarai\`)، وتصميم غلاف عصري (\`thumbnail_flux_prompt_en\` + \`thumbnail_style\` أو \`custom_thumbnail_html\`) مع \`thumbnail_hook_ar\` (2–4 كلمات خاطفة) و\`show_ornament: false\`.
+• **إخراج واستوديو حر 100% (بدون قالب ثابت ولا شرائح سادة فاضية):** امزجوا بحرية بين \`ai_video_gen\` (مع \`flux_prompt_en\` و\`motion_prompt_en\` لمشهد الهوك المبتكر)، و\`flux_ai_scenic\` (مع \`camera_motion\`)، و\`stock_footage\` (مع إمكانية تركيب \`custom_svg_art\` شفاف فوقه)، و\`motion_board\` (مع رسم أنيميشن حر أقل من 2500 حرف بعلامات \`'...'\` في \`custom_svg_art\` أو \`custom_scene_html\` بدون \`<script>\`)، واختاروا \`ambient_sound\` طبيعي حلال بدون موسيقى (\`none | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds\`). اختاروا خطاً عربياً عصرياً (\`font_family\`: \`Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria | Almarai\`)، وتصميم غلاف عصري حر (\`thumbnail_flux_prompt_en\` + \`thumbnail_style\` أو \`custom_thumbnail_html\` مع \`{{BG_IMAGE}}\` و\`{{HEADLINE}}\` أو \`thumbnail_bg_mode:"graphic_only"\`) مع \`thumbnail_hook_ar\` (2–4 كلمات خاطفة) و\`show_ornament: false\`.
 • **SEO حقيقي من آدم AGT-08:** اكتبوا في \`seo.youtube_tags\` من 8 إلى 14 كلمة بحثية مصرية مرتبطة بالحلقة + 3–4 هاشتاجات في \`seo.youtube_hashtags\`.
-• اختر صوتاً رسمياً من (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr\`) واجعل \`on_screen_subtitle_ar\` مطابقاً حرفياً لـ \`voiceover\`.
-• أرجع JSON صالح فقط يحتوي: \`format:"short"\`, \`topic_ar\`, \`release_decision:"APPROVE"\`, \`title_ar\`, \`hook_ar\`, \`description_ar\`, \`pinned_comment_ar\`, \`seo:{"youtube_tags":[...],"youtube_hashtags":[...]}\`, \`sharia_review:{"passed":true,"notes_ar":"..."}\`, و\`script\` به \`production_engine:"engine_d_hybrid"\`, \`font_family\`, \`palette\`, \`thumbnail_style\`, \`thumbnail_hook_ar\`, \`thumbnail_flux_prompt_en\`, \`custom_thumbnail_html\`, \`thumbnail_show_badge:false\`, \`thumbnail_cta_ar:""\`, \`hero_scene_index:0\`, \`show_ornament:false\`, وعدد مناسب من \`scenes\` (مع \`voiceover\`, \`on_screen_title_ar\`, \`on_screen_subtitle_ar\`, \`visual_source\`, \`flux_prompt_en\`, \`motion_prompt_en\`, \`camera_motion\`, \`ambient_sound\`, \`stock_query_en\`, \`custom_svg_art\`, \`custom_scene_html\`, \`locked_voice\`).`;
+• اختر صوتاً رسمياً من (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr\`) واكتب \`voice_acting_style_en\` لكل مشهد واجعل \`on_screen_subtitle_ar\` مطابقاً حرفياً لـ \`voiceover\`.
+• أرجع JSON صالح فقط يحتوي: \`format:"short"\`, \`topic_ar\`, \`release_decision:"APPROVE"\`, \`title_ar\`, \`hook_ar\`, \`description_ar\`, \`pinned_comment_ar\`, \`seo:{"youtube_tags":[...],"youtube_hashtags":[...]}\`, \`sharia_review:{"passed":true,"notes_ar":"..."}\`, و\`script\` به \`production_engine:"engine_d_hybrid"\`, \`font_family\`, \`palette:{"bg":"#RRGGBB","accent":"#RRGGBB","text":"#RRGGBB"}\`, \`thumbnail_style\`, \`thumbnail_bg_mode\`, \`thumbnail_hook_ar\`, \`thumbnail_flux_prompt_en\`, \`custom_thumbnail_html\`, \`thumbnail_show_badge:false\`, \`thumbnail_cta_ar:""\`, \`hero_scene_index:0\`, \`show_ornament:false\`, وعدد مناسب من \`scenes\` (مع \`voiceover\`, \`voice_acting_style_en\`, \`on_screen_title_ar\`, \`on_screen_subtitle_ar\`, \`visual_source\`, \`flux_prompt_en\`, \`motion_prompt_en\`, \`camera_motion\`, \`ambient_sound\`, \`stock_query_en\`, \`custom_svg_art\`, \`custom_scene_html\`, \`custom_engine_id\`, \`locked_voice\`).`;
 
     const genRes = await callGeminiCreator(env, evPrompt, {
       fetchImpl,
@@ -599,6 +631,7 @@ ${salmaSelfEvBrief?.brief_ar || ''}
     });
     const evBaseDesc = String(pDraft.description_ar || `${pDraft.title_ar} #مساحة_طمأنينة #shorts`).trim();
     const evMissingHashes = (seoT.youtube_hashtags || []).filter((h) => !evBaseDesc.toLowerCase().includes(h.toLowerCase()));
+    const evNormPalette = normalizeEpisodePalette(pDraft.script?.palette);
     const finalEp = {
       format: 'short',
       title_ar: String(pDraft.title_ar).trim().slice(0, 90),
@@ -607,6 +640,7 @@ ${salmaSelfEvBrief?.brief_ar || ''}
       pinned_comment_ar: String(pDraft.pinned_comment_ar || 'صلِّ على النبي ﷺ في التعليقات 🤍').trim(),
       script: {
         ...pDraft.script,
+        ...(Object.keys(evNormPalette).length ? { palette: evNormPalette } : {}),
         topic_ar: selectedTopic,
         production_engine: pDraft.script.production_engine || 'engine_d_hybrid',
         visual_engine: pDraft.script.visual_engine || pDraft.script.production_engine || 'engine_d_hybrid',

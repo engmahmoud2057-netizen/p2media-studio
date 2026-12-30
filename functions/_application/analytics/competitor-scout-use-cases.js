@@ -12,6 +12,7 @@ import {
   extractCompetitorSeoMetadata,
   buildCompetitorSeoDigest,
   formatMarwanCompetitorBrief,
+  isCompetitorVideoEligibleForChannel,
 } from "../../_domain/analytics/competitor-scout-policies.js";
 
 async function getYouTubeAuthHeadersOrKey(db, env, channelId, fetchImpl) {
@@ -261,13 +262,16 @@ export async function runDailyCompetitorVideoScout(db, env, {
 
     // 3) Hydrate exact statistics + channel subscriber counts (2 units total!)
     const vData = await ytGet(`videos?part=snippet,statistics,contentDetails&id=${encodeURIComponent(idsList.join(','))}`, auth, fetchImpl);
-    const rawVideos = (vData?.items || []).map((v) => {
+    const hydratedVideos = (vData?.items || []).map((v) => {
       const seoMeta = extractCompetitorSeoMetadata(v?.snippet);
       return {
         video_id: v?.id,
         channel_id: v?.snippet?.channelId || '',
         channel_title: String(v?.snippet?.channelTitle || '').slice(0, 80),
         title: String(v?.snippet?.title || '').slice(0, 140),
+        description: String(v?.snippet?.description || '').slice(0, 260),
+        default_language: String(v?.snippet?.defaultLanguage || ''),
+        default_audio_language: String(v?.snippet?.defaultAudioLanguage || ''),
         published_at: v?.snippet?.publishedAt || '',
         views: Number(v?.statistics?.viewCount || 0),
         likes: Number(v?.statistics?.likeCount || 0),
@@ -276,6 +280,8 @@ export async function runDailyCompetitorVideoScout(db, env, {
         competitor_hashtags: seoMeta.competitor_hashtags,
       };
     }).filter((v) => v.video_id && v.views >= 10000);
+    const rawVideos = hydratedVideos.filter((v) => isCompetitorVideoEligibleForChannel(v, { channelId }).eligible);
+    const filteredIneligibleCount = Math.max(0, hydratedVideos.length - rawVideos.length);
 
     const chIds = [...new Set(rawVideos.map((v) => v.channel_id).filter(Boolean))].slice(0, 25);
     const chSubs = {};
@@ -425,17 +431,19 @@ export async function loadLatestMarwanCompetitorBrief(db, { channelId = 'tamanin
     ).bind(channelId, Math.max(limit * 3, 9)).all().catch(() => ({ results: [] }));
     const rawRows = res?.results || [];
     if (!rawRows.length) return null;
-    // Deduplicate by video_id so the brief always carries distinct competitor videos
+    // Deduplicate by video_id AND drop any foreign-script / incompatible-creed leaks (e.g. legacy Hindi signals)
     const seenVids = new Set();
     const rows = [];
     for (const r of rawRows) {
       const p = extractJsonSafe(r.payload_json) || {};
       const vid = String(p.video_id || r.id).trim();
       if (seenVids.has(vid)) continue;
+      if (!isCompetitorVideoEligibleForChannel(p, { channelId }).eligible) continue;
       seenVids.add(vid);
       rows.push(r);
       if (rows.length >= limit) break;
     }
+    if (!rows.length) return null;
     const items = rows.map((r) => {
       const p = extractJsonSafe(r.payload_json) || {};
       return {

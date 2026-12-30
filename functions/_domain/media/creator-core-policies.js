@@ -644,7 +644,7 @@ export const KIDS_TRAP_WORDS = [
 ];
 
 // AGT-07 (هاجر): Deterministic + AI 100-Point YPP Monetization & CTR Gatekeeper!
-export function runYppMonetizationAudit({ channel, episode, recentTitles = [] }) {
+export function runYppMonetizationAudit({ channel, episode, recentTitles = [], recentVisualFingerprints = [] }) {
   const checks = [];
   let score = 100;
 
@@ -768,6 +768,23 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [] })
       : 'ملاحظة على إعدادات القناة: اضبط Country of Residence = Egypt في YouTube Studio لتفعيل عداد الأرباح.',
   });
 
+  // 9. Optional Pre-Render Visual Variety Advisory (guards against YouTube Repetitious/Template Content YPP rejection)
+  if (Array.isArray(recentVisualFingerprints) && recentVisualFingerprints.length >= 2) {
+    const sc = episode?.script && typeof episode.script === 'object' ? episode.script : {};
+    const palBg = typeof sc.palette === 'object' && sc.palette ? String(sc.palette.bg || '') : '';
+    const curFp = `${String(sc.production_engine || '')}|${String(sc.thumbnail_style || '')}|${palBg}`.toLowerCase();
+    const repeatedSameFp = Boolean(curFp && curFp !== '||' && recentVisualFingerprints.slice(0, 2).every((fp) => String(fp || '').toLowerCase() === curFp));
+    if (repeatedSameFp) score -= 10;
+    checks.push({
+      code: 'YPP_VISUAL_VARIETY_ADVISORY',
+      label_ar: 'تنويع البصريات والغلاف (حماية من رفض Repetitious / Template Content)',
+      passed: !repeatedSameFp,
+      detail_ar: !repeatedSameFp
+        ? 'تكوين بصري ولوني متنوع عن الحلقتين السابقتين.'
+        : 'تحذير: تطابق نمط الغلاف واللون والمحرك في 3 حلقات متتالية يرفع خطر رفض YPP بتهمة القوالب المكررة.',
+    });
+  }
+
   score = Math.max(0, Math.min(100, score));
   const verdict = score >= 85 ? 'MONETIZATION_SAFE' : (score >= 65 ? 'NEEDS_AUTO_FIX' : 'BLOCKED_YPP_RISK');
   const badge_ar = verdict === 'MONETIZATION_SAFE'
@@ -794,6 +811,90 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [] })
     can_auto_publish: verdict === 'MONETIZATION_SAFE',
     format,
     checks,
+  };
+}
+
+/**
+ * Pure Stage-B YPP Eligibility Progress Radar (AGT-07 Hajar):
+ * Tracks live progress against YouTube Partner Program official thresholds:
+ *   - Full Ad-Revenue Tier: 1,000 subscribers AND (4,000 public watch hours in 365d OR 10,000,000 Shorts views in 90d)
+ *   - Fan-Funding Tier:       500 subscribers AND (3,000 public watch hours in 365d OR  3,000,000 Shorts views in 90d)
+ */
+export function evaluateYppEligibilityRadar({
+  subscribers = 0,
+  watchHours365d = null,
+  shortsViews90d = null,
+  subsGained28d = null,
+  watchHours28d = null,
+  views28d = null,
+} = {}) {
+  const subs = Math.max(0, Number(subscribers || 0));
+  const wh365 = Number.isFinite(Number(watchHours365d)) && watchHours365d !== null ? Math.max(0, Number(watchHours365d)) : null;
+  const sv90 = Number.isFinite(Number(shortsViews90d)) && shortsViews90d !== null ? Math.max(0, Number(shortsViews90d)) : null;
+  const subsPct = Number(Math.min(100, (subs / 1000) * 100).toFixed(1));
+  const wh365Pct = wh365 !== null ? Number(Math.min(100, (wh365 / 4000) * 100).toFixed(1)) : null;
+  const sv90Pct = sv90 !== null ? Number(Math.min(100, (sv90 / 10_000_000) * 100).toFixed(2)) : null;
+
+  const subsPerDay = Number.isFinite(Number(subsGained28d)) && Number(subsGained28d) > 0
+    ? Number((Number(subsGained28d) / 28).toFixed(2))
+    : 0;
+  const subsRemaining = Math.max(0, 1000 - subs);
+  const etaDaysTo1000Subs = subsRemaining === 0 ? 0 : (subsPerDay > 0 ? Math.ceil(subsRemaining / subsPerDay) : null);
+
+  const fullEligible = subs >= 1000 && ((wh365 !== null && wh365 >= 4000) || (sv90 !== null && sv90 >= 10_000_000));
+  const fanTierEligible = subs >= 500 && ((wh365 !== null && wh365 >= 3000) || (sv90 !== null && sv90 >= 3_000_000));
+
+  return {
+    subscribers: subs,
+    subscribers_target: 1000,
+    subscribers_progress_pct: subsPct,
+    watch_hours_365d: wh365,
+    watch_hours_365d_target: 4000,
+    watch_hours_365d_progress_pct: wh365Pct,
+    shorts_views_90d: sv90,
+    shorts_views_90d_target: 10_000_000,
+    shorts_views_90d_progress_pct: sv90Pct,
+    subs_per_day_28d: subsPerDay,
+    eta_days_to_1000_subs: etaDaysTo1000Subs,
+    watch_hours_28d: Number.isFinite(Number(watchHours28d)) ? Number(watchHours28d) : null,
+    views_28d: Number.isFinite(Number(views28d)) ? Number(views28d) : null,
+    fan_funding_tier_eligible: fanTierEligible,
+    full_ypp_ad_revenue_eligible: fullEligible,
+    summary_ar: `تأهّل YPP: المشتركون ${subs}/1000 (${subsPct}%${etaDaysTo1000Subs ? `، ~${etaDaysTo1000Subs} يوم بالوتيرة الحالية` : ''}) | ساعات 365 يوم: ${wh365 !== null ? `${wh365.toFixed(1)}/4000` : 'غير متاح'} | مشاهدات 90 يوم: ${sv90 !== null ? `${sv90.toLocaleString('en-US')}/10M` : 'غير متاح'}.`,
+  };
+}
+
+/**
+ * Pure Stage-B Post-Render YPP Originality Audit (prevents blind pre-render 100/100 scores
+ * when the actual rendered artifact had off-topic footage or flat/dead cover visuals).
+ */
+export function evaluatePostRenderYppOriginality({ renderMeta = {}, qaReport = {} } = {}) {
+  let score = 100;
+  const flags = [];
+  const cv = renderMeta?.cinema_vision_self_repair && typeof renderMeta.cinema_vision_self_repair === 'object'
+    ? renderMeta.cinema_vision_self_repair
+    : {};
+  const defects = Array.isArray(cv.defects) ? cv.defects.map((d) => String(d || '').toLowerCase()) : [];
+  if (cv.passed === false && defects.some((d) => d.includes('off_topic_visual_mismatch'))) {
+    score -= 30;
+    flags.push('OFF_TOPIC_VISUAL_MISMATCH_LOW_EFFORT_RISK');
+  }
+  const thumbStd = cv?.technical_checks?.thumbnail_luminance_stddev;
+  if (typeof thumbStd === 'number' && Number.isFinite(thumbStd) && thumbStd < 12.0) {
+    score -= 20;
+    flags.push(`FLAT_OR_DEAD_THUMBNAIL_STDDEV_${thumbStd.toFixed(1)}`);
+  }
+  if (qaReport?.verdict && String(qaReport.verdict).toUpperCase() !== 'PASS') {
+    score -= 25;
+    flags.push(`FINAL_QA_NOT_PASSED:${String(qaReport.verdict).toUpperCase()}`);
+  }
+  score = Math.max(0, Math.min(100, score));
+  const risk_level = score >= 85 ? 'LOW' : (score >= 65 ? 'MEDIUM' : 'HIGH');
+  return {
+    post_render_ypp_score: score,
+    risk_level,
+    flags,
+    advisory_only: true,
   };
 }
 

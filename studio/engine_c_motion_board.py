@@ -200,6 +200,101 @@ def sanitize_agent_custom_markup(
     return s.strip()
 
 
+def sanitize_svg_subtitle_safe_zone(svg_markup: str) -> str:
+    """Preserves employee creative freedom for short symbolic labels/numbers in the upper visual canvas (y < 62%),
+    while stripping ONLY subtitle-zone colliding `<text>` (y >= 68% of viewBox height) or long multi-word paragraphs
+    inside `custom_svg_art`, and ensures clean non-distorted scaling for square viewBoxes (e.g. 400x400)."""
+    if not isinstance(svg_markup, str) or "<svg" not in svg_markup.lower():
+        return svg_markup or ""
+    s = svg_markup
+    vb_match = re.search(r'viewBox\s*=\s*["\']\s*[-0-9.]+\s+[-0-9.]+\s+([0-9.]+)\s+([0-9.]+)\s*["\']', s, flags=re.I)
+    vb_h = float(vb_match.group(2)) if vb_match else 1080.0
+    if vb_h <= 0:
+        vb_h = 1080.0
+
+    # Ensure square/compact SVGs keep clean aspect ratio rather than stretching awkwardly across 1080x1920
+    def _fix_svg_root(m: re.Match[str]) -> str:
+        tag = m.group(0)
+        if "preserveaspectratio" not in tag.lower():
+            tag = tag[:-1] + ' preserveAspectRatio="xMidYMid meet">'
+        return tag
+
+    s = re.sub(r"<svg\b[^>]*>", _fix_svg_root, s, count=1, flags=re.I)
+
+    def _filter_text_node(m: re.Match[str]) -> str:
+        full_tag = m.group(0)
+        open_tag = m.group(1)
+        inner = re.sub(r"<[^>]+>", " ", m.group(2) or "").strip()
+        words = [w for w in re.split(r"\s+", inner) if w]
+        # Strip long paragraph text (>= 5 words) that fights timed captions
+        if len(words) >= 5 or len(inner) >= 28:
+            return ""
+        y_m = re.search(r'\by\s*=\s*["\']\s*([0-9.]+)(%?)\s*["\']', open_tag, flags=re.I)
+        if y_m:
+            y_val = float(y_m.group(1))
+            y_ratio = (y_val / 100.0) if y_m.group(2) == "%" else (y_val / vb_h)
+            if y_ratio >= 0.68:
+                return ""
+        return full_tag
+
+    s = re.sub(r"(<text\b[^>]*>)([\s\S]*?)</text>", _filter_text_node, s, flags=re.I)
+    return s.strip()
+
+
+def assess_custom_svg_richness(svg_markup: str) -> dict[str, Any]:
+    """Pure visual-richness signal for AGT-05 (Yara) art review — NEVER replaces minimalist art with fixed templates.
+    Flags `under_styled_wireframe=True` ONLY when an SVG has ZERO gradients/filters/opacity depth AND <= 4 raw shapes."""
+    if not isinstance(svg_markup, str) or "<svg" not in svg_markup.lower():
+        return {"has_svg": False, "under_styled_wireframe": False, "shape_count": 0, "has_depth_styling": False}
+    shapes = re.findall(r"<\s*(?:path|rect|circle|ellipse|polygon|polyline|line)\b", svg_markup, flags=re.I)
+    has_depth = bool(
+        re.search(r"<\s*(?:lineargradient|radialgradient|filter|fegaussianblur|mask|clippath)\b|opacity\s*[:=]\s*[\"']?0?\.[1-9]", svg_markup, flags=re.I)
+    )
+    under_styled = (len(shapes) <= 4) and (not has_depth)
+    return {
+        "has_svg": True,
+        "under_styled_wireframe": under_styled,
+        "shape_count": len(shapes),
+        "has_depth_styling": has_depth,
+    }
+
+
+def build_safe_custom_thumbnail_markup(
+    safe_custom_thumb: str,
+    img_data_uri: str,
+    accent: str,
+    bg_hex: str,
+    *,
+    preserve_requested_photo: bool = False,
+) -> tuple[str, bool]:
+    """Substitutes {{BG_IMAGE}} and protects employee-requested thumbnail photography from accidental burial.
+    - If `preserve_requested_photo=True` (employee explicitly wrote `thumbnail_flux_prompt_en`) AND they omitted
+      `{{BG_IMAGE}}` inside `custom_thumbnail_html`, mounts their generated photo underneath a soft translucent scrim
+      so BOTH their requested photo and their custom HTML typography shine!
+    - If `preserve_requested_photo=False` (intentional pure graphic/typographic cover), leaves their HTML 100% untouched!"""
+    rendered = _substitute_safe_bg_image_placeholder(safe_custom_thumb, img_data_uri, accent, bg_hex)
+    if not preserve_requested_photo or not img_data_uri or "{{BG_IMAGE}}" in safe_custom_thumb or "data:image/" in rendered:
+        return rendered, False
+    # Soften opaque root background/linear-gradient on the outer container so the requested photo shows through cleanly
+    softened = re.sub(
+        r"(style\s*=\s*['\"][^'\"]*?)background(?:-color)?\s*:\s*(?:linear-gradient\([^;'\"]+\)|#[0-9a-fA-F]{3,8}|rgb\([^)]+\))\s*;?",
+        r"\1background:linear-gradient(180deg,rgba(6,14,22,0.38) 0%,rgba(6,14,22,0.22) 45%,rgba(6,14,22,0.74) 100%);",
+        rendered,
+        count=1,
+        flags=re.I,
+    )
+    photo_layer = (
+        f'<img src="{html.escape(img_data_uri, quote=True)}" '
+        f'style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;'
+        f'filter:brightness(0.76) contrast(1.12) saturate(1.08);z-index:0;"/>'
+    )
+    wrapped = (
+        f'{photo_layer}'
+        f'<div style="position:relative;z-index:2;width:100%;height:100%;">{softened}</div>'
+    )
+    return wrapped, True
+
+
 def _substitute_safe_bg_image_placeholder(markup: str, bg_uri: str, accent: str, bg_hex: str) -> str:
     """Replaces {{BG_IMAGE}} safely; if bg_uri is empty, strips <img src='{{BG_IMAGE}}'> tags
     so Chromium NEVER renders a broken-image icon on scenes or thumbnails."""
@@ -792,13 +887,23 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
 
     # Agent-Authored Custom SVG Visual Layer OR Modern Editorial Fail-Safe (so motion_board is NEVER an empty flat slide!)
     if custom_svg_art and not is_quran:
+        safe_svg_art = sanitize_svg_subtitle_safe_zone(custom_svg_art)
         animated_svg_art = (
-            custom_svg_art
+            safe_svg_art
             .replace("{{PROGRESS}}", prog_str)
             .replace("{{PROGRESS_PCT}}", prog_pct_str)
             .replace("{{TIME_SEC}}", t_str)
         )
-        ambient_bg = f'<div class="agent-svg-layer" style="position:absolute;inset:0;z-index:1;pointer-events:none;overflow:hidden;opacity:{round(min(1.0, 0.72 + 0.28 * progress), 3)};">{animated_svg_art}</div>'
+        ambient_bg = f'<div class="agent-svg-layer" style="position:absolute;inset:0;z-index:1;pointer-events:none;overflow:hidden;opacity:{round(min(1.0, 0.78 + 0.22 * progress), 3)};">{animated_svg_art}</div>'
+        # Let employee's custom SVG artwork own the central stage cleanly without a giant duplicate middle text box colliding on top!
+        if not has_bg_img and body:
+            stage_html = f"""
+            <div style="position:relative;z-index:3;height:100%;padding:120px 64px 175px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:16px;opacity:{alpha};text-align:center;">
+              <div style="width:100%;padding:22px 28px;border-radius:22px;background:rgba(5,12,20,0.68);backdrop-filter:blur(10px);border:1px solid {accent}55;">
+                <div style="font-size:{36 if active_ph else 32}px;line-height:1.58;color:#ffffff;font-weight:700;text-shadow:0 4px 16px rgba(0,0,0,0.92);">{body}</div>{ph_badge}
+              </div>
+              {f'<div style="font-size:26px;font-weight:800;color:#ffffff;padding:11px 28px;border-radius:999px;background:rgba(4,9,16,0.72);border:1.5px solid {accent};">{cta}</div>' if cta else ''}
+            </div>"""
     elif (not has_bg_img) and (not ambient_bg) and mode != "whiteboard_animation" and not is_quran:
         ambient_bg = _modern_editorial_canvas_svg(accent, progress, t_sec=t)
 
@@ -1356,6 +1461,7 @@ def render_tamanina_viral_thumbnail_jpg(
     show_channel_badge: bool = False,
     font_family: str | None = None,
     custom_thumbnail_html: str | None = None,
+    preserve_requested_photo: bool = False,
 ) -> Path:
     """Renders a 2026 Modern High-CTR Viral Cover / Thumbnail (9:16 1080x1920 JPEG) with 7 distinct
     modern graphic compositions + free modern Arabic typography freely chosen by AGT-05 Yara & AGT-08 Adam
@@ -1395,7 +1501,13 @@ def render_tamanina_viral_thumbnail_jpg(
 
     safe_custom_thumb = sanitize_agent_custom_markup(custom_thumbnail_html or "", allow_style=True, require_closed_svg=False)
     if safe_custom_thumb:
-        rendered_thumb_custom = _substitute_safe_bg_image_placeholder(safe_custom_thumb, img_data_uri, accent, bg)
+        rendered_thumb_custom, _photo_rescued = build_safe_custom_thumbnail_markup(
+            safe_custom_thumb,
+            img_data_uri,
+            accent,
+            bg,
+            preserve_requested_photo=preserve_requested_photo,
+        )
         rendered_thumb_custom = (
             rendered_thumb_custom
             .replace("{{HEADLINE}}", h_html)

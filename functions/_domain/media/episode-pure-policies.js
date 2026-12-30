@@ -552,6 +552,85 @@ export function buildBoundedStudioWriterPrompt({
 }
 
 /**
+ * Normalizes episode `palette` whether LLM outputs an object `{bg, accent, text}`
+ * or an array of hex strings `['#1F3A5F', '#D4A373', '#FFFFFF']` (prevents silent palette loss).
+ */
+export function normalizeEpisodePalette(rawPalette, fallback = {}) {
+  const isHex = (v) => /^#[0-9a-fA-F]{6}$/.test(String(v || '').trim());
+  const out = {};
+  if (Array.isArray(rawPalette)) {
+    const hexes = rawPalette.map((v) => String(v || '').trim()).filter(isHex);
+    if (hexes[0]) out.bg = hexes[0];
+    if (hexes[1]) out.accent = hexes[1];
+    if (hexes[2]) out.text = hexes[2];
+  } else if (rawPalette && typeof rawPalette === 'object') {
+    if (isHex(rawPalette.bg)) out.bg = String(rawPalette.bg).trim();
+    if (isHex(rawPalette.accent)) out.accent = String(rawPalette.accent).trim();
+    if (isHex(rawPalette.text)) out.text = String(rawPalette.text).trim();
+  }
+  if (!out.bg && isHex(fallback?.bg)) out.bg = String(fallback.bg).trim();
+  if (!out.accent && isHex(fallback?.accent)) out.accent = String(fallback.accent).trim();
+  if (!out.text && isHex(fallback?.text)) out.text = String(fallback.text).trim();
+  return out;
+}
+
+/**
+ * Pure Acoustic Inspiration Menu builder: wires Marwan's observed competitor delivery secrets
+ * (`voice_and_delivery_secret_ar`) into an OPTIONAL inspiration menu for Fares (AGT-06),
+ * guiding per-scene `voice_acting_style_en` / `voice_direction` & pacing WITHOUT forcing
+ * rigid templates or cloning any human's voice print.
+ */
+export function buildCompetitorAcousticMenu(marwanBrief = null, salmaBriefAr = '') {
+  const items = Array.isArray(marwanBrief?.items) ? marwanBrief.items : [];
+  const cues = [];
+  for (const it of items) {
+    const v = String(it?.voice_and_delivery_secret_ar || it?.pacing_and_twist_ar || '').replace(/\s+/g, ' ').trim();
+    if (v && v.length >= 8) {
+      cues.push(`- [${it.id || 'CMP'} | ${it.outlier_ratio || '?'}x]: ${v.slice(0, 140)}`);
+    }
+    if (cues.length >= 3) break;
+  }
+  const salmaVoiceHint = /صوت|إيقاع|نبرة|ثانيتين|احتفاظ/u.test(String(salmaBriefAr || ''))
+    ? String(salmaBriefAr).replace(/\s+/g, ' ').trim().slice(0, 180)
+    : '';
+  if (!cues.length && !salmaVoiceHint) return '';
+  return [
+    '• **قائمة إلهام صوتي اختيارية لفارس (AGT-06 — نقل الإيقاع والوقفات فقط بدون استنساخ صوت بشري):**',
+    ...cues,
+    ...(salmaVoiceHint ? [`- مرجع احتفاظ القناة (سلمى): ${salmaVoiceHint}`] : []),
+    '  ترجم بحرية ما يناسب دراما كل مشهد فقط إلى `voice_acting_style_en` (إنجليزي دقيق يصف النبرة والسرعة والوقفات) واستخدم `…` للوقفات الطبيعية داخل النص.',
+  ].join('\n');
+}
+
+/**
+ * Single Source of Truth Visual + Cover + Voice Contract shared across Council Release,
+ * Fast-Track, and Evergreen Reserve so ZERO pipeline drift occurs.
+ */
+export function buildUnifiedVisualVoiceContractDirective({
+  marwanBrief = null,
+  salmaBriefAr = '',
+  recentStyleRows = [],
+  includePluginEngines = true,
+} = {}) {
+  const antiClone = buildRecentVisualVoiceAntiCloneDirective(recentStyleRows || []);
+  const acousticMenu = buildCompetitorAcousticMenu(marwanBrief, salmaBriefAr);
+  const parts = [
+    antiClone?.directive_ar || '',
+    '• **عقد الغلاف والرسومات الحرة (`{{BG_IMAGE}}` + `custom_svg_art` + `custom_scene_html`):**',
+    '  1) **الغلاف حر 100%:** لو طلبت صورة في `thumbnail_flux_prompt_en` وكتبت `custom_thumbnail_html`، حط `{{BG_IMAGE}}` جوه الـ HTML (مثل `<img src="{{BG_IMAGE}}" .../>`) عشان صورتك تبان بوضوح؛ ولو قاصد عمداً غلاف جرافيك/تايبوجرافي بدون صورة اترك `thumbnail_flux_prompt_en: ""` واكتب `"thumbnail_bg_mode": "graphic_only"` بتباين عالٍ وغنى بصري.',
+    '  2) **الرسم الحر مودرن:** في `custom_svg_art` استخدم `viewBox="0 0 1080 1920"` بتدرجات لونية وظلال وعمق بصري (بدون رسوم بدائية فاضية)، واترك الثلث السفلي (`y >= 68%`) نظيفاً للترجمة. وفي `custom_scene_html` استخدم CSS الحي (`var(--p)`, `var(--t)`, `{{BG_IMAGE}}`, `{{HEADLINE}}`, `{{CAPTION}}`) بدون `<script>` وبدون روابط إنترنت خارجية.',
+    ...(includePluginEngines ? ['  3) **محركات سجل الاستوديو (`custom_engine_id`):** يمكنك اختيارياً تفعيل `"custom_engine_id": "modern_parallax_canvas"` (أو أي محرك معتمد في `studio/engines/`) لمشاهد الكاميرا 2.5D.'] : []),
+    '  4) **صيغة الألوان (`palette`):** اكتب `palette` ككائن JSON صريح `{"bg":"#RRGGBB","accent":"#RRGGBB","text":"#RRGGBB"}`.',
+    acousticMenu,
+  ].filter(Boolean);
+  return {
+    directive_ar: parts.join('\n'),
+    anti_clone: antiClone,
+    has_acoustic_menu: Boolean(acousticMenu),
+  };
+}
+
+/**
  * Computes a deterministic SHA-256 hex digest over the material creative/compliance fields
  * of an episode (format, title, hook, description, topic, verse_mode, surah_ayah_ref,
  * reciter_edition, scenes). Used to bind AGT-07 (Hajar) review approvals to the exact

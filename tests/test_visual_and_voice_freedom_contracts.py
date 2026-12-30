@@ -1,0 +1,193 @@
+import unittest
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from studio.engine_b_stock_footage import generate_segment_search_queries
+from studio.engine_c_motion_board import (
+    assess_custom_svg_richness,
+    build_safe_custom_thumbnail_markup,
+    sanitize_svg_subtitle_safe_zone,
+)
+from studio.engines.registry import (
+    SceneEngineMeta,
+    list_registered_scene_engines,
+    register_scene_engine,
+    run_registered_scene_engine,
+)
+from studio.render_episode import (
+    build_acting_performance,
+    evaluate_final_visual_coupling,
+)
+
+
+class TestVisualAndVoiceFreedomContracts(unittest.TestCase):
+    def test_stock_word_boundary_prevents_carpenter_sports_car_collision(self):
+        queries = generate_segment_search_queries(
+            "النجار شغال في ورشة هادية بيسوّي خشب بإتقان",
+            "carpenter hands crafting wood in quiet workshop interior",
+        )
+        joined = " | ".join(queries).lower()
+        self.assertNotIn("sports car", joined)
+        self.assertNotIn("cockpit", joined)
+        self.assertIn("carpenter", joined)
+
+    def test_stock_automotive_still_matches_real_car_queries(self):
+        queries = generate_segment_search_queries(
+            "مراجعة سيارة رياضية جديدة على الحلبة",
+            "ferrari sports car interior cockpit",
+        )
+        joined = " | ".join(queries).lower()
+        self.assertIn("sports car", joined)
+
+    def test_plugin_engine_registry_runs_builtin_and_isolates_faults(self):
+        engines = list_registered_scene_engines(channel_id="tamanina_space")
+        self.assertTrue(any(e["engine_id"] == "modern_parallax_canvas" for e in engines))
+
+        res = run_registered_scene_engine(
+            "modern_parallax_canvas",
+            {"on_screen_title_ar": "طمأنينة القلب", "accent_hex": "#D4A373", "bg_hex": "#0B1622"},
+            {"channel_id": "tamanina_space"},
+        )
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["fallback_required"])
+        self.assertIn("var(--p)", res["custom_scene_html"])
+
+        # Paid engine violates $0.00 invariant
+        with self.assertRaises(ValueError):
+            register_scene_engine(
+                SceneEngineMeta(engine_id="paid_bad_engine", title_ar="مدفوع", kind="ai_video", cost_usd=0.05),
+                lambda s, c: {"ok": True, "custom_scene_html": "<div>x</div>"},
+            )
+
+        # Crashing plugin NEVER crashes render — cleanly flags fallback_required
+        register_scene_engine(
+            SceneEngineMeta(engine_id="test_faulty_plugin", title_ar="معطل", kind="procedural_html", cost_usd=0.0),
+            lambda s, c: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        fault_res = run_registered_scene_engine("test_faulty_plugin", {}, {"channel_id": "tamanina_space"})
+        self.assertFalse(fault_res["ok"])
+        self.assertTrue(fault_res["fallback_required"])
+        self.assertIn("RuntimeError", fault_res["error"])
+
+        # AI video plugin blocks immodest prompt on tamanina_space before plugin even runs
+        register_scene_engine(
+            SceneEngineMeta(engine_id="test_ai_vid_plugin", title_ar="فيديو", kind="ai_video", cost_usd=0.0),
+            lambda s, c: {"ok": True, "video_path": "/tmp/fake.mp4"},
+        )
+        modesty_res = run_registered_scene_engine(
+            "test_ai_vid_plugin",
+            {"ai_video_prompt_en": "woman in bikini walking on sunny beach"},
+            {"channel_id": "tamanina_space"},
+        )
+        self.assertFalse(modesty_res["ok"])
+        self.assertEqual(modesty_res["error"], "POLICY_RELIGIOUS_MODESTY_GUARD")
+
+    def test_thumbnail_photo_rescue_preserves_requested_photo_and_respects_graphic_only(self):
+        opaque_html = "<div style='width:100%;height:100%;background:linear-gradient(135deg,#1F3A5F 0%,#2E8B57 100%);'><div>الخط اللي محدش شافه</div></div>"
+        fake_uri = "data:image/jpeg;base64,AAAA"
+
+        # Case 1: Employee requested thumbnail_flux_prompt_en -> rescue buried photo automatically!
+        rescued_html, rescued = build_safe_custom_thumbnail_markup(
+            opaque_html, fake_uri, "#D4A373", "#1F3A5F", preserve_requested_photo=True
+        )
+        self.assertTrue(rescued)
+        self.assertIn("data:image/jpeg;base64,AAAA", rescued_html)
+
+        # Case 2: Employee intentionally chose graphic-only cover -> leave 100% untouched!
+        graphic_html, rescued_g = build_safe_custom_thumbnail_markup(
+            opaque_html, fake_uri, "#D4A373", "#1F3A5F", preserve_requested_photo=False
+        )
+        self.assertFalse(rescued_g)
+        self.assertNotIn("data:image/jpeg;base64,AAAA", graphic_html)
+
+    def test_svg_safe_zone_keeps_upper_symbols_and_strips_caption_collisions(self):
+        svg = (
+            '<svg viewBox="0 0 400 400">'
+            '<rect width="400" height="400" fill="#1F3A5F"/>'
+            '<text x="200" y="90">١٢</text>'
+            '<text x="200" y="340">إتقان العمل</text>'
+            '<text x="200" y="150">هذه جملة طويلة جداً ستتصادم مع الترجمة السفلية</text>'
+            '</svg>'
+        )
+        cleaned = sanitize_svg_subtitle_safe_zone(svg)
+        self.assertIn('preserveAspectRatio="xMidYMid meet"', cleaned)
+        self.assertIn("١٢", cleaned)
+        self.assertNotIn("إتقان العمل", cleaned)
+        self.assertNotIn("ستتصادم مع الترجمة", cleaned)
+
+        bare_richness = assess_custom_svg_richness('<svg viewBox="0 0 400 400"><rect x="10" y="10" width="80" height="80"/></svg>')
+        self.assertTrue(bare_richness["under_styled_wireframe"])
+
+        minimal_styled = assess_custom_svg_richness(
+            '<svg viewBox="0 0 1080 1920"><defs><radialGradient id="g"><stop offset="0%"/></radialGradient></defs>'
+            '<circle cx="540" cy="600" r="220" fill="url(#g)" opacity="0.6"/></svg>'
+        )
+        self.assertFalse(minimal_styled["under_styled_wireframe"])
+
+    def test_voice_acting_tamanina_custom_speaker_never_falls_into_zozo_comedy(self):
+        tagged, style = build_acting_performance(
+            "عمرك فكرت ليه الخط المستخبي هو اللي بيفضح الإتقان؟",
+            "عمرك فكرت ليه الخط المستخبي هو اللي بيفضح الإتقان؟",
+            "الحرفي",
+            acting_style_override="",
+            dialect="egyptian",
+            channel_id="tamanina_space",
+        )
+        self.assertNotIn("comedic", style.lower())
+        self.assertNotIn("sitcom", style.lower())
+        self.assertIn("reflective", style.lower())
+
+        # Zozo Crew comedy acting remains 100% preserved
+        _, zozo_style = build_acting_performance(
+            "إنت بتفتح التلاجة تاني؟!",
+            "إنت بتفتح التلاجة تاني؟!",
+            "زوزو",
+            acting_style_override="",
+            dialect="egyptian",
+            channel_id="zozo_crew",
+        )
+        self.assertIn("comedic", zozo_style.lower())
+
+    def test_final_visual_coupling_blocks_true_defects_without_false_blocking_dark_scenes_or_api_errors(self):
+        base_pass = {"score": 95, "verdict": "PASS", "can_export_publish": True, "issues": []}
+
+        # 1) Atmospheric dark scene (stddev=16.5) MUST pass untouched
+        dark_ok = evaluate_final_visual_coupling(
+            {"cinema_vision_self_repair": {"status": "PASSED", "passed": True, "total_score": 88, "technical_checks": {"thumbnail_luminance_stddev": 16.5}, "defects": []}},
+            base_pass,
+        )
+        self.assertEqual(dark_ok["verdict"], "PASS")
+        self.assertTrue(dark_ok["can_export_publish"])
+
+        # 2) Skipped/API timeout self-repair MUST NOT falsely block
+        api_err_ok = evaluate_final_visual_coupling(
+            {"cinema_vision_self_repair": {"status": "UNVERIFIED", "passed": False, "total_score": 0, "defects": ["off_topic_visual_mismatch"]}},
+            base_pass,
+        )
+        self.assertEqual(api_err_ok["verdict"], "PASS")
+        self.assertTrue(api_err_ok["can_export_publish"])
+
+        # 3) Unresolved off_topic_visual_mismatch after self-repair MUST block rubber-stamp PASS
+        off_topic_blocked = evaluate_final_visual_coupling(
+            {"cinema_vision_self_repair": {"status": "FAILED_FALLBACK_CHAMPION", "passed": False, "total_score": 74, "technical_checks": {"thumbnail_luminance_stddev": 28.0}, "defects": ["off_topic_visual_mismatch"]}},
+            base_pass,
+        )
+        self.assertEqual(off_topic_blocked["verdict"], "NEEDS_POLISH")
+        self.assertFalse(off_topic_blocked["can_export_publish"])
+        self.assertLessEqual(off_topic_blocked["score"], 74)
+
+        # 4) Truly dead/blank cover (stddev=6.0 < 10.0) MUST block rubber-stamp PASS
+        dead_cover_blocked = evaluate_final_visual_coupling(
+            {"cinema_vision_self_repair": {"status": "COMPLETED", "passed": True, "total_score": 84, "technical_checks": {"thumbnail_luminance_stddev": 6.0}, "defects": []}},
+            base_pass,
+        )
+        self.assertEqual(dead_cover_blocked["verdict"], "NEEDS_POLISH")
+        self.assertFalse(dead_cover_blocked["can_export_publish"])
+
+
+if __name__ == "__main__":
+    unittest.main()

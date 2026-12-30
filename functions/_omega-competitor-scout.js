@@ -7,6 +7,7 @@ export {
   selectDailyScoutQueries,
   computeOutlierRank,
   extractNormalizedArabicTokens,
+  isCompetitorVideoEligibleForChannel,
 } from "./_domain/analytics/competitor-scout-policies.js";
 
 export {

@@ -32,6 +32,50 @@ export function selectDailyScoutQueries(dateStr = cairoNow().date, trendQueries 
 }
 
 
+const INCOMPATIBLE_CREED_OR_OFFNICHE_RE = /\b(?:ramayana|mahabharata|shiva|vishnu|krishna|hanuman|ganesh|bhakti|mantra|puja|astrology|horoscope|zodiac|tarot|bhaox)\b|(?:حظك\s+اليوم|توقعات\s+الأبراج|قراءة\s+الفنجان|تاروت|سحر\s+وشعوذة)/iu;
+const NON_ARABIC_FOREIGN_SCRIPT_RE = /[\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u0B80-\u0BFF\u0C00-\u0C7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0400-\u04FF]/u;
+
+/**
+ * Pure domain eligibility guard for Marwan (AGT-02) competitor videos.
+ * Prevents foreign-language / mythological leaks (e.g. Hindi Ramayana shorts) from polluting
+ * Arabic reflective channels like `tamanina_space`, while preserving native English scouting
+ * for future English channels.
+ */
+export function isCompetitorVideoEligibleForChannel(video, { channelId = 'tamanina_space', language = '' } = {}) {
+  if (!video || typeof video !== 'object') return { eligible: false, reason: 'EMPTY_VIDEO' };
+  const title = String(video.title || '').trim();
+  const channelTitle = String(video.channel_title || '').trim();
+  const desc = String(video.description || '').trim();
+  const blob = `${title} ${channelTitle} ${desc}`;
+  const langNorm = String(language || '').trim().toLowerCase();
+  const cid = String(channelId || '').trim().toLowerCase();
+  const isArabicChannel = langNorm
+    ? langNorm.startsWith('ar')
+    : !/^en(?:$|[_-])|english|physics_en|global_en/.test(cid);
+
+  if (cid === 'tamanina_space' && INCOMPATIBLE_CREED_OR_OFFNICHE_RE.test(blob)) {
+    return { eligible: false, reason: 'INCOMPATIBLE_CREED_OR_OFFNICHE' };
+  }
+  if (NON_ARABIC_FOREIGN_SCRIPT_RE.test(`${title} ${channelTitle}`)) {
+    return { eligible: false, reason: 'FOREIGN_NON_TARGET_SCRIPT' };
+  }
+  if (isArabicChannel) {
+    const arabicCharsTitle = (title.match(/[\u0600-\u06FF]/g) || []).length;
+    const arabicCharsMeta = (`${title} ${channelTitle} ${desc}`.match(/[\u0600-\u06FF]/g) || []).length;
+    const ytLang = String(video.default_audio_language || video.default_language || '').toLowerCase();
+    const hasArabicScript = arabicCharsTitle >= 4 || (arabicCharsMeta >= 8 && (!ytLang || ytLang.startsWith('ar')));
+    if (!hasArabicScript) {
+      return { eligible: false, reason: 'NON_ARABIC_CANDIDATE_FOR_ARABIC_CHANNEL' };
+    }
+  } else {
+    const latinChars = (title.match(/[A-Za-z]/g) || []).length;
+    if (latinChars < 4) {
+      return { eligible: false, reason: 'NON_ENGLISH_CANDIDATE_FOR_ENGLISH_CHANNEL' };
+    }
+  }
+  return { eligible: true, reason: 'ELIGIBLE' };
+}
+
 export function computeOutlierRank(video) {
   const views = Math.max(0, Number(video?.views || 0));
   const subs = Math.max(500, Number(video?.subscribers || 500));

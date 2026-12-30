@@ -95,25 +95,42 @@ class LicensedMediaCandidate:
     vision_note: str = ""
 
 
+def _stock_trigger_matches(trigger: str, txt: str) -> bool:
+    """Word-boundary aware trigger matching so 'car' NEVER matches 'carpenter' and 'interior' NEVER hijacks 'workshop interior'."""
+    t = str(trigger or "").strip().lower()
+    if not t or not txt:
+        return False
+    # ASCII / Latin triggers MUST match on full alphanumeric word boundaries
+    if re.fullmatch(r"[a-z0-9\s_-]+", t):
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", txt))
+    # Arabic triggers avoid accidental cross-word substring collisions while allowing common Arabic prefixes (ال/و/ب/ل)
+    return bool(re.search(rf"(?<![\u0600-\u06FF])(?:و|ف|ب|ك|ل|ال|وال|بال|لل|فال)?{re.escape(t)}(?![\u0600-\u06FF])", txt))
+
+
 def generate_segment_search_queries(narration_ar: str, topic_hint_en: str = "") -> list[str]:
-    """Derives clean English stock search queries for each narration segment (supports automotive, reflective nature/Islamic, and general topics)."""
+    """Derives clean English stock search queries for each narration segment (supports automotive, craft/daily life, reflective nature/Islamic, and general topics)."""
     txt = f"{narration_ar} {topic_hint_en}".lower()
     queries: list[str] = []
     # Respect explicit English topic hint from AGT-15 (Malek) FIRST so employee scene choices lead!
     if topic_hint_en.strip():
         queries.append(topic_hint_en.strip())
     keyword_map = [
-        (["محرك", "موتور", "تيربو", "v8", "v10", "v12", "engine", "turbo", "horsepower"], "sports car engine close up"),
-        (["سرعة", "تسارع", "حلبة", "سباق", "track", "speed", "racing", "supercar"], "supercar racing track motion"),
-        (["مقصورة", "دركسيون", "تابلوه", "interior", "cockpit", "dashboard"], "luxury sports car interior cockpit"),
-        (["فرامل", "جنوط", "إطارات", "brake", "wheel", "rim", "tire"], "sports car wheel brake caliper"),
-        (["سيارة", "عربية", "سيارات", "lamborghini", "ferrari", "porsche", "car"], "modern sports car highway cinema"),
-        (["تكنولوجيا", "بطارية", "كهرباء", "electric", "ev", "tech"], "electric car futuristic technology"),
-        # Everyday concrete human-story scenes (map literal Arabic story objects cleanly before generic mood fallbacks)
+        (["محرك", "موتور", "تيربو", "v8", "v10", "v12", "car engine", "turbo", "horsepower"], "sports car engine close up"),
+        (["سرعة", "تسارع", "حلبة", "سباق", "race track", "racing", "supercar"], "supercar racing track motion"),
+        (["مقصورة", "دركسيون", "تابلوه", "car interior", "auto interior", "cockpit", "dashboard", "steering wheel"], "luxury sports car interior cockpit"),
+        (["فرامل", "جنوط", "إطارات", "brake caliper", "car wheel", "alloy rim", "car tire"], "sports car wheel brake caliper"),
+        (["سيارة", "سيارات", "lamborghini", "ferrari", "porsche", "sports car", "car"], "modern sports car highway cinema"),
+        (["بطارية سيارة", "سيارة كهربائية", "electric car", "ev charging"], "electric car futuristic technology"),
+        # Everyday concrete human-story & craftsmanship scenes (before generic mood fallbacks)
+        (["نجار", "نجارة", "ورشة", "خشب", "حرفي", "أدوات", "carpenter", "carpentry", "workshop", "woodworking", "craftsman", "workbench"], "carpenter woodworking workshop hands crafting warm light"),
         (["طابور", "انتظار", "queue", "waiting line"], "people waiting in line queue street"),
         (["مراية", "مرآة", "mirror"], "mirror reflection calm morning light"),
         (["باب", "مفتاح", "door", "key"], "hand opening wooden door warm light"),
-        (["علبة", "صندوق", "ذكريات", "box", "keepsake"], "vintage wooden keepsake box warm light"),
+        (["علبة", "صندوق", "ذكريات", "keepsake", "wooden box"], "vintage wooden keepsake box warm light"),
+        (["قهوة", "شاي", "فنجان", "كوب", "coffee", "tea cup", "cafe"], "warm tea cup morning steam peaceful table"),
+        (["مكتب", "دراسة", "امتحان", "كتاب", "قلم", "desk", "notebook", "studying", "exam", "book"], "calm desk lamp notebook quiet focus evening"),
+        (["بيت", "منزل", "أسرة", "عائلة", "home", "living room", "cozy room"], "warm cozy home sunlight window peaceful"),
+        (["شارع", "طريق", "سفر", "مشي", "road", "street", "pathway", "journey"], "peaceful quiet road golden hour sunrise journey"),
         # Calm reflective nature & Islamic architecture (for «مساحة طمأنينة» & contemplative channels — POLICY_RELIGIOUS_MODESTY_GUARD + strict topic relevance)
         (["مسجد", "صلاة", "قرآن", "مئذنة", "mosque", "islamic", "quran"], "mosque architecture sunset peaceful light"),
         (["بحر", "موج", "شاطئ", "ماء", "sea", "ocean", "waves", "water"], "calm ocean waves golden sunrise peaceful"),
@@ -122,7 +139,7 @@ def generate_segment_search_queries(narration_ar: str, topic_hint_en: str = "") 
         (["قلق", "خوف", "قلب", "طمأنينة", "توكل", "رزق", "صبر", "فقد", "تعلق", "دعاء", "الله", "ربنا", "حياة"], "calm sunrise mountain clouds peaceful golden light"),
     ]
     for triggers, q in keyword_map:
-        if any(t in txt for t in triggers):
+        if any(_stock_trigger_matches(t, txt) for t in triggers):
             queries.append(q)
     if not queries:
         queries.append("calm sunrise sky clouds nature peaceful")

@@ -1,5 +1,7 @@
 import { isStrictFounderAuthorized, jsonResponse } from '../../../_creator-core.js';
 
+export const YOUTUBE_MONETARY_SCOPE = 'https://www.googleapis.com/auth/yt-analytics-monetary.readonly';
+
 export const YOUTUBE_OAUTH_SCOPES = [
   'https://www.googleapis.com/auth/youtube.upload',
   'https://www.googleapis.com/auth/youtube.readonly',
@@ -67,7 +69,7 @@ export function buildOAuthRedirectUri(requestUrl, env) {
   return `${base}/api/oauth/youtube/callback`;
 }
 
-export async function buildYouTubeConnectUrl(env, requestUrl, { channelId = '', projectId = '' } = {}) {
+export async function buildYouTubeConnectUrl(env, requestUrl, { channelId = '', projectId = '', includeMonetary = false } = {}) {
   const { clientId } = resolveOAuthAppCredentials(env);
   if (!clientId) {
     throw new Error('YOUTUBE_OAUTH_CLIENT_NOT_CONFIGURED');
@@ -81,11 +83,12 @@ export async function buildYouTubeConnectUrl(env, requestUrl, { channelId = '', 
     nonce: crypto.randomUUID().slice(0, 12),
   });
   const redirectUri = buildOAuthRedirectUri(requestUrl, env);
+  const requestedScope = includeMonetary ? `${YOUTUBE_OAUTH_SCOPES} ${YOUTUBE_MONETARY_SCOPE}` : YOUTUBE_OAUTH_SCOPES;
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: 'code',
-    scope: YOUTUBE_OAUTH_SCOPES,
+    scope: requestedScope,
     access_type: 'offline',
     include_granted_scopes: 'true',
     prompt: 'consent select_account',
@@ -96,6 +99,7 @@ export async function buildYouTubeConnectUrl(env, requestUrl, { channelId = '', 
     redirect_uri: redirectUri,
     channel_id: cleanChannelId,
     project_id: cleanProjectId,
+    include_monetary: Boolean(includeMonetary),
   };
 }
 
@@ -103,11 +107,12 @@ export async function onRequestGet({ request, env }) {
   const url = new URL(request.url);
   const channelId = url.searchParams.get('channel_id') || '';
   const projectId = url.searchParams.get('project_id') || '';
+  const includeMonetary = ['1', 'true', 'yes'].includes(String(url.searchParams.get('include_monetary') || '').trim().toLowerCase());
   if (!channelId && !projectId) {
     return jsonResponse(400, { ok: false, error: 'channel_id or project_id is required' });
   }
   try {
-    const built = await buildYouTubeConnectUrl(env, request.url, { channelId, projectId });
+    const built = await buildYouTubeConnectUrl(env, request.url, { channelId, projectId, includeMonetary });
     return Response.redirect(built.auth_url, 302);
   } catch (err) {
     return jsonResponse(503, { ok: false, error: String(err?.message || err) });
@@ -121,11 +126,12 @@ export async function onRequestPost({ request, env }) {
   const body = await request.json().catch(() => ({}));
   const channelId = String(body.channel_id || '').trim();
   const projectId = String(body.project_id || '').trim();
+  const includeMonetary = body.include_monetary === true || String(body.include_monetary || '').trim() === '1';
   if (!channelId && !projectId) {
     return jsonResponse(400, { ok: false, error: 'channel_id or project_id is required' });
   }
   try {
-    const built = await buildYouTubeConnectUrl(env, request.url, { channelId, projectId });
+    const built = await buildYouTubeConnectUrl(env, request.url, { channelId, projectId, includeMonetary });
     return jsonResponse(200, { ok: true, ...built });
   } catch (err) {
     return jsonResponse(503, { ok: false, error: String(err?.message || err) });
