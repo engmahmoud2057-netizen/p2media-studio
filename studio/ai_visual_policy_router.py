@@ -153,6 +153,31 @@ def reframe_prompt_to_symbolic_environment(prompt_en: str, *, mood_hint: str = "
     )
 
 
+_LIVING_BEING_STRIP_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b(?:a\s+|an\s+|the\s+)?(?:warm\s+|elderly\s+|young\s+|modest\s+|egyptian\s+|arab\s+)*(?:human\s+|man'?s?\s+|woman'?s?\s+|person'?s?\s+|craftsman'?s?\s+)?(?:hand|hands|palm|palms|fingers?)\s+(?:gently\s+|softly\s+|warmly\s+)?(?:holding|gripping|lifting|pouring|touching|reaching\s+for|cradling)\b", re.I), ""),
+    (re.compile(r"\b(?:a\s+|an\s+|the\s+)?(?:warm\s+|calm\s+|peaceful\s+|egyptian\s+|modest\s+)*(?:man'?s?\s+|person'?s?\s+|human\s+)?(?:chest|shoulders?|face|eyes|profile|silhouette)\s+(?:rising\s+and\s+falling\s+with\s+a\s+deep\s+breath|breathing\s+deeply|looking\s+out|gazing\s+at)\b", re.I), "soft sunlit morning breeze gently moving sheer linen curtains beside an open wooden window"),
+    (re.compile(r"\b(?:hand|hands|palm|palms|finger|fingers)\s+(?:gently\s+|softly\s+)?(?:adjusts?\s+grip|moves?|holds?|lifts?|touches?)\b", re.I), "warm gentle breeze drifts softly"),
+]
+
+
+def reframe_ai_video_object_focus(prompt_en: str, *, mood_hint: str = "") -> str:
+    """Surgically strips living-being mentions from an explicit `ai_video_gen` (Wan 2.2) prompt
+    so the team's exact hero physical object, lighting, and palette stay intact for AI video
+    synthesis — falling back to symbolic environmental metaphor only if living-being terms remain."""
+    raw = str(prompt_en or "").strip()
+    if not raw:
+        return reframe_prompt_to_symbolic_environment(raw, mood_hint=mood_hint)
+    cleaned = raw
+    for pat, repl in _LIVING_BEING_STRIP_PATTERNS:
+        cleaned = pat.sub(repl, cleaned)
+    cleaned = re.sub(r"\s*,\s*,+", ", ", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,.-")
+    # Preserve original hero composition when surgical stripping removed ALL living beings cleanly
+    if len(cleaned) >= 18 and not detect_positive_living_beings_in_prompt(cleaned)["has_living_beings"]:
+        return f"{cleaned[:330]}, {AI_NO_LIVING_BEINGS_LOCK_EN}"
+    return reframe_prompt_to_symbolic_environment(raw, mood_hint=mood_hint)
+
+
 def route_ai_visual_prompt_smart(
     prompt_en: str,
     *,
@@ -204,8 +229,22 @@ def route_ai_visual_prompt_smart(
             "matched_terms": [],
         }
 
+    purpose_norm = str(purpose or "scene").strip().lower()
+    if purpose_norm == "ai_video_gen":
+        object_focused = reframe_ai_video_object_focus(raw, mood_hint=mood_hint)
+        return {
+            "policy": "SMART_AI_LIVING_BEINGS_ROUTER",
+            "enforced": True,
+            "action": "REFRAME_AI_VIDEO_OBJECT_FOCUS",
+            "prompt_en": object_focused,
+            "reframed_ai_prompt_en": object_focused,
+            "reroute_to_stock": False,
+            "reframed": True,
+            "matched_terms": scan["matched_terms"],
+        }
+
     reframed = reframe_prompt_to_symbolic_environment(raw, mood_hint=mood_hint)
-    if str(purpose or "scene").strip().lower() in ("scene", "thumbnail") and allow_stock_reroute:
+    if purpose_norm in ("scene", "thumbnail") and allow_stock_reroute:
         # Preserve the employee's exact creative visual subject via real-camera licensed media first;
         # keep `reframed_ai_prompt_en` ONLY as last-resort fallback if stock lookup is unavailable.
         clean_stock_q = re.sub(r"\s+", " ", raw).strip()[:140]

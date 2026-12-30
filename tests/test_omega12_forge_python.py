@@ -512,6 +512,34 @@ class TestOmega12ForgePython(unittest.TestCase):
         }
         self.assertFalse(studio_render.short_has_closing(recitation_only))
 
+    def test_defect_targeted_vision_repair_preserves_story_clips_and_story_anchored_swap_query(self):
+        """Solutions #2 & #4: Vision self-repair must NOT wipe story clips for contrast-only defects and must anchor swaps to the scene's story."""
+        from studio import render_episode as studio_render
+
+        # Contrast/thumbnail-only defect MUST NOT trigger clip_defect
+        c_only = studio_render.classify_vision_repair_defects(["تباين ضعيف نسبياً في أسفل الصورة المصغرة"])
+        self.assertFalse(c_only["clip_defect"])
+        self.assertTrue(c_only["thumbnail_defect"])
+        self.assertTrue(c_only["typography_or_contrast_defect"])
+
+        # Explicit off-topic visual mismatch MUST trigger clip_defect
+        mismatch = studio_render.classify_vision_repair_defects(["off_topic_visual_mismatch: rain does not match steaming tea"])
+        self.assertTrue(mismatch["clip_defect"])
+
+        # Story-anchored swap query MUST prefer the scene's actual subject over generic rain/mountain nature pool
+        q = studio_render.build_story_anchored_swap_query(
+            {"stock_query_en": "steaming glass tea wooden table morning light", "flux_prompt_en": "steaming glass of tea, 4k"},
+            episode_stock_query="peaceful sunrise",
+            fallback_pool=["gentle rain drops window night peaceful"],
+            seed=0,
+        )
+        self.assertIn("steaming glass tea", q.lower())
+        self.assertNotIn("rain", q.lower())
+
+        # Expanded warm Egyptian prayer phrasing in Python matches JS
+        self.assertTrue(studio_render.contains_prophet_prayer("تعالوا نصلّي على النبي لحظة"))
+        self.assertTrue(studio_render.contains_prophet_prayer("القلب يهدى بالصلاة على النبي"))
+
 
 if __name__ == "__main__":
     unittest.main()

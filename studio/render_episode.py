@@ -2525,7 +2525,7 @@ def contains_prophet_prayer(text: str) -> bool:
         return False
     return bool(re.search(
         r"(?:اللهم صل(?:ي)?(?: وسلم)?(?: وبارك)? علي (?:نبينا |سيدنا |حبيبنا )?محمد"
-        r"|(?:^|[\s،,.!:؛«\"(])صل(?:ي|وا)? علي (?:سيدنا )?(?:النبي|الحبيب|رسول الله|محمد)"
+        r"|(?:^|[\s،,.!:؛«\"(])(?:ن?صل(?:ي|وا|يت)?|بالصلاه|الصلاه) علي (?:سيدنا )?(?:النبي|الحبيب|رسول الله|محمد)"
         r"|صلي الله عليه وسلم|عليه الصلاه والسلام|عليه افضل الصلاه والسلام)",
         norm,
     ))
@@ -3678,6 +3678,66 @@ def _composite_stock_with_timed_captions(
         ])
 
 
+def classify_vision_repair_defects(defects: list[Any] | None) -> dict[str, bool]:
+    """Classifies Vision QA defects so self-repair fixes ONLY the broken dimension instead of
+    blindly replacing the team's story-matched video clips with generic rain/mountain stock."""
+    blob = " ".join(str(d or "") for d in (defects or [])).strip().lower()
+    clip_defect = bool(re.search(
+        r"(?:off.?topic|visual.?mismatch|irrelevant|wrong\s+clip|stock\s+clip|background\s+mismatch|"
+        r"immodest|modesty|blurry\s+video|frozen\s+frame|"
+        r"لا\s*يطابق|غير\s*مطابق|خلفية\s*غير\s*مناسبة|لقطة\s*غير|كليب|محتوى\s*غير\s*محتشم|تشويش\s*بصري)",
+        blob,
+        re.I,
+    ))
+    thumb_defect = bool(re.search(
+        r"(?:thumb|poster|cover|(?:ال)?غلاف|(?:ال)?صور[ةه]\s*(?:ال)?مصغر[ةه])",
+        blob,
+        re.I,
+    ))
+    typo_defect = bool(re.search(
+        r"(?:contrast|readab|text|font|caption|glyph|rtl|duplicate|box|تباين|نص|خط|قراءة|صندوق|تكرار|إطار)",
+        blob,
+        re.I,
+    ))
+    layout_defect = bool(re.search(
+        r"(?:layout|composition|overlap|clutter|margin|safe\s*zone|تخطيط|تكوين|تداخل|هامش|ازدحام)",
+        blob,
+        re.I,
+    ))
+    return {
+        "clip_defect": clip_defect,
+        "thumbnail_defect": thumb_defect or (not blob),
+        "typography_or_contrast_defect": typo_defect or (not clip_defect),
+        "layout_defect": layout_defect or (not clip_defect and not thumb_defect),
+    }
+
+
+def build_story_anchored_swap_query(
+    scene: dict[str, Any] | None,
+    *,
+    episode_stock_query: str = "",
+    fallback_pool: list[str] | None = None,
+    seed: int = 0,
+) -> str:
+    """Derives an alternate stock query strictly from the scene's own story prompt/query
+    (preserving narrative alignment) and falls back to generic nature pool ONLY if empty."""
+    sc_obj = scene if isinstance(scene, dict) else {}
+    own_q = str(sc_obj.get("stock_query_en") or "").strip()
+    if own_q and len(own_q) >= 4:
+        return f"{own_q} cinematic natural lighting"[:120]
+    flux_q = str(sc_obj.get("flux_prompt_en") or "").strip()
+    if flux_q and len(flux_q) >= 6:
+        # Take the core visual subject clause (before style modifiers)
+        core = re.split(r",|\b(?:4k|8k|cinematic|vertical|no text|9:16)\b", flux_q, maxsplit=1, flags=re.I)[0].strip()
+        if len(core) >= 6:
+            return core[:110]
+    ep_q = str(episode_stock_query or "").strip()
+    if ep_q and len(ep_q) >= 4:
+        return ep_q[:110]
+    pool = fallback_pool or ["warm sunlight window cinematic peaceful"]
+    return pool[int(seed) % len(pool)]
+
+
 def run_cinema_vision_self_repair_loop(
     champion_artifact: dict[str, Any],
     *,
@@ -4240,11 +4300,17 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     ai_route = route_ai_visual_prompt_smart(
                         raw_flux_prompt,
                         channel_id=ch_id,
-                        purpose="scene",
-                        allow_stock_reroute=True,
+                        purpose="ai_video_gen" if want_ai_video else "scene",
+                        allow_stock_reroute=not want_ai_video,
                         episode_script=sc,
                         mood_hint=str(sc.get("directing_style_ar") or ""),
                     )
+                    if ai_route.get("action") == "REFRAME_AI_VIDEO_OBJECT_FOCUS":
+                        visual_routes.append("REFRAME_AI_VIDEO_OBJECT_FOCUS")
+                        print(
+                            f"[SMART AI VISUAL ROUTER] Scene {idx+1}: preserved Wan 2.2 AI video hero object "
+                            f"by surgically removing living-being terms ({', '.join(ai_route.get('matched_terms') or [])[:60]})"
+                        )
                     if ai_route.get("reroute_to_stock"):
                         visual_routes.append("REROUTE_TO_REAL_STOCK")
                         print(
@@ -4299,7 +4365,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                                 motion_route = route_ai_visual_prompt_smart(
                                     raw_motion_en,
                                     channel_id=ch_id,
-                                    purpose="thumbnail",
+                                    purpose="ai_video_gen",
                                     allow_stock_reroute=False,
                                     episode_script=sc,
                                 )
@@ -4917,12 +4983,21 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         shutil.copy2(thumb_jpg, champion_thumb_bak)
         champion_cs_png = _build_4frame_contact_sheet_png(out_mp4, work / f"{ep_clean}_cinema_cs_0.png")
 
+        story_context_lines = [f"العنوان: {str(episode.get('title_ar') or '').strip()}"]
+        for _si, _srec in enumerate(rendered_scene_records[:6], 1):
+            _sp = _srec.get("scene_spec") or {}
+            _vo_snip = str(_sp.get("body_ar") or _sp.get("headline_ar") or "").strip()[:85]
+            if _vo_snip:
+                story_context_lines.append(f"مشهد {_si}: {_vo_snip}")
+        story_context_ar = " | ".join(story_context_lines)[:480]
+
         def _eval_cinema_artifact(art: dict[str, Any]) -> dict[str, Any]:
             return cinema_vision.evaluate_with_gemini_vision(
                 art["contact_sheet_png"],
                 art["thumb_jpg"],
                 art["mp4"],
                 min_score=float(genome_reg["pass_threshold"]),
+                story_context_ar=story_context_ar,
             )
 
         def _restore_champion_files() -> None:
@@ -4936,14 +5011,18 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
 
         def _repair_cinema_candidate(iter_num: int, strategy: str, defects: list[Any], _champ: dict[str, Any]) -> dict[str, Any] | None:
             nonlocal ep_layout_style, ep_thumb_style, modern_style, accent_hex, total_dur
+            defect_cls = classify_vision_repair_defects(defects)
             cand_segments: list[Path] = []
             if strategy == "layout_and_contrast_swap":
-                ep_layout_style = "editorial_luxury" if ep_layout_style != "editorial_luxury" else "kinetic_spotlight"
-                # Stay strictly within ultra-modern clutter-free styles (NEVER revert to legacy dark box or gold!)
-                modern_style = "modern_minimal_clean" if modern_style != "modern_minimal_clean" else "asymmetric_editorial"
-                ep_thumb_style = modern_style
+                if defect_cls["layout_defect"] or not defect_cls["clip_defect"]:
+                    ep_layout_style = "editorial_luxury" if ep_layout_style != "editorial_luxury" else "kinetic_spotlight"
+                if defect_cls["thumbnail_defect"]:
+                    # Stay strictly within ultra-modern clutter-free styles (NEVER revert to legacy dark box or gold!)
+                    modern_style = "modern_minimal_clean" if modern_style != "modern_minimal_clean" else "asymmetric_editorial"
+                    ep_thumb_style = modern_style
             elif strategy == "effect_genome_typography_refinement":
-                ep_layout_style = "split_cinematic" if ep_layout_style != "split_cinematic" else "modern_bento_glass"
+                if defect_cls["typography_or_contrast_defect"] or defect_cls["layout_defect"]:
+                    ep_layout_style = "split_cinematic" if ep_layout_style != "split_cinematic" else "modern_bento_glass"
 
             for rec in rendered_scene_records:
                 spec = dict(rec["scene_spec"])
@@ -4954,10 +5033,23 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 cand_seg = work / f"seg_{rec['idx']:02d}_repair_{iter_num}.mp4"
                 stock_path = rec.get("stock_video_path")
 
-                # Strategy 2: Swap stock clip using strict topic-relevance filter excluding prior clips (NEVER overwrite Wan 2.2 AI-generated video)!
-                if strategy == "offtopic_stock_clip_swap" and stock_path is not None and "_wan22_ai" not in str(stock_path):
+                # Strategy 2 (Defect-Targeted): ONLY swap a stock clip when Vision QA explicitly reported
+                # a clip/visual-mismatch/modesty defect — NEVER destroy the team's story clip for a caption-only defect,
+                # and ALWAYS derive replacement search from the scene's own story query (not generic rain/mountains)!
+                if (
+                    strategy == "offtopic_stock_clip_swap"
+                    and defect_cls["clip_defect"]
+                    and stock_path is not None
+                    and "_wan22_ai" not in str(stock_path)
+                ):
                     alt_clip_mp4 = work / f"seg_{rec['idx']:02d}_swap_{iter_num}.mp4"
-                    alt_q = nature_queries_pool[(ep_seed + rec["idx"] + iter_num) % len(nature_queries_pool)]
+                    scene_orig = raw_scenes[rec["idx"]] if rec["idx"] < len(raw_scenes) and isinstance(raw_scenes[rec["idx"]], dict) else {}
+                    alt_q = build_story_anchored_swap_query(
+                        scene_orig,
+                        episode_stock_query=ep_stock_query,
+                        fallback_pool=nature_queries_pool,
+                        seed=ep_seed + rec["idx"] + iter_num,
+                    )
                     alt_res = cinema_media_free.acquire_free_stock_clip(
                         alt_q,
                         alt_clip_mp4,

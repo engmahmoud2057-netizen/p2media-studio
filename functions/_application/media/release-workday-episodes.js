@@ -76,6 +76,7 @@ import { loadRecent14DayTopicsAndVerses } from '../../_infrastructure/d1/repetit
 import {
   extractApprovedAgt08Title,
   extractAgt05DesignSpec,
+  buildRecentVisualVoiceAntiCloneDirective,
   STUDIO_WRITER_MAX_PROMPT_CHARS,
   buildBoundedStudioWriterPrompt,
 } from '../../_domain/media/episode-pure-policies.js';
@@ -655,9 +656,19 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     const titleLockDirectiveAr = agt08ApprovedTitle
       ? `\nالعنوان المعتمد نهائياً من AGT-08 (آدم — مُقفَل وممنوع تغييره أو استبداله بسبب الفصل/الطقس): «${agt08ApprovedTitle}»`
       : '';
-    const artDirectionDirectiveAr = agt05ArtSpec
-      ? `\nتوجيه التصميم المعتمد من AGT-05 (يارا) في وردية اليوم — التزم بألوانها وتكوينها فعلياً: ${JSON.stringify(agt05ArtSpec)}`
-      : '';
+    const recentStyleRowsRes = await db.prepare(
+      `SELECT script_json FROM creator_episodes
+        WHERE channel_id = ? AND publish_status NOT IN ('cancelled','qa_exhausted_escalated')
+          AND json_valid(script_json)
+        ORDER BY created_at DESC LIMIT 3`
+    ).bind(channelId).all().catch(() => ({ results: [] }));
+    const visualAntiClone = buildRecentVisualVoiceAntiCloneDirective(recentStyleRowsRes?.results || []);
+    const artDirectionDirectiveAr = [
+      agt05ArtSpec
+        ? `\nتوجيه التصميم المعتمد من AGT-05 (يارا) في وردية اليوم — التزم بألوانها وتكوينها فعلياً: ${JSON.stringify(agt05ArtSpec)}`
+        : '',
+      visualAntiClone.directive_ar || '',
+    ].filter(Boolean).join('');
     const occupiedSlotsRes = await db.prepare(
       `SELECT json_extract(script_json, '$.scheduled_publish_at') AS sched_utc,
               json_extract(script_json, '$.recommended_publish_time_cairo') AS sched_cairo
@@ -731,7 +742,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       memBrief: memBriefAr,
       preHookHint: preHook?.promptHintAr ? `\n${preHook.promptHintAr}` : '',
       creativeAndSchemaBody: `
-1) لكم حرية إبداعية كاملة في تصميم الحلقة وعدد المشاهد والمدة الزمنية حسب ما تخدمه الفكرة والإيقاع بأسلوب مصري دافئ وصادق يوقف الإبهام بصدمة فضول أو تناقض حقيقي في أول 0.5–2 ثانية ويقفل مباشرة على ذروة المعنى (Payoff) بدون خاتمة كلامية مطولة («قولي في التعليقات...» — ضعوا سؤال النقاش في \`pinned_comment_ar\`).${isReligiousChannel ? ' **توظيف ذكي للصلاة على النبي ﷺ (بحريتكم الإبداعية):** وظّفوا الصلاة على النبي ﷺ بذكاء داخل سياق القصة في أقوى لحظة درامية ترفع الاحتفاظ والتفاعل (سواء كجملة تحوّل مصرية طبيعية في المنتصف مثل «صلِّ على النبي في قلبك…» أو مدموجة بسلاسة في قفلة المعنى)، مع العلم بشفافية أن النظام يتحقق منها كشبكة أمان فقط ولن يكررها في الختام طالما وظّفتموها بذكائكم داخل الحلقة.' : ''} ممنوع تماماً افتتاحيات الذكاء الاصطناعي المكررة («إزيك يا صديقي»، «إزيك يا صاحبي»، «أهلاً بكم في فيديو جديد»، «لو عجبك الفيديو اشترك وفعل الجرس»، «معلم روحاني»). واجعل لكل خانة (${slot}) فكرة وهوك ومحور مختلفين تماماً عن الخانة الأخرى في نفس اليوم. ولديكم أيضاً سلطة رفض التحرير (\`"release_decision": "REJECT"\`) إذا رأيتم تعارضاً شرعياً أو تكراراً تاماً لا يصلح للنشر.
+1) لكم حرية إبداعية كاملة في تصميم الحلقة وعدد المشاهد والمدة الزمنية حسب ما تخدمه الفكرة والإيقاع بأسلوب مصري دافئ وصادق يوقف الإبهام بصدمة فضول أو تناقض حقيقي في أول 0.5–2 ثانية ويقفل مباشرة على ذروة المعنى (Payoff) بدون خاتمة كلامية مطولة («قولي في التعليقات...» — ضعوا سؤال النقاش في \`pinned_comment_ar\`).${isReligiousChannel ? ' **توظيف حر للصلاة على النبي ﷺ (بدون قالب أو صيغة محفوظة):** وظّفوا الصلاة على النبي ﷺ بصياغتكم المصرية الطبيعية الصادقة في اللحظة التي تخدم التحول الدرامي للقصة (أول التحول، وسط السرد، أو ذروته — وتجنبوا تكرار نفس الموضع أو نفس الصيغة من الحلقة السابقة)، مع العلم أن شبكة الأمان لن تتدخل نهائياً طالما ذُكرت مرة واحدة في السرد غير القرآني.' : ''} ممنوع تماماً افتتاحيات الذكاء الاصطناعي المكررة («إزيك يا صديقي»، «إزيك يا صاحبي»، «أهلاً بكم في فيديو جديد»، «لو عجبك الفيديو اشترك وفعل الجرس»، «معلم روحاني»). واجعل لكل خانة (${slot}) فكرة وهوك ومحور مختلفين تماماً عن الخانة الأخرى في نفس اليوم. ولديكم أيضاً سلطة رفض التحرير (\`"release_decision": "REJECT"\`) إذا رأيتم تعارضاً شرعياً أو تكراراً تاماً لا يصلح للنشر.
 2) الإخراج البصري والغلاف والخط العصري (مسؤولية يارا AGT-05 ومالك AGT-15 وآدم AGT-08 — **إبداع حر 100% بدون قيود قوالب ثابتة!** مبني على كتب التصميم والـ Growth Hacking ومذكرة مروان وسلسلة تشريح سلمى):
    • **لديكم استوديو سينمائي متكامل بحرية 100% (\`$0.00\` بدون أي قيود ولا قوالب ثابتة):**
      - **ممنوع ترك أي مشهد كشريحة لون سادة فاضية عليها كلام بس!** لكل مشهد اختاروا الأداة الأنسب لمصلحة الفيديو:
@@ -1022,6 +1033,12 @@ ${shariaRules}
     const missingHashes = (seoT.youtube_hashtags || []).filter((h) => !baseDesc.toLowerCase().includes(h.toLowerCase()));
     const enrichedDesc = missingHashes.length ? `${baseDesc}\n${missingHashes.join(' ')}` : baseDesc;
 
+    const bridgedScenes = Array.isArray(pTam.script.scenes) ? pTam.script.scenes.map((scItem, sIdx) => (
+      sIdx === 0 && agt05ArtSpec?.custom_svg_art && !String(scItem?.custom_svg_art || '').trim()
+        ? { ...scItem, custom_svg_art: agt05ArtSpec.custom_svg_art }
+        : scItem
+    )) : pTam.script.scenes;
+
     let finalEpData = {
       format: normalizedFormat,
       title_ar: resolvedTitle.title_ar,
@@ -1030,6 +1047,10 @@ ${shariaRules}
       pinned_comment_ar: String(pTam.pinned_comment_ar || ''),
       script: {
         ...pTam.script,
+        scenes: bridgedScenes,
+        ...(!String(pTam.script.custom_thumbnail_html || '').trim() && agt05ArtSpec?.custom_thumbnail_html
+          ? { custom_thumbnail_html: agt05ArtSpec.custom_thumbnail_html }
+          : {}),
         topic_ar: selectedTopic,
         title_locked_by_agt08: resolvedTitle.title_locked_by_agt08,
         seasonal_visual_mood_only: cairoSeasonT.season_ar,

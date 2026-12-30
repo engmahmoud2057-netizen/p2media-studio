@@ -106,6 +106,21 @@ class TestSmartAiVisualPolicyRouter(unittest.TestCase):
         self.assertFalse(res["reroute_to_stock"])
         self.assertFalse(res["reframed"])
 
+    def test_ai_video_gen_preserves_hero_object_and_wan22_instead_of_rerouting_to_stock(self):
+        res = route_ai_visual_prompt_smart(
+            "Close-up of a warm Egyptian hand holding a steaming glass of tea, golden side light highlighting the rising steam against a deep navy background",
+            channel_id="tamanina_space",
+            purpose="ai_video_gen",
+            allow_stock_reroute=False,
+        )
+        self.assertEqual(res["action"], "REFRAME_AI_VIDEO_OBJECT_FOCUS")
+        self.assertFalse(res["reroute_to_stock"], "Wan 2.2 ai_video_gen MUST keep AI video alive instead of dropping to stock")
+        self.assertTrue(res["reframed"])
+        self.assertIn("steaming glass of tea", res["prompt_en"].lower())
+        self.assertIn("golden side light", res["prompt_en"].lower())
+        post_scan = detect_positive_living_beings_in_prompt(res["prompt_en"])
+        self.assertFalse(post_scan["has_living_beings"], f"Reframed Wan 2.2 prompt leaked living being: {post_scan}")
+
 
 if __name__ == "__main__":
     unittest.main()

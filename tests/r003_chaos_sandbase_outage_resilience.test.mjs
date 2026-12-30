@@ -2409,3 +2409,89 @@ test('Chaos #26: Transient timeouts never starve AGT-04 revisions, Studio failov
   assert.match(capturedReviewPrompt, /اللهم صلِّ وسلِّم على نبينا محمد/);
   assert.match(capturedReviewPrompt, /تجاهلي أي ملاحظات أو أغلفة تخص الخانة الشقيقة/);
 });
+
+test('Chaos #27: Visual/Voice Anti-Clone Fingerprint, AGT-05 custom HTML/SVG bridge (XSS-safe), and example-free Prophet prayer sovereignty', async () => {
+  const fs = await import('node:fs');
+  const {
+    buildRecentVisualVoiceAntiCloneDirective,
+    extractAgt05DesignSpec,
+  } = await import('../functions/_domain/media/episode-pure-policies.js');
+  const { containsProphetPrayer, finishDraft } = await import('../functions/_short-closing.js');
+
+  // 1) Anti-clone fingerprint detects repeated voice, layout, thumbnail, dark-navy family, and closing prayer position
+  const fp = buildRecentVisualVoiceAntiCloneDirective([
+    {
+      script_json: JSON.stringify({
+        voice_name: 'Charon',
+        graphic_style: 'split_cinematic',
+        thumbnail_style: 'curiosity_spotlight',
+        font_family: 'Cairo',
+        palette: { bg: '#0B1021', accent: '#C9A227', text: '#F5F5F0' },
+        scenes: [
+          { voiceover: 'تخيل إنك بتتنفس دلوقتي.' },
+          { voiceover: 'نفس واحد بننساها.' },
+          { voiceover: 'نفسك نعمة صلّي على النبي في قلبك.' },
+        ],
+      }),
+    },
+  ]);
+  assert.equal(fp.last_voice, 'Charon');
+  assert.equal(fp.last_layout, 'split_cinematic');
+  assert.equal(fp.last_thumb_style, 'curiosity_spotlight');
+  assert.equal(fp.last_bg_family, 'ليلي كحلي/أزرق داكن');
+  assert.equal(fp.last_prayer_position, 'closing');
+  assert.match(fp.directive_ar, /Charon/);
+  assert.match(fp.directive_ar, /ليلي كحلي/);
+  assert.match(fp.directive_ar, /custom_thumbnail_html/);
+  assert.match(fp.directive_ar, /نقطة التحول بالمنتصف أو البداية/);
+
+  // 2) AGT-05 custom HTML/SVG bridge extracts safe custom art and blocks XSS/script injection
+  const yaraSpec = extractAgt05DesignSpec([
+    {
+      id: 'agt05-safe',
+      owner_role_id: 'AGT-05',
+      artifact: {
+        employee_id: 'AGT-05',
+        structured: {
+          palette: { bg: '#F4EFE6', accent: '#B85D3B', text: '#1C1917' },
+          custom_thumbnail_html: '<div style="background:{{BG_IMAGE}}"><h1>{{HEADLINE}}</h1></div>',
+          custom_svg_art: '<svg viewBox="0 0 1080 1920"><circle cx="540" cy="400" r="80"/></svg>',
+        },
+      },
+    },
+  ]);
+  assert.ok(yaraSpec?.custom_thumbnail_html?.includes('{{HEADLINE}}'));
+  assert.ok(yaraSpec?.custom_svg_art?.includes('<svg'));
+
+  const xssSpec = extractAgt05DesignSpec([
+    {
+      id: 'agt05-xss',
+      owner_role_id: 'AGT-05',
+      artifact: {
+        employee_id: 'AGT-05',
+        structured: {
+          palette: { bg: '#F4EFE6', accent: '#B85D3B', text: '#1C1917' },
+          custom_thumbnail_html: '<div onclick="alert(1)"><script>steal()</script>{{HEADLINE}}</div>',
+          custom_svg_art: '<svg onload="bad()"><circle/></svg>',
+        },
+      },
+    },
+  ]);
+  assert.equal(xssSpec?.custom_thumbnail_html, undefined, 'XSS custom_thumbnail_html MUST be rejected');
+  assert.equal(xssSpec?.custom_svg_art, undefined, 'XSS custom_svg_art MUST be rejected');
+
+  // 3) Example-free prayer prompt + expanded warm Egyptian organic prayer detection
+  const releaseSrc = fs.readFileSync(new URL('../functions/_application/media/release-workday-episodes.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(releaseSrc, /مثل «صلِّ على النبي في قلبك/, 'Writer prompt must NOT hardcode a literal prayer phrasing example that models copy verbatim');
+  assert.equal(containsProphetPrayer('تعالوا نصلّي على النبي قبل ما نكمل الحكاية'), true);
+  assert.equal(containsProphetPrayer('القلب يهدى بالصلاة على النبي وسط الزحمة'), true);
+  assert.equal(containsProphetPrayer('صلّوا على الحبيب وشوفوا الفرق'), true);
+  const midPrayerScript = {
+    scenes: [
+      { voiceover: 'الموبايل بيرن كل ثانية.' },
+      { voiceover: 'تعالوا نصلّي على النبي ونهدى لحظة.' },
+      { voiceover: 'ساعتها بس هتسمع صوت قلبك.' },
+    ],
+  };
+  assert.equal(finishDraft(midPrayerScript, 'short'), false, 'finishDraft must honor expanded organic prayer phrasing in Scene 2 without duplicating at closing');
+});

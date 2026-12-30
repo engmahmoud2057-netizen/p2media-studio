@@ -82,6 +82,7 @@ def evaluate_with_gemini_vision(
     video_path: str | Path,
     *,
     min_score: float = 85.0,
+    story_context_ar: str = "",
 ) -> dict[str, Any]:
     cs_path = Path(contact_sheet_path)
     th_path = Path(thumbnail_path)
@@ -102,12 +103,18 @@ def evaluate_with_gemini_vision(
     cs_b64 = base64.b64encode(cs_path.read_bytes()).decode("ascii")
     th_b64 = base64.b64encode(th_path.read_bytes()).decode("ascii")
 
+    story_block = (
+        f"\nEpisode Story Context (evaluate whether the visual frames genuinely match the spoken narrative rather than generic unrelated rain/mountain filler):\n{str(story_context_ar).strip()[:500]}\n"
+        if str(story_context_ar or "").strip()
+        else ""
+    )
     prompt = (
         "You are an independent strict Visual QA Director for the Arabic Islamic serenity channel 'Tamanina Space'. "
-        "Inspect BOTH attached images: (1) the 4-frame vertical video contact sheet and (2) the 1280x720 thumbnail. "
+        "Inspect BOTH attached images: (1) the 4-frame vertical video contact sheet and (2) the 1280x720 thumbnail."
+        f"{story_block} "
         "Score each of the 4 dimensions STRICTLY out of 25 (total 100):\n"
         "1. arabic_typography_rtl (0..25): Is the Arabic text properly connected RTL with zero reversed/broken glyphs?\n"
-        "2. motion_cinematic_polish (0..25): Visual progression across frames, composition, lighting, geometric polish.\n"
+        "2. motion_cinematic_polish (0..25): Visual progression across frames, composition, lighting, creative variety, AND story-visual alignment (penalize generic off-topic rain/mountain filler that contradicts the spoken scene and include 'off_topic_visual_mismatch' in defects ONLY if a frame clearly contradicts the story).\n"
         "3. mobile_readability_contrast (0..25): High legibility & contrast on small mobile screens.\n"
         "4. brand_policy_compliance (0..25): Religious modesty compliance (POLICY_RELIGIOUS_MODESTY_GUARD): normal cinematic scenes including men, people, silhouettes, birds, animals, and nature ARE ALLOWED; flag ONLY immodest imagery or uncovered women/girls showing hair.\n"
         "Return ONLY valid JSON: "

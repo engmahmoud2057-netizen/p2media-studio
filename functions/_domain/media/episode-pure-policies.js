@@ -175,7 +175,15 @@ export function extractAgt05DesignSpec(completedTasks = [], { slot = '', slotTop
   let textAlign = null;
   let showOrnament = null;
   let preferredMotionMode = null;
+  let customThumbnailHtml = '';
+  let customSvgArt = '';
   const sourceIds = [];
+  const sanitizeCustomMarkup = (raw, maxLen) => {
+    const s = String(raw || '').trim();
+    if (!s || s.length > maxLen) return '';
+    if (/<\s*script\b|javascript:|on[a-z]+\s*=|<\s*iframe\b/i.test(s)) return '';
+    return s;
+  };
 
   for (const t of artTasks) {
     const structured = t?.data?.artifact?.structured || t?.artifact?.structured || null;
@@ -188,6 +196,13 @@ export function extractAgt05DesignSpec(completedTasks = [], { slot = '', slotTop
       if (!textAlign && structured.text_align) textAlign = structured.text_align;
       if (showOrnament === null && typeof structured.show_ornament === 'boolean') showOrnament = structured.show_ornament;
       if (!preferredMotionMode && structured.preferred_motion_mode) preferredMotionMode = structured.preferred_motion_mode;
+      if (!customThumbnailHtml && structured.custom_thumbnail_html) {
+        customThumbnailHtml = sanitizeCustomMarkup(structured.custom_thumbnail_html, 4500);
+      }
+      if (!customSvgArt && structured.custom_svg_art) {
+        const cleanSvg = sanitizeCustomMarkup(structured.custom_svg_art, 2500);
+        if (cleanSvg.toLowerCase().includes('<svg')) customSvgArt = cleanSvg;
+      }
       continue;
     }
     const txt = String(t?.data?.artifact?.text_ar || t?.artifact?.text_ar || '');
@@ -234,9 +249,19 @@ export function extractAgt05DesignSpec(completedTasks = [], { slot = '', slotTop
       else if (/سبورة بيضاء|whiteboard_animation|رسم يدوي خطي/i.test(verASlice)) preferredMotionMode = 'whiteboard_animation';
       else if (/موشن جرافيك|motion_board|kinetic_typography|تايبوجرافي حركي/i.test(verASlice)) preferredMotionMode = 'creative_cinematic_motion_graphics';
     }
+    if (!customSvgArt) {
+      const mSvg = verASlice.match(/<svg[\s\S]{30,2400}<\/svg>/i);
+      if (mSvg) customSvgArt = sanitizeCustomMarkup(mSvg[0], 2500);
+    }
+    if (!customThumbnailHtml) {
+      const mHtml = verASlice.match(/```html\s*([\s\S]{40,4200}?)\s*```/i);
+      if (mHtml && (mHtml[1].includes('{{HEADLINE}}') || mHtml[1].includes('{{BG_IMAGE}}'))) {
+        customThumbnailHtml = sanitizeCustomMarkup(mHtml[1], 4500);
+      }
+    }
   }
 
-  if (!bg && !accent && !text && !textPosition && !textAlign && showOrnament === null && !preferredMotionMode) return null;
+  if (!bg && !accent && !text && !textPosition && !textAlign && showOrnament === null && !preferredMotionMode && !customThumbnailHtml && !customSvgArt) return null;
   return {
     palette: (bg || accent || text) ? {
       ...(bg ? { bg } : {}),
@@ -247,7 +272,89 @@ export function extractAgt05DesignSpec(completedTasks = [], { slot = '', slotTop
     ...(textAlign ? { text_align: textAlign } : {}),
     ...(showOrnament !== null ? { show_ornament: showOrnament } : {}),
     ...(preferredMotionMode ? { preferred_motion_mode: preferredMotionMode } : {}),
+    ...(customThumbnailHtml ? { custom_thumbnail_html: customThumbnailHtml } : {}),
+    ...(customSvgArt ? { custom_svg_art: customSvgArt } : {}),
     source_task_ids: sourceIds.slice(0, 4),
+  };
+}
+
+function classifyPaletteBgFamilyAr(hexRaw) {
+  const m = /^#([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})$/.exec(String(hexRaw || '').trim());
+  if (!m) return '';
+  const r = parseInt(m[1], 16);
+  const g = parseInt(m[2], 16);
+  const b = parseInt(m[3], 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b);
+  if (lum >= 165) return 'نهاري فاتح/رملي';
+  if (b >= r + 10 && b >= g) return 'ليلي كحلي/أزرق داكن';
+  if (g >= r + 8 && g >= b) return 'أخضر زيتوني/طبيعي';
+  if (r >= b + 15) return 'دافئ طيني/عنبر';
+  return 'داكن فحمي';
+}
+
+/**
+ * Pure Anti-Clone Visual & Voice Fingerprint Builder (zero I/O):
+ * Summarizes the exact voice, layout, thumbnail style, palette family, and prayer position
+ * used in the most recent 1–3 episodes so the creative pod consciously varies aesthetic choices
+ * instead of collapsing onto one default template (`Charon + curiosity_spotlight + dark navy`).
+ */
+export function buildRecentVisualVoiceAntiCloneDirective(recentEpisodeRows = []) {
+  const rows = Array.isArray(recentEpisodeRows) ? recentEpisodeRows : [];
+  if (!rows.length) {
+    return { directive_ar: '', last_voice: null, last_layout: null, last_thumb_style: null, last_bg_family: null, last_prayer_position: null };
+  }
+  const parsed = [];
+  for (const r of rows.slice(0, 3)) {
+    let sc = r?.script && typeof r.script === 'object' ? r.script : null;
+    if (!sc && typeof r?.script_json === 'string') {
+      try { sc = JSON.parse(r.script_json); } catch { sc = null; }
+    }
+    if (!sc || typeof sc !== 'object') continue;
+    const scenes = Array.isArray(sc.scenes) ? sc.scenes : [];
+    const voice = String(sc.voice_name || scenes[0]?.voice_name || scenes[0]?.locked_voice || '').trim() || null;
+    const layout = String(sc.graphic_style || sc.layout_style || '').trim() || null;
+    const thumb = String(sc.thumbnail_style || '').trim() || null;
+    const font = String(sc.font_family || '').trim() || null;
+    const bgHex = sc.palette && typeof sc.palette === 'object' && !Array.isArray(sc.palette) ? String(sc.palette.bg || '').trim() : '';
+    const bgFamily = classifyPaletteBgFamilyAr(bgHex) || null;
+    let prayerPos = null;
+    if (scenes.length) {
+      const hitIdx = scenes.findIndex((s) => /(?:صل(?:ي|ّي|ِّ|وا)?\s+عل[ىي]|صلى الله عليه|اللهم\s+صل)/u.test(String(s?.voiceover || '')));
+      if (hitIdx === 0) prayerPos = 'opening';
+      else if (hitIdx > 0 && hitIdx < scenes.length - 1) prayerPos = 'middle';
+      else if (hitIdx === scenes.length - 1) prayerPos = 'closing';
+    }
+    parsed.push({ voice, layout, thumb, font, bgHex, bgFamily, prayerPos });
+  }
+  if (!parsed.length) {
+    return { directive_ar: '', last_voice: null, last_layout: null, last_thumb_style: null, last_bg_family: null, last_prayer_position: null };
+  }
+  const latest = parsed[0];
+  const recentVoices = [...new Set(parsed.map((p) => p.voice).filter(Boolean))];
+  const recentThumbs = [...new Set(parsed.map((p) => p.thumb).filter(Boolean))];
+  const recentLayouts = [...new Set(parsed.map((p) => p.layout).filter(Boolean))];
+  const parts = [];
+  if (latest.voice) parts.push(`الصوت الأخير: ${latest.voice}`);
+  if (latest.layout) parts.push(`القالب الأخير: ${latest.layout}`);
+  if (latest.thumb) parts.push(`الغلاف الأخير: ${latest.thumb}`);
+  if (latest.bgFamily) parts.push(`فصيلة الألوان الأخيرة: ${latest.bgFamily}${latest.bgHex ? ` (${latest.bgHex})` : ''}`);
+  if (latest.font) parts.push(`الخط الأخير: ${latest.font}`);
+  const prayerHint = latest.prayerPos === 'closing'
+    ? ' كما أن الحلقة السابقة وضعت الصلاة على النبي ﷺ في الخاتمة — جرّبوا إن ناسَب السياق توظيفها طبيعياً في نقطة التحول بالمنتصف أو البداية لتنويع الإيقاع.'
+    : '';
+  const directive_ar = parts.length
+    ? `\nبصمة منع الاستنساخ البصري والصوتي لآخر الحلقات (بحريتكم الإبداعية الكاملة): [${parts.join(' | ')}]. لتجنب تكرار القالب الآمن نفسه، اختاروا لهذه الحلقة صوتاً مختلفاً عن (${recentVoices.slice(0, 2).join('، ') || 'السابق'}) وقالب عرض/غلاف وفصيلة ألوان مغايرة (مثل الألوان النهارية الدافئة أو الزيتونية أو الطينية أو الفحمية النحاسية بدلاً من تكرار الكحلي الداكن فقط)، وشجّعوا يارا على استخدام custom_thumbnail_html أو custom_svg_art متى خدم الابتكار.${prayerHint}`
+    : '';
+  return {
+    directive_ar,
+    last_voice: latest.voice,
+    last_layout: latest.layout,
+    last_thumb_style: latest.thumb,
+    last_bg_family: latest.bgFamily,
+    last_prayer_position: latest.prayerPos,
+    recent_voices: recentVoices,
+    recent_layouts: recentLayouts,
+    recent_thumbs: recentThumbs,
   };
 }
 
