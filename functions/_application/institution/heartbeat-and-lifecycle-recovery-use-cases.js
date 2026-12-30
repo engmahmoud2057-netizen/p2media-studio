@@ -907,8 +907,10 @@ export async function maybeDispatchLateStudioRender(env, {
     return { dispatched: false, reason: 'GITHUB_CHECK_UNAVAILABLE' };
   }
 
-  const claimed = await claimRecovery(db, `studio-catchup:${channelId}:${cairo.date}`, nowMs, {
-    maxAttempts: allowRollingTPlusOneBuffer ? (hasBackupGeminiKey ? 10 : 8) : (hasBackupGeminiKey ? 8 : 6),
+  // Scope catch-up dispatch budget per ready episode so a failing/quarantined legacy episode
+  // can NEVER exhaust COOLDOWN_OR_CAP for newly-released healthy episodes on the same day.
+  const claimed = await claimRecovery(db, `studio-catchup:${channelId}:${cairo.date}:${readyEp.id}`, nowMs, {
+    maxAttempts: allowRollingTPlusOneBuffer ? (hasBackupGeminiKey ? 6 : 5) : (hasBackupGeminiKey ? 5 : 4),
     baseBackoffMs: 2400000,
     maxBackoffMs: 3600000,
   }).catch(() => false);
