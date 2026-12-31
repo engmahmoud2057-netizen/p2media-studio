@@ -343,6 +343,69 @@ class TestVisualAndVoiceFreedomContracts(unittest.TestCase):
                     break
             self.assertTrue(found_cyan, "Athar sprite must render pixels in Yara's custom text_rgb instead of hardcoded white")
 
+    def test_landscape_16x9_daylight_scrim_and_contrast_ink_freedom(self):
+        """Regression guard for deep anti-hardcode audit:
+        1) 16:9 Long-Form overlays & custom_scene_html never inherit hardcoded 9:16 stage or Shorts 320px bottom padding.
+        2) Daylight/dark-ink palettes (#111827) get light scrims & light shadows (never black-on-black mud).
+        3) Dark accent pills auto-pick crisp light ink via _contrast_ink_for_hex.
+        4) Every _composite_stock_with_timed_captions call in render_episode.py forwards width=vid_w, height=vid_h."""
+        from studio.engine_c_motion_board import (
+            _build_overlay_html_for_scene,
+            _contrast_ink_for_hex,
+            _highlight_arabic_keywords,
+            _render_scene_html,
+        )
+
+        # 1) Contrast ink adapts to dark vs light accent fills
+        self.assertEqual(_contrast_ink_for_hex("#1E3A8A"), "#F8FAFC")
+        self.assertEqual(_contrast_ink_for_hex("#FDE047"), "#06121A")
+        dark_pill = _highlight_arabic_keywords("حكاية الصدق", ["الصدق"], "#1E3A8A", mode="pill")
+        self.assertIn("color:#F8FAFC", dark_pill)
+
+        # 2) 16:9 Landscape custom_scene_html uses 1920x1080 virtual stage (not hardcoded 1080x1920)
+        sc_land = _render_scene_html({
+            "mode": "arabic_kinetic_typography",
+            "duration_sec": 5.0,
+            "eyebrow_ar": "",
+            "headline_ar": "وثائقي عريض",
+            "body_ar": "فصل طويل",
+            "citation_ar": "",
+            "accent_hex": "#B45309",
+            "bg_hex": "#F5EFE6",
+            "text_hex": "#111827",
+            "custom_scene_html": "<div>{{HEADLINE}}</div>",
+        }, 1920, 1080, 0.5)
+        self.assertIn("width:1920px;height:1080px", sc_land)
+
+        # 3) 16:9 Landscape daylight overlay uses widescreen padding + light scrim (252,248,240), NOT Shorts 320px dark scrim
+        ov_land = _build_overlay_html_for_scene({
+            "headline_ar": "عنوان نهاري",
+            "body_ar": "نص داكن على خلفية نهارية",
+            "accent_hex": "#0F766E",
+            "text_hex": "#111827",
+            "graphic_style": "editorial_luxury",
+            "text_position": "bottom",
+            "text_align": "right",
+        }, width=1920, height=1080)
+        self.assertIn("padding:64px 120px 88px 120px", ov_land)
+        self.assertIn("rgba(252,248,240,", ov_land)
+        self.assertNotIn("padding:155px 112px 320px 84px", ov_land)
+
+        # 4) Every _composite_stock_with_timed_captions call in render_episode.py passes width=vid_w, height=vid_h (AST-verified!)
+        import ast as _ast
+        re_tree = _ast.parse((REPO_ROOT / "studio" / "render_episode.py").read_text(encoding="utf-8"))
+        invocations = [
+            node for node in _ast.walk(re_tree)
+            if isinstance(node, _ast.Call)
+            and isinstance(node.func, _ast.Name)
+            and node.func.id == "_composite_stock_with_timed_captions"
+        ]
+        self.assertGreaterEqual(len(invocations), 5)
+        for idx_c, call_node in enumerate(invocations):
+            kw_map = {kw.arg: kw.value for kw in call_node.keywords if kw.arg}
+            self.assertIn("width", kw_map, f"Invocation #{idx_c+1} at L{call_node.lineno} missing width=vid_w")
+            self.assertIn("height", kw_map, f"Invocation #{idx_c+1} at L{call_node.lineno} missing height=vid_h")
+
 
 if __name__ == "__main__":
     unittest.main()

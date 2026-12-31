@@ -722,6 +722,21 @@ def infer_thumbnail_placement_from_prompt(
     return pos, align
 
 
+def _hex_luminance(hex_color: str) -> float:
+    """Returns perceived Rec.601 luminance in [0..255] for a `#RRGGBB` color (defaults to 240 if invalid)."""
+    m = re.fullmatch(r"#([0-9a-fA-F]{6})", str(hex_color or "").strip())
+    if not m:
+        return 240.0
+    hx = m.group(1)
+    r, g, b = int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
+    return 0.299 * r + 0.587 * g + 0.114 * b
+
+
+def _contrast_ink_for_hex(bg_hex: str) -> str:
+    """Picks high-contrast dark ink on light fills or light ink on dark fills (never invisible dark-on-dark!)."""
+    return "#06121A" if _hex_luminance(bg_hex) >= 135.0 else "#F8FAFC"
+
+
 def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress: float, rtl: bool = True, t_sec: float | None = None) -> str:
     """Generates trusted, static-template HTML/SVG frame for exact timestamp progress ∈ [0, 1]."""
     mode = scene["mode"]
@@ -811,29 +826,37 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
               <div style="display:flex;align-items:center;gap:20px;padding:20px 24px;border-radius:24px;
                           background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);
                           opacity:{1.0 if shown else 0.18};transform:translateY({0 if shown else 18}px);">
-                <div style="width:46px;height:46px;border-radius:14px;background:{accent};color:#090912;display:grid;place-items:center;font-weight:900;font-size:26px;flex-shrink:0;">{idx+1}</div>
+                <div style="width:46px;height:46px;border-radius:14px;background:{accent};color:{_contrast_ink_for_hex(accent)};display:grid;place-items:center;font-weight:900;font-size:26px;flex-shrink:0;">{idx+1}</div>
                 <div><div style="font-size:32px;font-weight:800;color:{headline_color};">{item_title}</div><div style="font-size:24px;color:{caption_color};opacity:0.86;">{item_detail}</div></div>
               </div>""")
         extra_block = f'<div style="display:flex;flex-direction:column;gap:16px;width:100%;margin-top:24px;">{"".join(rows)}</div>'
 
+    is_landscape_sc = width > height
+    is_dark_scene_ink = (mode == "whiteboard_animation") or (_hex_luminance(headline_color) < 110.0)
+    sc_h_shadow = "0 4px 18px rgba(255,255,255,0.68)" if is_dark_scene_ink else "0 12px 36px rgba(0,0,0,0.95)"
+    sc_b_shadow = "0 2px 14px rgba(255,255,255,0.62)" if is_dark_scene_ink else "0 6px 24px rgba(0,0,0,0.95)"
+    pad_sc_card = "60px 110px 80px" if is_landscape_sc else "125px 62px 175px"
+    pad_sc_free = "64px 120px 88px" if is_landscape_sc else "150px 64px 190px"
+    pad_sc_bento = "60px 110px 84px" if is_landscape_sc else "130px 52px 185px"
     bg_img_layer = ""
     has_bg_img = bool(scene.get("bg_image_data_uri"))
     gstyle = str(scene.get("graphic_style") or scene.get("layout_style") or ("centered_card" if is_quran else ("editorial_luxury" if has_bg_img else "kinetic_spotlight"))).strip().lower()
     if has_bg_img:
         cam_transform = _compute_camera_css_transform(str(scene.get("camera_motion") or "push_in"), progress, t)
         bg_uri_esc = html.escape(scene["bg_image_data_uri"], quote=True)
+        scrim_rgb = "252,248,240" if is_dark_scene_ink else "4,9,16"
         if gstyle == "split_cinematic":
             bg_img_layer = f"""
             <div style="position:absolute;top:0;left:0;right:0;height:58%;overflow:hidden;">
-              <img src="{bg_uri_esc}" style="width:100%;height:100%;object-fit:cover;transform:{cam_transform};transform-origin:center center;filter:brightness(0.92) contrast(1.08) saturate(1.08);"/>
-              <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,9,16,0.14) 0%,rgba(4,9,16,0.02) 55%,{bg} 100%);"></div>
+              <img src="{bg_uri_esc}" style="width:100%;height:100%;object-fit:cover;transform:{cam_transform};transform-origin:center center;filter:brightness({"1.02" if is_dark_scene_ink else "0.92"}) contrast(1.08) saturate(1.08);"/>
+              <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba({scrim_rgb},0.14) 0%,rgba({scrim_rgb},0.02) 55%,{bg} 100%);"></div>
             </div>"""
         else:
-            # Vibrant full-bleed cinema image (top 55%+ completely unobstructed, clean lower readability gradient!)
+            # Vibrant full-bleed cinema image (top 55%+ completely unobstructed, luminance-aware readability gradient!)
             bg_img_layer = f"""
             <div style="position:absolute;inset:0;overflow:hidden;">
-              <img src="{bg_uri_esc}" style="width:100%;height:100%;object-fit:cover;transform:{cam_transform};transform-origin:center center;filter:brightness(0.86) contrast(1.07) saturate(1.08);"/>
-              <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,9,16,0.16) 0%,rgba(4,9,16,0.04) 44%,rgba(4,9,16,0.78) 78%,{bg}f2 100%);"></div>
+              <img src="{bg_uri_esc}" style="width:100%;height:100%;object-fit:cover;transform:{cam_transform};transform-origin:center center;filter:brightness({"1.02" if is_dark_scene_ink else "0.86"}) contrast(1.07) saturate(1.08);"/>
+              <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba({scrim_rgb},0.16) 0%,rgba({scrim_rgb},0.04) 44%,rgba({scrim_rgb},0.78) 78%,{bg}f2 100%);"></div>
             </div>"""
 
     card_op = float(scene.get("card_opacity", 0.64 if is_quran else 0.0))
@@ -865,17 +888,17 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
 
     # Build distinct modern layout compositions (ZERO forced dark-box template!)
     if mode == "whiteboard_animation" or is_quran or gstyle == "centered_card" or card_op > 0.12:
-        card_bg = "rgba(255,255,255,0.92)" if mode == "whiteboard_animation" else f"rgba(7,18,26,{round(max(0.45, card_op), 2)})"
+        card_bg = "rgba(255,255,255,0.92)" if (mode == "whiteboard_animation" or is_dark_scene_ink) else f"rgba(7,18,26,{round(max(0.45, card_op), 2)})"
         card_border = f"1.6px solid {accent}55"
         card_shadow = "0 28px 72px rgba(0,0,0,0.55)"
         justify_css = "flex-start" if pos == "top" else ("flex-end" if pos == "bottom" else "center")
         stage_html = f"""
-        <div style="position:relative;z-index:2;height:100%;padding:125px 62px 175px;display:flex;flex-direction:column;justify-content:{justify_css};align-items:center;gap:24px;opacity:{alpha};transform:translateY({slide_y}px);">
+        <div style="position:relative;z-index:2;height:100%;padding:{pad_sc_card};display:flex;flex-direction:column;justify-content:{justify_css};align-items:center;gap:24px;opacity:{alpha};transform:translateY({slide_y}px);">
           {f'<div style="padding:10px 28px;border-radius:999px;background:rgba(7,20,26,0.62);border:1.5px solid {accent};color:{accent};font-size:28px;font-weight:700;">{eyebrow}</div>' if eyebrow else ''}
           <div style="width:100%;padding:44px 40px;border-radius:32px;background:{card_bg};border:{card_border};box-shadow:{card_shadow};text-align:{align_css};">
-            <div style="font-size:{h_size}px;font-weight:700;line-height:1.62;margin-bottom:{18 if body else 6}px;color:{headline_color};text-shadow:0 6px 26px rgba(0,0,0,0.85);">{kinetic_headline}</div>
+            <div style="font-size:{h_size}px;font-weight:700;line-height:1.62;margin-bottom:{18 if body else 6}px;color:{headline_color};text-shadow:{sc_h_shadow};">{kinetic_headline}</div>
             {f'<div style="width:96px;height:3px;border-radius:99px;background:{accent};margin:{"14px 0 18px auto" if align_css == "right" else "14px auto 18px"};opacity:0.85;"></div>' if body else ''}
-            {f'<div style="font-size:{36 if active_ph else 31}px;line-height:1.68;color:{caption_color};font-weight:{700 if active_ph else 500};text-shadow:0 3px 16px rgba(0,0,0,0.82);">{body}</div>{ph_badge}' if body else ''}
+            {f'<div style="font-size:{36 if active_ph else 31}px;line-height:1.68;color:{caption_color};font-weight:{700 if active_ph else 500};text-shadow:{sc_b_shadow};">{body}</div>{ph_badge}' if body else ''}
             {extra_block if mode != "islamic_geometric_patterns" else ""}
           </div>
           {f'<div style="font-size:27px;font-weight:700;color:{accent};background:rgba(7,20,26,0.78);padding:11px 28px;border-radius:999px;border:1.4px solid {accent}77;">{citation}</div>' if citation else ''}
@@ -883,11 +906,11 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
         </div>"""
     elif gstyle == "split_cinematic":
         stage_html = f"""
-        <div style="position:relative;z-index:2;height:100%;padding:130px 58px 185px;display:flex;flex-direction:column;justify-content:{justify_free};align-items:{align_items_free};gap:22px;opacity:{alpha};transform:translateY({slide_y}px);text-align:{align_css};">
+        <div style="position:relative;z-index:2;height:100%;padding:{pad_sc_free};display:flex;flex-direction:column;justify-content:{justify_free};align-items:{align_items_free};gap:22px;opacity:{alpha};transform:translateY({slide_y}px);text-align:{align_css};">
           {f'<div style="font-size:26px;font-weight:800;color:{accent};letter-spacing:0 !important;">{eyebrow}</div>' if eyebrow else ''}
           <div style="width:100%;border-right:8px solid {accent};padding-right:28px;">
-            {f'<div style="font-size:{h_size + 4}px;font-weight:900;line-height:1.34;color:{headline_color};text-shadow:0 10px 30px rgba(0,0,0,0.92);">{kinetic_headline}</div>' if headline else ''}
-            {f'<div style="margin-top:{16 if headline else 0}px;font-size:{38 if active_ph else 34}px;line-height:1.62;color:{caption_color};font-weight:{700 if active_ph else 600};text-shadow:0 4px 18px rgba(0,0,0,0.90);">{body}</div>{ph_badge}' if body else ''}
+            {f'<div style="font-size:{h_size + 4}px;font-weight:900;line-height:1.34;color:{headline_color};text-shadow:{sc_h_shadow};">{kinetic_headline}</div>' if headline else ''}
+            {f'<div style="margin-top:{16 if headline else 0}px;font-size:{38 if active_ph else 34}px;line-height:1.62;color:{caption_color};font-weight:{700 if active_ph else 600};text-shadow:{sc_b_shadow};">{body}</div>{ph_badge}' if body else ''}
             {extra_block if mode != "islamic_geometric_patterns" else ""}
           </div>
           {f'<div style="font-size:26px;font-weight:700;color:{accent};">{citation}</div>' if citation else ''}
@@ -895,10 +918,10 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
         </div>"""
     elif gstyle in ("modern_bento_glass", "dawn_glass"):
         stage_html = f"""
-        <div style="position:relative;z-index:2;height:100%;padding:130px 52px 185px;display:flex;flex-direction:column;justify-content:{justify_free};align-items:center;gap:18px;opacity:{alpha};transform:translateY({slide_y}px);">
+        <div style="position:relative;z-index:2;height:100%;padding:{pad_sc_bento};display:flex;flex-direction:column;justify-content:{justify_free};align-items:center;gap:18px;opacity:{alpha};transform:translateY({slide_y}px);">
           {f'<div style="align-self:flex-end;padding:8px 22px;border-radius:999px;background:rgba(6,14,22,0.55);backdrop-filter:blur(12px);border:1px solid {accent}88;color:{accent};font-size:24px;font-weight:700;">{eyebrow}</div>' if eyebrow else ''}
-          <div style="width:100%;padding:30px 32px;border-radius:28px;background:rgba(8,14,22,0.52);backdrop-filter:blur(18px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 20px 50px rgba(0,0,0,0.45);text-align:{align_css};">
-            {f'<div style="font-size:{h_size}px;font-weight:800;line-height:1.38;color:{headline_color};text-shadow:0 4px 18px rgba(0,0,0,0.75);">{kinetic_headline}</div>' if headline else ''}
+          <div style="width:100%;padding:30px 32px;border-radius:28px;background:{"rgba(252,248,240,0.78)" if is_dark_scene_ink else "rgba(8,14,22,0.52)"};backdrop-filter:blur(18px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 20px 50px rgba(0,0,0,0.45);text-align:{align_css};">
+            {f'<div style="font-size:{h_size}px;font-weight:800;line-height:1.38;color:{headline_color};text-shadow:{sc_h_shadow};">{kinetic_headline}</div>' if headline else ''}
             {f'<div style="margin-top:{14 if headline else 0}px;font-size:{36 if active_ph else 32}px;line-height:1.62;color:{caption_color};font-weight:{700 if active_ph else 600};">{body}</div>{ph_badge}' if body else ''}
             {extra_block if mode != "islamic_geometric_patterns" else ""}
           </div>
@@ -907,27 +930,27 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
         </div>"""
     elif gstyle == "kinetic_spotlight":
         stage_html = f"""
-        <div style="position:relative;z-index:2;height:100%;padding:160px 56px 195px;display:flex;flex-direction:column;justify-content:{justify_free};align-items:{align_items_free};gap:24px;opacity:{alpha};transform:translateY({slide_y}px);text-align:{align_css};">
-          {f'<div style="font-size:28px;font-weight:800;color:{accent};text-shadow:0 4px 18px rgba(0,0,0,0.9);">{eyebrow}</div>' if eyebrow else ''}
+        <div style="position:relative;z-index:2;height:100%;padding:{pad_sc_free};display:flex;flex-direction:column;justify-content:{justify_free};align-items:{align_items_free};gap:24px;opacity:{alpha};transform:translateY({slide_y}px);text-align:{align_css};">
+          {f'<div style="font-size:28px;font-weight:800;color:{accent};text-shadow:{sc_b_shadow};">{eyebrow}</div>' if eyebrow else ''}
           <div style="width:100%;">
-            {f'<div style="font-size:{h_size + 10}px;font-weight:900;line-height:1.32;color:{headline_color};text-shadow:0 12px 38px rgba(0,0,0,0.96);">{kinetic_headline}</div>' if headline else ''}
-            {f'<div style="margin-top:{22 if headline else 0}px;font-size:{42 if active_ph else 36}px;line-height:1.58;color:{caption_color};font-weight:800;text-shadow:0 6px 24px rgba(0,0,0,0.96);">{body}</div>{ph_badge}' if body else ''}
+            {f'<div style="font-size:{h_size + 10}px;font-weight:900;line-height:1.32;color:{headline_color};text-shadow:{sc_h_shadow};">{kinetic_headline}</div>' if headline else ''}
+            {f'<div style="margin-top:{22 if headline else 0}px;font-size:{42 if active_ph else 36}px;line-height:1.58;color:{caption_color};font-weight:800;text-shadow:{sc_b_shadow};">{body}</div>{ph_badge}' if body else ''}
             {extra_block if mode != "islamic_geometric_patterns" else ""}
           </div>
-          {f'<div style="font-size:27px;font-weight:700;color:{accent};text-shadow:0 4px 18px rgba(0,0,0,0.9);">{citation}</div>' if citation else ''}
+          {f'<div style="font-size:27px;font-weight:700;color:{accent};text-shadow:{sc_b_shadow};">{citation}</div>' if citation else ''}
           {f'<div style="margin-top:10px;font-size:27px;font-weight:800;color:{text_color};padding:12px 32px;border-radius:999px;background:rgba(4,9,16,0.68);border:1.5px solid {accent};">{cta}</div>' if cta else ''}
         </div>"""
     else:
         # editorial_luxury / editorial_minimal / free custom style: Clean, borderless full-bleed cinema typography honoring text_position & text_align!
         stage_html = f"""
-        <div style="position:relative;z-index:2;height:100%;padding:150px 64px 190px;display:flex;flex-direction:column;justify-content:{justify_free};align-items:{align_items_free};gap:20px;opacity:{alpha};transform:translateY({slide_y}px);text-align:{align_css};">
-          {f'<div style="font-size:27px;font-weight:800;color:{accent};text-shadow:0 4px 16px rgba(0,0,0,0.9);">{eyebrow}</div>' if eyebrow else ''}
+        <div style="position:relative;z-index:2;height:100%;padding:{pad_sc_free};display:flex;flex-direction:column;justify-content:{justify_free};align-items:{align_items_free};gap:20px;opacity:{alpha};transform:translateY({slide_y}px);text-align:{align_css};">
+          {f'<div style="font-size:27px;font-weight:800;color:{accent};text-shadow:{sc_b_shadow};">{eyebrow}</div>' if eyebrow else ''}
           <div style="width:100%;">
-            {f'<div style="font-size:{h_size + 6}px;font-weight:900;line-height:1.34;color:{headline_color};text-shadow:0 12px 36px rgba(0,0,0,0.95);">{kinetic_headline}</div>' if headline else ''}
-            {f'<div style="margin-top:{18 if headline else 0}px;font-size:{40 if active_ph else 35}px;line-height:1.62;color:{caption_color};font-weight:{800 if active_ph else 600};text-shadow:0 6px 24px rgba(0,0,0,0.95);">{body}</div>{ph_badge}' if body else ''}
+            {f'<div style="font-size:{h_size + 6}px;font-weight:900;line-height:1.34;color:{headline_color};text-shadow:{sc_h_shadow};">{kinetic_headline}</div>' if headline else ''}
+            {f'<div style="margin-top:{18 if headline else 0}px;font-size:{40 if active_ph else 35}px;line-height:1.62;color:{caption_color};font-weight:{800 if active_ph else 600};text-shadow:{sc_b_shadow};">{body}</div>{ph_badge}' if body else ''}
             {extra_block if mode != "islamic_geometric_patterns" else ""}
           </div>
-          {f'<div style="font-size:27px;font-weight:700;color:{accent};text-shadow:0 4px 18px rgba(0,0,0,0.9);">{citation}</div>' if citation else ''}
+          {f'<div style="font-size:27px;font-weight:700;color:{accent};text-shadow:{sc_b_shadow};">{citation}</div>' if citation else ''}
           {f'<div style="align-self:center;margin-top:10px;font-size:27px;font-weight:800;color:{text_color};padding:12px 32px;border-radius:999px;background:rgba(4,9,16,0.62);backdrop-filter:blur(10px);border:1.5px solid {accent};">{cta}</div>' if cta else ''}
         </div>"""
 
@@ -938,10 +961,9 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
     t_str = str(round(t, 3))
 
     # Full Agent-Authored Generative HTML/SVG/CSS Scene (AGT-05 Yara / AGT-15 Malek — ZERO fixed template!)
-    # Always runs in a virtual 1080x1920 stage scaled proportionally to (width, height) so 720x1280 fast Playwright renders NEVER clip!
+    # Matches episode orientation (1920x1080 landscape vs 1080x1920 vertical) so 16:9 Long-Form is NEVER squashed!
     if custom_scene_html and not is_quran:
-        stage_w = 1080
-        stage_h = 1920
+        stage_w, stage_h = (1920, 1080) if is_landscape_sc else (1080, 1920)
         scale_x = round(float(width) / float(stage_w), 5)
         scale_y = round(float(height) / float(stage_h), 5)
         rendered_custom = _substitute_safe_bg_image_placeholder(
@@ -1116,13 +1138,14 @@ def render_motion_board_mp4(
             frames_rendered = frame_idx
             browser.close()
 
-        # Optional contact sheet for visual verification
+        # Optional contact sheet for visual verification (aspect-aware: 640x360 for 16:9, 360x640 for 9:16!)
         if contact_sheet_path and sample_frames:
             from PIL import Image
-            imgs = [Image.open(sf).convert("RGB").resize((360, 640)) for sf in sample_frames[:4]]
-            sheet = Image.new("RGB", (360 * len(imgs), 640), (9, 9, 18))
+            cs_w, cs_h = (640, 360) if width > height else (360, 640)
+            imgs = [Image.open(sf).convert("RGB").resize((cs_w, cs_h)) for sf in sample_frames[:4]]
+            sheet = Image.new("RGB", (cs_w * len(imgs), cs_h), (9, 9, 18))
             for idx_i, im in enumerate(imgs):
-                sheet.paste(im, (idx_i * 360, 0))
+                sheet.paste(im, (idx_i * cs_w, 0))
             Path(contact_sheet_path).parent.mkdir(parents=True, exist_ok=True)
             sheet.save(str(contact_sheet_path), quality=92)
 
@@ -1222,8 +1245,9 @@ def _highlight_arabic_keywords(
         if not kw_esc or kw_esc not in escaped:
             continue
         if mode == "pill":
+            pill_ink = _contrast_ink_for_hex(accent_hex)
             span = (
-                f'<span style="color:#06121A;background:{accent_hex};padding:2px 22px 6px;margin:0 8px;'
+                f'<span style="color:{pill_ink};background:{accent_hex};padding:2px 22px 6px;margin:0 8px;'
                 f'border-radius:16px;text-shadow:none;box-shadow:0 8px 28px rgba(0,0,0,0.45);display:inline-block;">{kw_esc}</span>'
             )
         elif mode == "underline":
@@ -1306,8 +1330,19 @@ def render_transparent_arabic_overlay_png(
     else:
         pop_mode = "pill" if layout_style == "kinetic_spotlight" else ("underline" if layout_style == "split_cinematic" else "glow")
     headline_html = html.escape(raw_headline) if (is_quran or pop_mode == "none") else _highlight_arabic_keywords(raw_headline, keywords, accent, mode=pop_mode)
-    show_bar = scene.get("show_progress_bar", True)
+    show_bar = bool(scene.get("show_progress_bar", False))
     progress_html = _modern_scene_progress_bar(scene_index, scenes_total, accent) if (show_bar and scenes_total >= 2) else ""
+    is_landscape_ov = width > height
+    ov_pad = "64px 120px 88px 120px" if is_landscape_ov else "150px 112px 315px 84px"
+    raw_ov_pos = str(scene.get("text_position") or "").strip().lower()
+    raw_ov_align = str(scene.get("text_align") or "").strip().lower()
+    ov_justify_override = "flex-start" if raw_ov_pos == "top" else ("center" if raw_ov_pos == "center" else ("flex-end" if raw_ov_pos == "bottom" else ""))
+    ov_align_override = raw_ov_align if raw_ov_align in ("right", "center", "left") else ""
+    ov_dark_ink = _hex_luminance(ov_hl) < 110.0
+    ov_scrim_rgb = "252,248,240" if ov_dark_ink else "4,9,15"
+    ov_h_shadow = "0 4px 20px rgba(255,255,255,0.72)" if ov_dark_ink else "0 8px 36px rgba(0,0,0,0.94),0 2px 10px rgba(0,0,0,0.96)"
+    ov_b_shadow = "0 3px 16px rgba(255,255,255,0.68)" if ov_dark_ink else "0 4px 22px rgba(0,0,0,0.95)"
+    ov_cta_ink = _contrast_ink_for_hex(accent)
 
     # Micro architectural grain & subtle radial ambient depth (modern agency polish, zero visual noise)
     ambient_glow = (
@@ -1315,57 +1350,68 @@ def render_transparent_arabic_overlay_png(
         f'background:radial-gradient(ellipse at center,{accent}26 0%,rgba(0,0,0,0) 70%);pointer-events:none;"></div>'
     )
 
-    # Strict YouTube Shorts Safe Zone: top >= 145px, bottom >= 305px (clears title/channel), right >= 110px (clears like/comment/share buttons!)
+    # Orientation-aware Safe Zones: Shorts 9:16 clears title/channel/buttons; Long-Form 16:9 uses clean widescreen margins!
     if layout_style in ("editorial_luxury", "editorial_minimal"):
         h_px = int(custom_size) if isinstance(custom_size, (int, float)) and 42 <= custom_size <= 96 else (72 if is_opening_hook and not is_quran else (64 if is_quran else 66))
+        j_css = ov_justify_override or "space-between"
+        a_css = ov_align_override or "center"
+        ai_css = "flex-end" if a_css == "right" else ("flex-start" if a_css == "left" else "center")
         body_html = f"""
-        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,9,15,0.62) 0%,rgba(4,9,15,0.08) 30%,rgba(4,9,15,0.22) 56%,rgba(4,9,15,0.92) 100%);"></div>
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba({ov_scrim_rgb},0.62) 0%,rgba({ov_scrim_rgb},0.08) 30%,rgba({ov_scrim_rgb},0.22) 56%,rgba({ov_scrim_rgb},0.92) 100%);"></div>
         {ambient_glow}
         {progress_html}
-        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:150px 112px 315px 84px;text-align:center;">
+        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:{j_css};align-items:{ai_css};padding:{ov_pad};text-align:{a_css};">
           {f'<div style="padding:10px 28px;border-radius:999px;background:rgba(6,14,22,0.52);border:1.5px solid {accent}88;backdrop-filter:blur(12px);font-size:30px;font-weight:700;color:{accent};">{eyebrow}</div>' if eyebrow else '<div></div>'}
-          <div style="width:100%;display:flex;flex-direction:column;align-items:center;gap:24px;">
-            {f'<div style="font-size:{h_px}px;font-weight:700;line-height:1.46;color:{ov_hl};text-shadow:0 8px 36px rgba(0,0,0,0.94),0 2px 10px rgba(0,0,0,0.96);">{headline_html}</div>' if raw_headline else ''}
-            {f'<div style="font-size:38px;font-weight:600;line-height:1.62;color:{ov_cap};text-shadow:0 4px 22px rgba(0,0,0,0.95);">{body}</div>' if body else ''}
+          <div style="width:100%;display:flex;flex-direction:column;align-items:{ai_css};gap:24px;">
+            {f'<div style="font-size:{h_px}px;font-weight:700;line-height:1.46;color:{ov_hl};text-shadow:{ov_h_shadow};">{headline_html}</div>' if raw_headline else ''}
+            {f'<div style="font-size:38px;font-weight:600;line-height:1.62;color:{ov_cap};text-shadow:{ov_b_shadow};">{body}</div>' if body else ''}
             {f'<div style="padding:8px 26px;border-radius:999px;background:rgba(6,14,22,0.62);border:1px solid {accent}66;font-size:30px;font-weight:700;color:{accent};">{citation}</div>' if citation else ''}
             {f'<div style="margin-top:8px;font-size:30px;font-weight:700;color:{ov_txt};background:rgba(6,14,22,0.74);border:2px solid {accent};border-radius:999px;padding:14px 34px;box-shadow:0 12px 32px rgba(0,0,0,0.6);">{cta}</div>' if cta else ''}
           </div>
         </div>"""
     elif layout_style == "kinetic_spotlight":
         h_px = int(custom_size) if isinstance(custom_size, (int, float)) and 42 <= custom_size <= 96 else (76 if is_opening_hook and not is_quran else 66)
+        j_css = ov_justify_override or "center"
+        a_css = ov_align_override or "center"
+        ai_css = "flex-end" if a_css == "right" else ("flex-start" if a_css == "left" else "center")
         body_html = f"""
-        <div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 42%,rgba(4,10,18,0.22) 0%,rgba(4,10,18,0.88) 88%);"></div>
+        <div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 42%,rgba({ov_scrim_rgb},0.22) 0%,rgba({ov_scrim_rgb},0.88) 88%);"></div>
         {ambient_glow}
         {progress_html}
-        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:155px 112px 315px 84px;text-align:center;gap:28px;">
+        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:{j_css};align-items:{ai_css};padding:{ov_pad};text-align:{a_css};gap:28px;">
           {f'<div style="font-size:30px;font-weight:700;color:{accent};padding:10px 28px;border-radius:999px;background:rgba(6,14,22,0.64);border:1.5px solid {accent}77;">{eyebrow}</div>' if eyebrow else ''}
-          {f'<div style="width:100%;font-size:{h_px}px;font-weight:700;line-height:1.48;color:{ov_hl};text-shadow:0 10px 40px rgba(0,0,0,0.95);">{headline_html}</div>' if raw_headline else ''}
-          {f'<div style="max-width:92%;padding:22px 30px;border-radius:24px;background:rgba(6,14,22,0.66);border:1px solid rgba(255,255,255,0.14);backdrop-filter:blur(14px);font-size:36px;font-weight:600;line-height:1.62;color:{ov_cap};">{body}</div>' if body else ''}
-          {f'<div style="font-size:30px;font-weight:700;color:{accent};text-shadow:0 4px 18px rgba(0,0,0,0.95);">{citation}</div>' if citation else ''}
-          {f'<div style="font-size:30px;font-weight:700;color:#06121A;background:{accent};border-radius:999px;padding:15px 38px;box-shadow:0 14px 36px {accent}55;">{cta}</div>' if cta else ''}
+          {f'<div style="width:100%;font-size:{h_px}px;font-weight:700;line-height:1.48;color:{ov_hl};text-shadow:{ov_h_shadow};">{headline_html}</div>' if raw_headline else ''}
+          {f'<div style="max-width:92%;padding:22px 30px;border-radius:24px;background:{"rgba(252,248,240,0.82)" if ov_dark_ink else "rgba(6,14,22,0.66)"};border:1px solid rgba(255,255,255,0.14);backdrop-filter:blur(14px);font-size:36px;font-weight:600;line-height:1.62;color:{ov_cap};">{body}</div>' if body else ''}
+          {f'<div style="font-size:30px;font-weight:700;color:{accent};text-shadow:{ov_b_shadow};">{citation}</div>' if citation else ''}
+          {f'<div style="font-size:30px;font-weight:700;color:{ov_cta_ink};background:{accent};border-radius:999px;padding:15px 38px;box-shadow:0 14px 36px {accent}55;">{cta}</div>' if cta else ''}
         </div>"""
     elif layout_style == "split_cinematic":
         h_px = int(custom_size) if isinstance(custom_size, (int, float)) and 42 <= custom_size <= 96 else 62
+        j_css = ov_justify_override or "flex-end"
+        a_css = ov_align_override or "right"
+        ai_css = "flex-end" if a_css == "right" else ("flex-start" if a_css == "left" else "center")
         body_html = f"""
-        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,10,16,0.42) 0%,rgba(4,10,16,0.0) 34%,rgba(4,10,16,0.45) 54%,rgba(4,10,16,0.96) 72%,rgba(4,10,16,0.99) 100%);"></div>
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba({ov_scrim_rgb},0.42) 0%,rgba({ov_scrim_rgb},0.0) 34%,rgba({ov_scrim_rgb},0.45) 54%,rgba({ov_scrim_rgb},0.96) 72%,rgba({ov_scrim_rgb},0.99) 100%);"></div>
         {progress_html}
-        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;padding:150px 116px 315px 80px;text-align:right;gap:20px;">
+        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:{j_css};align-items:{ai_css};padding:{ov_pad};text-align:{a_css};gap:20px;">
           {f'<div style="display:inline-flex;align-items:center;gap:12px;font-size:28px;font-weight:700;color:{accent};"><span style="width:36px;height:4px;border-radius:99px;background:{accent};display:inline-block;"></span>{eyebrow}</div>' if eyebrow else ''}
-          {f'<div style="width:100%;font-size:{h_px}px;font-weight:700;line-height:1.5;color:{ov_hl};text-shadow:0 6px 26px rgba(0,0,0,0.85);">{headline_html}</div>' if raw_headline else ''}
+          {f'<div style="width:100%;font-size:{h_px}px;font-weight:700;line-height:1.5;color:{ov_hl};text-shadow:{ov_h_shadow};">{headline_html}</div>' if raw_headline else ''}
           {f'<div style="width:100%;font-size:35px;font-weight:600;line-height:1.62;color:{ov_cap};">{body}</div>' if body else ''}
           {f'<div style="font-size:29px;font-weight:700;color:{accent};margin-top:4px;">{citation}</div>' if citation else ''}
           {f'<div style="align-self:center;margin-top:10px;font-size:30px;font-weight:700;color:{ov_txt};background:rgba(255,255,255,0.08);border:2px solid {accent};border-radius:999px;padding:14px 36px;">{cta}</div>' if cta else ''}
         </div>"""
     elif layout_style in ("modern_bento_glass", "dawn_glass"):
         h_px = int(custom_size) if isinstance(custom_size, (int, float)) and 42 <= custom_size <= 96 else (60 if is_quran else 58)
+        j_css = ov_justify_override or "flex-end"
+        a_css = ov_align_override or "right"
         body_html = f"""
-        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,10,16,0.36) 0%,rgba(4,10,16,0.0) 40%,rgba(4,10,16,0.80) 100%);"></div>
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba({ov_scrim_rgb},0.36) 0%,rgba({ov_scrim_rgb},0.0) 40%,rgba({ov_scrim_rgb},0.80) 100%);"></div>
         {ambient_glow}
         {progress_html}
-        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding:150px 112px 315px 76px;text-align:right;gap:22px;">
-          <div style="width:100%;padding:40px 42px;border-radius:34px;background:rgba(7,16,26,0.68);backdrop-filter:blur(22px);border:1.5px solid rgba(255,255,255,0.16);border-right:6px solid {accent};box-shadow:0 26px 70px rgba(0,0,0,0.6),inset 0 1px 0 rgba(255,255,255,0.22);">
+        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:{j_css};align-items:center;padding:{ov_pad};text-align:{a_css};gap:22px;">
+          <div style="width:100%;padding:40px 42px;border-radius:34px;background:{"rgba(252,248,240,0.82)" if ov_dark_ink else "rgba(7,16,26,0.68)"};backdrop-filter:blur(22px);border:1.5px solid rgba(255,255,255,0.16);border-right:6px solid {accent};box-shadow:0 26px 70px rgba(0,0,0,0.6),inset 0 1px 0 rgba(255,255,255,0.22);">
             {f'<div style="font-size:29px;font-weight:700;color:{accent};margin-bottom:14px;">{eyebrow}</div>' if eyebrow else ''}
-            {f'<div style="font-size:{h_px}px;font-weight:700;line-height:1.52;color:{ov_hl};text-shadow:0 4px 18px rgba(0,0,0,0.65);">{headline_html}</div>' if raw_headline else ''}
+            {f'<div style="font-size:{h_px}px;font-weight:700;line-height:1.52;color:{ov_hl};text-shadow:{ov_h_shadow};">{headline_html}</div>' if raw_headline else ''}
             {f'<div style="margin-top:16px;font-size:35px;font-weight:600;line-height:1.6;color:{ov_cap};">{body}</div>' if body else ''}
             {f'<div style="margin-top:18px;font-size:29px;font-weight:700;color:{accent};">{citation}</div>' if citation else ''}
           </div>
@@ -1373,15 +1419,17 @@ def render_transparent_arabic_overlay_png(
         </div>"""
     else:
         h_px = int(custom_size) if isinstance(custom_size, (int, float)) and 42 <= custom_size <= 96 else (64 if is_quran else 60)
+        j_css = ov_justify_override or "center"
+        a_css = ov_align_override or "center"
         body_html = f"""
-        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,10,16,0.52) 0%,rgba(4,10,16,0.22) 38%,rgba(4,10,16,0.74) 78%,rgba(4,10,16,0.92) 100%);"></div>
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba({ov_scrim_rgb},0.52) 0%,rgba({ov_scrim_rgb},0.22) 38%,rgba({ov_scrim_rgb},0.74) 78%,rgba({ov_scrim_rgb},0.92) 100%);"></div>
         {ambient_glow}
         {progress_html}
-        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:150px 112px 315px 84px;text-align:center;gap:26px;">
-          <div style="width:100%;padding:48px 46px;border-radius:38px;background:rgba(7,18,28,0.64);backdrop-filter:blur(22px);border:1.8px solid {accent}77;box-shadow:0 28px 74px rgba(0,0,0,0.58),inset 0 1px 0 rgba(255,255,255,0.2);">
+        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:{j_css};align-items:center;padding:{ov_pad};text-align:{a_css};gap:26px;">
+          <div style="width:100%;padding:48px 46px;border-radius:38px;background:{"rgba(252,248,240,0.82)" if ov_dark_ink else "rgba(7,18,28,0.64)"};backdrop-filter:blur(22px);border:1.8px solid {accent}77;box-shadow:0 28px 74px rgba(0,0,0,0.58),inset 0 1px 0 rgba(255,255,255,0.2);">
             {f'<div style="font-size:32px;font-weight:700;color:{accent};margin-bottom:18px;">{eyebrow}</div>' if eyebrow else ''}
-            {f'<div style="font-size:{h_px}px;font-weight:700;line-height:1.56;color:{ov_hl};text-shadow:0 4px 22px rgba(0,0,0,0.68);">{headline_html}</div>' if raw_headline else ''}
-            {f'<div style="font-size:38px;font-weight:600;line-height:1.64;color:{ov_cap};text-shadow:0 2px 14px rgba(0,0,0,0.6);">{body}</div>' if body else ''}
+            {f'<div style="font-size:{h_px}px;font-weight:700;line-height:1.56;color:{ov_hl};text-shadow:{ov_h_shadow};">{headline_html}</div>' if raw_headline else ''}
+            {f'<div style="font-size:38px;font-weight:600;line-height:1.64;color:{ov_cap};text-shadow:{ov_b_shadow};">{body}</div>' if body else ''}
             {f'<div style="margin-top:22px;font-size:30px;font-weight:700;color:{accent};">{citation}</div>' if citation else ''}
           </div>
           {f'<div style="font-size:31px;font-weight:700;color:{ov_txt};background:linear-gradient(90deg,{accent}44,rgba(16,185,129,0.34));border:2px solid {accent};border-radius:999px;padding:15px 36px;box-shadow:0 14px 36px rgba(0,0,0,0.52);">{cta}</div>' if cta else ''}
@@ -1508,22 +1556,29 @@ def _build_overlay_html_for_scene(
     align = raw_align if raw_align in ("right", "center", "left") else ("right" if layout_style in ("split_cinematic", "modern_bento_glass", "editorial_luxury") else "center")
     justify_css = "flex-start" if pos == "top" else ("center" if pos == "center" else "flex-end")
     align_items_css = "flex-end" if align == "right" else ("flex-start" if align == "left" else "center")
+    is_landscape_b = width > height
+    b_pad = "64px 120px 88px 120px" if is_landscape_b else "155px 112px 320px 84px"
+    b_dark_ink = _hex_luminance(b_cap) < 110.0
+    b_scrim_rgb = "252,248,240" if b_dark_ink else "4,9,15"
+    b_shadow = "0 4px 18px rgba(255,255,255,0.72)" if b_dark_ink else "0 6px 26px rgba(0,0,0,0.98),0 2px 8px rgba(0,0,0,0.95)"
+    b_hl_shadow = "0 5px 22px rgba(255,255,255,0.72)" if (_hex_luminance(b_hl) < 110.0) else "0 8px 34px rgba(0,0,0,0.96)"
     scrim_css = (
-        "linear-gradient(180deg,rgba(4,9,15,0.82) 0%,rgba(4,9,15,0.34) 36%,rgba(4,9,15,0.0) 68%,rgba(4,9,15,0.18) 100%)"
+        f"linear-gradient(180deg,rgba({b_scrim_rgb},0.82) 0%,rgba({b_scrim_rgb},0.34) 36%,rgba({b_scrim_rgb},0.0) 68%,rgba({b_scrim_rgb},0.18) 100%)"
         if pos == "top" else (
-            "radial-gradient(circle at 50% 48%,rgba(4,9,15,0.44) 0%,rgba(4,9,15,0.14) 64%,rgba(4,9,15,0.42) 100%)"
+            f"radial-gradient(circle at 50% 48%,rgba({b_scrim_rgb},0.44) 0%,rgba({b_scrim_rgb},0.14) 64%,rgba({b_scrim_rgb},0.42) 100%)"
             if pos == "center" else
-            "linear-gradient(180deg,rgba(4,9,15,0.16) 0%,rgba(4,9,15,0.0) 44%,rgba(4,9,15,0.46) 72%,rgba(4,9,15,0.88) 100%)"
+            f"linear-gradient(180deg,rgba({b_scrim_rgb},0.16) 0%,rgba({b_scrim_rgb},0.0) 44%,rgba({b_scrim_rgb},0.46) 72%,rgba({b_scrim_rgb},0.88) 100%)"
         )
     )
     h_px = int(custom_size) if isinstance(custom_size, (int, float)) and 42 <= custom_size <= 96 else (68 if is_opening_hook and not is_quran else 58)
     card_op = scene.get("card_opacity")
     use_glass_box = is_quran or layout_style in ("modern_bento_glass", "dawn_glass", "centered_card") or (isinstance(card_op, (int, float)) and float(card_op) > 0.12)
     border_rule = f"border-right:7px solid {accent};padding-right:24px;" if layout_style == "split_cinematic" and align == "right" else ""
+    box_bg_rgb = "252,248,240" if b_dark_ink else "6,14,22"
     body_block = (
-        f'<div style="max-width:94%;padding:20px 30px;border-radius:26px;background:rgba(6,14,22,{round(float(card_op) if isinstance(card_op,(int,float)) else 0.62, 2)});backdrop-filter:blur(14px);border:1.5px solid {accent}55;font-size:40px;font-weight:700;line-height:1.56;color:{b_cap};text-shadow:0 4px 18px rgba(0,0,0,0.92);">{body}</div>{phrase_pill}'
+        f'<div style="max-width:94%;padding:20px 30px;border-radius:26px;background:rgba({box_bg_rgb},{round(float(card_op) if isinstance(card_op,(int,float)) else (0.80 if b_dark_ink else 0.62), 2)});backdrop-filter:blur(14px);border:1.5px solid {accent}55;font-size:40px;font-weight:700;line-height:1.56;color:{b_cap};text-shadow:{b_shadow};">{body}</div>{phrase_pill}'
         if (body and use_glass_box) else (
-            f'<div style="max-width:96%;{border_rule}font-size:44px;font-weight:800;line-height:1.52;color:{b_cap};text-shadow:0 6px 26px rgba(0,0,0,0.98),0 2px 8px rgba(0,0,0,0.95);">{body}</div>{phrase_pill}'
+            f'<div style="max-width:96%;{border_rule}font-size:44px;font-weight:800;line-height:1.52;color:{b_cap};text-shadow:{b_shadow};">{body}</div>{phrase_pill}'
             if body else ""
         )
     )
@@ -1543,9 +1598,9 @@ def _build_overlay_html_for_scene(
   <div style="position:absolute;inset:0;background:{scrim_css};"></div>
   {ov_svg_layer}
   {progress_html}
-  <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:{justify_css};align-items:{align_items_css};padding:155px 112px 320px 84px;text-align:{align};gap:20px;">
+  <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:{justify_css};align-items:{align_items_css};padding:{b_pad};text-align:{align};gap:20px;">
     {f'<div style="padding:10px 28px;border-radius:999px;background:rgba(6,14,22,0.56);border:1.5px solid {accent}88;font-size:30px;font-weight:700;color:{accent};">{eyebrow}</div>' if eyebrow else ''}
-    {f'<div style="width:100%;font-size:{h_px}px;font-weight:900;line-height:1.42;color:{b_hl};text-shadow:0 8px 34px rgba(0,0,0,0.96);">{headline_html}</div>' if headline_html else ''}
+    {f'<div style="width:100%;font-size:{h_px}px;font-weight:900;line-height:1.42;color:{b_hl};text-shadow:{b_hl_shadow};">{headline_html}</div>' if headline_html else ''}
     {body_block}
     {f'<div style="padding:8px 26px;border-radius:999px;background:rgba(6,14,22,0.68);border:1px solid {accent}66;font-size:30px;font-weight:700;color:{accent};">{citation}</div>' if citation else ''}
     {f'<div style="margin-top:6px;font-size:30px;font-weight:700;color:{b_txt};background:rgba(6,14,22,0.76);border:2px solid {accent};border-radius:999px;padding:13px 32px;">{cta}</div>' if cta else ''}
@@ -1645,7 +1700,7 @@ def render_tamanina_viral_thumbnail_jpg(
     bg = bg_hex if re.match(r"^#[0-9a-fA-F]{6}$", str(bg_hex or "")) else "#07141A"
     txt_color = text_hex if re.match(r"^#[0-9a-fA-F]{6}$", str(text_hex or "")) else "#FFFFFF"
     style_key = str(thumbnail_style or "modern_minimal_clean").strip().lower()
-    raw_h = str(headline_ar or "مساحة طمأنينة").strip()[:88]
+    raw_h = str(headline_ar or "").strip()[:88]
     raw_cit = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]", "", str(citation_ar or "")).strip()[:80]
     c_esc = html.escape(raw_cit)
     ch_esc = html.escape(str(channel_name_ar or "").strip()[:48]) if show_channel_badge else ""
@@ -1660,12 +1715,17 @@ def render_tamanina_viral_thumbnail_jpg(
     )
     justify_th = "flex-start" if th_pos == "top" else ("center" if th_pos == "center" else "flex-end")
     align_items_th = "flex-end" if th_align == "right" else ("flex-start" if th_align == "left" else "center")
+    th_dark_ink = _hex_luminance(txt_color) < 110.0
+    th_scrim_rgb = "252,248,240" if th_dark_ink else "4,9,16"
+    th_h_shadow = "0 6px 26px rgba(255,255,255,0.72)" if th_dark_ink else "0 12px 40px rgba(0,0,0,0.92)"
+    th_cta_ink = _contrast_ink_for_hex(accent)
+    th_img_filter = "brightness(1.04) contrast(1.06) saturate(1.06)" if th_dark_ink else "brightness(0.76) contrast(1.14) saturate(1.10)"
     scrim_th = (
-        f"linear-gradient(180deg,{bg}ee 0%,rgba(4,9,16,0.72) 28%,rgba(4,9,16,0.06) 62%,rgba(4,9,16,0.22) 100%)"
+        f"linear-gradient(180deg,{bg}ee 0%,rgba({th_scrim_rgb},0.72) 28%,rgba({th_scrim_rgb},0.06) 62%,rgba({th_scrim_rgb},0.22) 100%)"
         if th_pos == "top" else (
-            "radial-gradient(circle at 50% 48%,rgba(4,9,16,0.68) 0%,rgba(4,9,16,0.26) 60%,rgba(4,9,16,0.64) 100%)"
+            f"radial-gradient(circle at 50% 48%,rgba({th_scrim_rgb},0.68) 0%,rgba({th_scrim_rgb},0.26) 60%,rgba({th_scrim_rgb},0.64) 100%)"
             if th_pos == "center" else
-            f"linear-gradient(180deg,rgba(4,9,16,0.16) 0%,rgba(4,9,16,0.04) 44%,rgba(4,9,16,0.82) 78%,{bg} 100%)"
+            f"linear-gradient(180deg,rgba({th_scrim_rgb},0.16) 0%,rgba({th_scrim_rgb},0.04) 44%,rgba({th_scrim_rgb},0.82) 78%,{bg} 100%)"
         )
     )
     is_landscape = width > height
@@ -1713,8 +1773,8 @@ def render_tamanina_viral_thumbnail_jpg(
         inner_html = f'<div class="agent-thumb-custom" style="position:absolute;inset:0;width:100%;height:100%;">{rendered_thumb_custom}{thumb_headline_guard}</div>'
     elif style_key == "asymmetric_editorial":
         bg_layer = (
-            f'<div style="position:absolute;inset:0;"><img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.66) contrast(1.16) saturate(1.06);"/><div style="position:absolute;inset:0;background:linear-gradient(255deg,{bg}eb 0%,{bg}b0 42%,rgba(4,9,16,0.18) 100%);"></div></div>'
-            if img_data_uri else f'<div style="position:absolute;inset:0;background:linear-gradient(155deg,{bg} 0%,#0b1320 100%);"></div>'
+            f'<div style="position:absolute;inset:0;"><img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:{th_img_filter};"/><div style="position:absolute;inset:0;background:linear-gradient(255deg,{bg}eb 0%,{bg}b0 42%,rgba({th_scrim_rgb},0.18) 100%);"></div></div>'
+            if img_data_uri else f'<div style="position:absolute;inset:0;background:linear-gradient(155deg,{bg} 0%,{bg}cc 100%);"></div>'
         )
         rule_side = f"border-left:10px solid {accent};padding-left:34px;" if th_align == "left" else f"border-right:10px solid {accent};padding-right:34px;"
         inner_html = f"""
@@ -1723,10 +1783,10 @@ def render_tamanina_viral_thumbnail_jpg(
         <div style="position:relative;z-index:3;height:100%;padding:{pad_th};display:flex;flex-direction:column;justify-content:{justify_th};align-items:{align_items_th};text-align:{th_align};gap:30px;">
           {f'<div style="font-size:30px;font-weight:800;color:{accent};">{ch_esc}</div>' if ch_esc else ''}
           <div style="{rule_side}max-width:92%;">
-            <div style="font-size:{font_px}px;font-weight:900;line-height:1.24;color:{txt_color};text-shadow:0 10px 32px rgba(0,0,0,0.84);">{h_html}</div>
+            <div style="font-size:{font_px}px;font-weight:900;line-height:1.24;color:{txt_color};text-shadow:{th_h_shadow};">{h_html}</div>
           </div>
           {f'<div style="font-size:34px;font-weight:700;color:{accent};">{c_esc}</div>' if c_esc else ''}
-          {f'<div style="padding:12px 30px;border-radius:14px;background:{accent};color:#091118;font-size:30px;font-weight:900;">{cta_esc}</div>' if cta_esc else ''}
+          {f'<div style="padding:12px 30px;border-radius:14px;background:{accent};color:{th_cta_ink};font-size:30px;font-weight:900;">{cta_esc}</div>' if cta_esc else ''}
         </div>"""
     elif style_key in ("bold_contrast_card", "split_contrast_badge"):
         img_on_bottom = (th_pos == "top")
@@ -1734,7 +1794,7 @@ def render_tamanina_viral_thumbnail_jpg(
             f'<img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.90) contrast(1.14) saturate(1.15);"/>'
             if img_data_uri else f'<div style="width:100%;height:100%;background:radial-gradient(circle at 50% 45%,{accent}44,{bg} 78%);"></div>'
         )
-        grad_dir = f"linear-gradient(0deg,rgba(4,10,16,0.10) 0%,rgba(4,10,16,0.02) 56%,{bg} 100%)" if img_on_bottom else f"linear-gradient(180deg,rgba(4,10,16,0.12) 0%,rgba(4,10,16,0.02) 60%,{bg} 100%)"
+        grad_dir = f"linear-gradient(0deg,rgba({th_scrim_rgb},0.10) 0%,rgba({th_scrim_rgb},0.02) 56%,{bg} 100%)" if img_on_bottom else f"linear-gradient(180deg,rgba({th_scrim_rgb},0.12) 0%,rgba({th_scrim_rgb},0.02) 60%,{bg} 100%)"
         window_pos = "bottom:0;left:0;right:0;height:56%;" if img_on_bottom else "top:0;left:0;right:0;height:54%;"
         inner_html = f"""
         <div style="position:absolute;{window_pos}overflow:hidden;">
@@ -1745,14 +1805,14 @@ def render_tamanina_viral_thumbnail_jpg(
         <div style="position:relative;z-index:3;height:100%;padding:{pad_th};display:flex;flex-direction:column;justify-content:{justify_th};align-items:{align_items_th};text-align:{th_align};gap:24px;">
           {f'<div style="padding:10px 28px;border-radius:999px;background:rgba(6,14,22,0.72);backdrop-filter:blur(10px);color:{accent};font-size:30px;font-weight:800;">{ch_esc}</div>' if ch_esc else ''}
           <div style="width:100%;display:flex;flex-direction:column;align-items:{align_items_th};gap:24px;">
-            <div style="font-size:{font_px}px;font-weight:900;line-height:1.26;color:{txt_color};text-shadow:0 8px 28px rgba(0,0,0,0.90);">{h_html}</div>
+            <div style="font-size:{font_px}px;font-weight:900;line-height:1.26;color:{txt_color};text-shadow:{th_h_shadow};">{h_html}</div>
             {f'<div style="font-size:34px;font-weight:700;color:{accent};">{c_esc}</div>' if c_esc else ''}
-            {f'<div style="padding:12px 34px;border-radius:999px;background:{accent};color:#081018;font-size:30px;font-weight:900;">{cta_esc}</div>' if cta_esc else ''}
+            {f'<div style="padding:12px 34px;border-radius:999px;background:{accent};color:{th_cta_ink};font-size:30px;font-weight:900;">{cta_esc}</div>' if cta_esc else ''}
           </div>
         </div>"""
     elif style_key == "editorial_poster":
         bg_layer = (
-            f'<div style="position:absolute;inset:0;"><img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.74) contrast(1.14) saturate(1.08);transform:scale(1.03);"/><div style="position:absolute;inset:0;background:{scrim_th};"></div></div>'
+            f'<div style="position:absolute;inset:0;"><img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:{th_img_filter};transform:scale(1.03);"/><div style="position:absolute;inset:0;background:{scrim_th};"></div></div>'
             if img_data_uri else ""
         )
         inner_html = f"""
@@ -1761,7 +1821,7 @@ def render_tamanina_viral_thumbnail_jpg(
         <div style="position:absolute;inset:{38 if is_landscape else 56}px;border:1.5px solid {accent}55;border-radius:30px;pointer-events:none;z-index:2;"></div>
         <div style="position:relative;z-index:3;height:100%;padding:{pad_th};display:flex;flex-direction:column;justify-content:{justify_th};align-items:{align_items_th};text-align:{th_align};gap:26px;">
           {f'<div style="display:flex;align-items:center;gap:18px;color:{accent};font-size:32px;font-weight:700;"><span style="width:40px;height:2px;background:{accent};"></span><span>{ch_esc}</span><span style="width:40px;height:2px;background:{accent};"></span></div>' if ch_esc else ''}
-          <div style="font-size:{font_px}px;font-weight:900;line-height:1.28;color:{txt_color};text-shadow:0 12px 42px rgba(0,0,0,0.95);">{h_html}</div>
+          <div style="font-size:{font_px}px;font-weight:900;line-height:1.28;color:{txt_color};text-shadow:{th_h_shadow};">{h_html}</div>
           {f'<div style="padding:10px 30px;border-radius:999px;background:rgba(5,12,20,0.72);border:1.5px solid {accent}88;font-size:34px;font-weight:700;color:{accent};">{c_esc}</div>' if c_esc else ''}
           {f'<div style="padding:14px 38px;border-radius:999px;background:{accent}36;border:2px solid {accent};font-size:30px;font-weight:700;color:{txt_color};">{cta_esc}</div>' if cta_esc else ''}
         </div>"""
@@ -1769,7 +1829,7 @@ def render_tamanina_viral_thumbnail_jpg(
         # Dynamic free placement for modern_minimal_clean, cinematic_minimal_glow, curiosity_spotlight,
         # OR ANY custom thumbnail_style name invented by Yara! Zero forced divider bar, zero fixed bottom lock!
         bg_layer = (
-            f'<div style="position:absolute;inset:0;"><img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.76) contrast(1.14) saturate(1.10);"/><div style="position:absolute;inset:0;background:{scrim_th};"></div></div>'
+            f'<div style="position:absolute;inset:0;"><img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:{th_img_filter};"/><div style="position:absolute;inset:0;background:{scrim_th};"></div></div>'
             if img_data_uri else f'<div style="position:absolute;inset:0;background:radial-gradient(circle at 35% 30%,{accent}28,{bg} 74%);"></div>'
         )
         glow_overlay = (
@@ -1783,7 +1843,7 @@ def render_tamanina_viral_thumbnail_jpg(
         <div style="position:relative;z-index:3;height:100%;padding:{pad_th};display:flex;flex-direction:column;justify-content:{justify_th};align-items:{align_items_th};text-align:{th_align};gap:24px;">
           {f'<div style="padding:10px 26px;border-radius:999px;background:rgba(5,12,20,0.58);backdrop-filter:blur(10px);border:1.5px solid {accent}99;color:{accent};font-size:30px;font-weight:700;">{ch_esc}</div>' if ch_esc else ''}
           <div style="width:100%;display:flex;flex-direction:column;align-items:{align_items_th};gap:22px;">
-            <div style="font-size:{font_px}px;font-weight:900;line-height:1.24;color:{txt_color};text-shadow:0 12px 40px rgba(0,0,0,0.92);">{h_html}</div>
+            <div style="font-size:{font_px}px;font-weight:900;line-height:1.24;color:{txt_color};text-shadow:{th_h_shadow};">{h_html}</div>
             {f'<div style="font-size:34px;font-weight:700;color:{accent};text-shadow:0 4px 18px rgba(0,0,0,0.92);">{c_esc}</div>' if c_esc else ''}
             {f'<div style="margin-top:8px;padding:14px 36px;border-radius:999px;background:rgba(5,12,20,0.72);border:2px solid {accent};font-size:30px;font-weight:700;color:{txt_color};">{cta_esc}</div>' if cta_esc else ''}
           </div>

@@ -171,8 +171,12 @@ export function extractAgt05DesignSpec(completedTasks = [], { slot = '', slotTop
   let bg = null;
   let accent = null;
   let text = null;
+  let thumbnailTextHex = null;
+  let fontFamily = null;
   let textPosition = null;
   let textAlign = null;
+  let thumbnailTextPosition = null;
+  let thumbnailTextAlign = null;
   let showOrnament = null;
   let preferredMotionMode = null;
   let customThumbnailHtml = '';
@@ -192,8 +196,12 @@ export function extractAgt05DesignSpec(completedTasks = [], { slot = '', slotTop
       if (!bg && structured.palette?.bg) bg = structured.palette.bg;
       if (!text && structured.palette?.text) text = structured.palette.text;
       if (!accent && structured.palette?.accent) accent = structured.palette.accent;
+      if (!thumbnailTextHex && structured.thumbnail_text_hex) thumbnailTextHex = structured.thumbnail_text_hex;
+      if (!fontFamily && structured.font_family) fontFamily = String(structured.font_family).trim().slice(0, 40);
       if (!textPosition && structured.text_position) textPosition = structured.text_position;
       if (!textAlign && structured.text_align) textAlign = structured.text_align;
+      if (!thumbnailTextPosition && structured.thumbnail_text_position) thumbnailTextPosition = structured.thumbnail_text_position;
+      if (!thumbnailTextAlign && structured.thumbnail_text_align) thumbnailTextAlign = structured.thumbnail_text_align;
       if (showOrnament === null && typeof structured.show_ornament === 'boolean') showOrnament = structured.show_ornament;
       if (!preferredMotionMode && structured.preferred_motion_mode) preferredMotionMode = structured.preferred_motion_mode;
       if (!customThumbnailHtml && structured.custom_thumbnail_html) {
@@ -233,11 +241,17 @@ export function extractAgt05DesignSpec(completedTasks = [], { slot = '', slotTop
 
     if (!textPosition) {
       if (/الثلث العلوي|أعلى الإطار|أعلى الشاشة/.test(verASlice)) textPosition = 'top';
+      else if (/منتصف الإطار|وسط الشاشة|المنتصف/.test(verASlice)) textPosition = 'center';
       else if (/الثلث السفلي|أسفل الإطار|أسفل الشاشة/.test(verASlice)) textPosition = 'bottom';
     }
     if (!textAlign) {
       if (/محاذاة يمين|الثلث الأيمن/.test(verASlice)) textAlign = 'right';
+      else if (/محاذاة يسار|الثلث الأيسر/.test(verASlice)) textAlign = 'left';
       else if (/المتمركز|توسيط/.test(verASlice)) textAlign = 'center';
+    }
+    if (!fontFamily) {
+      const mFont = verASlice.match(/\b(Cairo|Tajawal|Alexandria|El Messiri|Changa|Readex Pro|IBM Plex Sans Arabic|Almarai|Rubik|Reem Kufi|Aref Ruqaa|Marhey|Lalezar|Beiruti|Amiri|Noto Kufi Arabic)\b/i);
+      if (mFont) fontFamily = mFont[1];
     }
     if (showOrnament === null && /(?:بلا زخرفة|بدون زخرفة|بلا تفاصيل مشتّتة|بلا تفاصيل مشتتة)/.test(verASlice)) {
       showOrnament = false;
@@ -261,15 +275,19 @@ export function extractAgt05DesignSpec(completedTasks = [], { slot = '', slotTop
     }
   }
 
-  if (!bg && !accent && !text && !textPosition && !textAlign && showOrnament === null && !preferredMotionMode && !customThumbnailHtml && !customSvgArt) return null;
+  if (!bg && !accent && !text && !thumbnailTextHex && !fontFamily && !textPosition && !textAlign && !thumbnailTextPosition && !thumbnailTextAlign && showOrnament === null && !preferredMotionMode && !customThumbnailHtml && !customSvgArt) return null;
   return {
     palette: (bg || accent || text) ? {
       ...(bg ? { bg } : {}),
       ...(accent ? { accent } : {}),
       ...(text ? { text } : {}),
     } : null,
+    ...(thumbnailTextHex ? { thumbnail_text_hex: thumbnailTextHex } : {}),
+    ...(fontFamily ? { font_family: fontFamily } : {}),
     ...(textPosition ? { text_position: textPosition } : {}),
     ...(textAlign ? { text_align: textAlign } : {}),
+    ...(thumbnailTextPosition ? { thumbnail_text_position: thumbnailTextPosition } : {}),
+    ...(thumbnailTextAlign ? { thumbnail_text_align: thumbnailTextAlign } : {}),
     ...(showOrnament !== null ? { show_ornament: showOrnament } : {}),
     ...(preferredMotionMode ? { preferred_motion_mode: preferredMotionMode } : {}),
     ...(customThumbnailHtml ? { custom_thumbnail_html: customThumbnailHtml } : {}),

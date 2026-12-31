@@ -4078,6 +4078,23 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         ((genome_reg["genomes_by_id"].get("warm_amber_calm_lut") or {}).get("params") or {}).get("ffmpeg_eq")
         or "contrast=1.06:brightness=0.01:saturation=1.10"
     )
+    _grade_presets = {
+        "warm_amber": warm_lut_eq,
+        "cool_night": "contrast=1.06:brightness=-0.02:saturation=0.96",
+        "daylight_clean": "contrast=1.03:brightness=0.02:saturation=1.05",
+        "high_contrast": "contrast=1.12:brightness=0.0:saturation=1.08",
+        "soft_film": "contrast=1.02:brightness=0.01:saturation=0.92",
+        "none": "contrast=1.0:brightness=0.0:saturation=1.0",
+        "natural_clean": "contrast=1.04:brightness=0.0:saturation=1.04",
+    }
+    raw_grade_key = str(sc.get("color_grade") or "").strip().lower()
+    raw_custom_lut = str(sc.get("lut_eq") or "").strip()
+    if raw_custom_lut and re.fullmatch(r"[a-z0-9_=.:+-]+", raw_custom_lut, re.I):
+        ep_lut_eq = raw_custom_lut
+    elif raw_grade_key in _grade_presets:
+        ep_lut_eq = _grade_presets[raw_grade_key]
+    else:
+        ep_lut_eq = _grade_presets["natural_clean"]
     genome_highlight_hex = str(
         ((genome_reg["genomes_by_id"].get("kinetic_arabic_editorial_rtl") or {}).get("params") or {}).get("highlight_color")
         or "#F3C669"
@@ -4153,20 +4170,23 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     # Anti-Repetition Visual Rotation: vary palettes, layout styles & nature queries deterministically per episode_id when not explicitly pinned!
     ep_seed = sum(ord(ch) for ch in str(episode.get("id") or "TAM"))
     palettes_pool = [
-        ("#07141A", "#E6C27A"),  # Emerald Midnight + Gold
-        ("#0B1020", "#38BDF8"),  # Deep Starry Navy + Sky Blue
-        ("#18100C", "#F59E0B"),  # Warm Amber Dawn + Honey Gold
-        ("#0D1512", "#34D399"),  # Forest Dusk + Soft Jade
-        ("#120F1C", "#C084FC"),  # Twilight Violet + Moonlight
+        ("#07141A", "#E6C27A", "#F8FAFC"),  # Emerald Midnight + Gold
+        ("#0B1020", "#38BDF8", "#F1F5F9"),  # Deep Starry Navy + Sky Blue
+        ("#18100C", "#F59E0B", "#FEF3C7"),  # Warm Amber Dawn + Honey Gold
+        ("#0D1512", "#34D399", "#ECFDF5"),  # Forest Dusk + Soft Jade
+        ("#120F1C", "#C084FC", "#F3E8FF"),  # Twilight Violet + Moonlight
+        ("#F5EFE6", "#B45309", "#111827"),  # Daylight Parchment + Charcoal Ink
+        ("#EBF4F6", "#0F766E", "#0F172A"),  # Morning Mist + Deep Teal Ink
     ]
     nature_queries_pool = [
-        "calm sunrise over quiet ocean waves golden light",
-        "gentle rain drops on glass window night peaceful",
+        "calm morning ocean waves clean natural light",
+        "gentle rain drops on glass window peaceful",
         "starry night sky clouds moonlight peaceful nature",
-        "mosque courtyard golden hour sunlight architecture",
-        "misty green mountain valley sunrise clouds calm",
-        "desert dunes sunset soft wind golden light",
+        "quiet stone courtyard morning daylight architecture",
+        "misty green mountain valley clouds calm",
+        "wind blowing across open grassy meadow daylight",
     ]
+    default_voices_pool = ["Charon", "Orus", "Enceladus", "Umbriel", "Alnilam", "Fenrir", "Sulafat", "Gacrux"]
     layout_styles_pool = ["editorial_luxury", "kinetic_spotlight", "modern_bento_glass", "split_cinematic"]
     thumbnail_styles_pool = ["modern_minimal_clean", "asymmetric_editorial", "bold_contrast_card", "cinematic_minimal_glow", "editorial_poster", "split_contrast_badge", "curiosity_spotlight"]
     raw_pal_obj = sc.get("palette")
@@ -4181,12 +4201,14 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         }
     else:
         palette = {}
-    default_bg, default_acc = palettes_pool[ep_seed % len(palettes_pool)]
+    default_bg, default_acc, default_txt = palettes_pool[ep_seed % len(palettes_pool)]
     raw_bg = str(palette.get("bg") or "").strip()
     raw_acc = str(palette.get("accent") or "").strip()
     # If script only carried the generic fallback palette, rotate cleanly so consecutive episodes look fresh!
     if (not raw_bg or raw_bg.upper() == "#07141A") and (not raw_acc or raw_acc.upper() == "#E6C27A"):
         bg_hex, accent_hex = default_bg, default_acc
+        if not str(palette.get("text") or "").strip():
+            palette = {**palette, "text": default_txt}
     else:
         bg_hex = raw_bg or default_bg
         accent_hex = raw_acc or default_acc
@@ -4221,7 +4243,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             scene_spec: dict[str, Any] = {
                 "mode": _norm_mode(str(s.get("motion_mode") or "islamic_geometric_patterns")),
                 "duration_sec": dur_s,
-                "eyebrow_ar": "﴿ وَقْفَة مَعَ آيَة ﴾",
+                "eyebrow_ar": str(s["eyebrow_ar"]).strip() if "eyebrow_ar" in s else "",
                 "headline_ar": verified_ayah.get("exact_uthmani_text_ar") or "",
                 "body_ar": "",
                 "citation_ar": verified_ayah.get("citation") or f"القرآن الكريم ({surah_num}:{ayah_num})",
@@ -4252,7 +4274,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 or sc.get("locked_voice")
                 or ""
             ).strip()
-            scene_voice = resolve_valid_gemini_voice(raw_voice_in, channel_id=ch_id, default_voice="Charon")
+            scene_voice = resolve_valid_gemini_voice(
+                raw_voice_in,
+                channel_id=ch_id,
+                default_voice=default_voices_pool[ep_seed % len(default_voices_pool)],
+            )
             if raw_voice_in and raw_voice_in != scene_voice:
                 print(f"[VOICE SANITIZER] Replaced non-Gemini voice label {raw_voice_in!r} -> {scene_voice!r} (channel={ch_id})")
             raw_char_in = str(s.get("character") or sc.get("character") or "").strip()
@@ -4746,7 +4772,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                                 if wan_provider_used:
                                     _composite_stock_with_timed_captions(
                                         wan_mp4, scene_spec, wav_p, dur_s, seg_mp4, work / f"seg_{idx:02d}_ai_caps",
-                                        lut_eq=warm_lut_eq, is_quran=False, width=vid_w, height=vid_h,
+                                        lut_eq=ep_lut_eq, is_quran=False, width=vid_w, height=vid_h,
                                     )
                                     if seg_mp4.exists() and seg_mp4.stat().st_size > 20_000:
                                         rendered_stock = True
@@ -4845,7 +4871,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     if best_clip.media_type == "video" and is_valid_video_file(dl_path, min_bytes=20_000):
                         _composite_stock_with_timed_captions(
                             dl_path, scene_spec, wav_p, dur_s, seg_mp4, work / f"seg_{idx:02d}_caps",
-                            lut_eq=warm_lut_eq, is_quran=is_quran, width=vid_w, height=vid_h,
+                            lut_eq=ep_lut_eq, is_quran=is_quran, width=vid_w, height=vid_h,
                         )
                         if seg_mp4.exists() and seg_mp4.stat().st_size > 20_000:
                             rendered_stock = True
@@ -4858,12 +4884,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         scene_spec["bg_image_data_uri"] = f"data:{mime};base64,{base64.b64encode(dl_path.read_bytes()).decode('ascii')}"
                         mb_single = render_motion_board_mp4(
                             {
-                                "title_ar": str(episode.get("title_ar") or "مساحة طمأنينة"),
+                                "title_ar": str(episode.get("title_ar") or episode.get("channel_name_ar") or ch_id),
                                 "width": vid_w,
                                 "height": vid_h,
                                 "fps": 24,
-                                "music_allowed": False,
-                                "illustrations_allowed": False,
+                                "music_allowed": music_allowed,
+                                "illustrations_allowed": illustrations_allowed,
                                 "scenes": [scene_spec],
                             },
                             seg_mp4,
@@ -4890,7 +4916,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             used_stock_urls.add(str(c_stock["url"]))
                         _composite_stock_with_timed_captions(
                             cinema_raw, scene_spec, wav_p, dur_s, seg_mp4, work / f"seg_{idx:02d}_cin_caps",
-                            lut_eq=warm_lut_eq, is_quran=is_quran, width=vid_w, height=vid_h,
+                            lut_eq=ep_lut_eq, is_quran=is_quran, width=vid_w, height=vid_h,
                         )
                         if seg_mp4.exists() and seg_mp4.stat().st_size > 20_000:
                             rendered_stock = True
@@ -4922,12 +4948,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         if not rendered_stock:
             mb_res = render_motion_board_mp4(
                 {
-                    "title_ar": str(episode.get("title_ar") or "مساحة طمأنينة"),
+                    "title_ar": str(episode.get("title_ar") or episode.get("channel_name_ar") or ch_id),
                     "width": vid_w,
                     "height": vid_h,
                     "fps": 24,
-                    "music_allowed": False,
-                    "illustrations_allowed": False,
+                    "music_allowed": music_allowed,
+                    "illustrations_allowed": illustrations_allowed,
                     "scenes": [scene_spec],
                 },
                 seg_mp4,
@@ -5091,9 +5117,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         else:
             run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
     thumb_jpg = OUT_DIR / f"{ep_clean}_viral_thumb.jpg"
+    fallback_title_ar = str(episode.get("channel_name_ar") or ch_id).strip()
     viral_headline = cinema_director.strip_internal_debug_brand_text(
-        str(sc.get("thumbnail_hook_ar") or episode.get("title_ar") or episode.get("hook_ar") or "مساحة طمأنينة").strip(),
-        fallback="مساحة طمأنينة",
+        str(sc.get("thumbnail_hook_ar") or episode.get("title_ar") or episode.get("hook_ar") or fallback_title_ar).strip(),
+        fallback=fallback_title_ar,
     )
     modern_style = str(sc.get("thumbnail_style") or ep_thumb_style or "modern_minimal_clean").strip().lower()
     show_badge = bool(sc.get("thumbnail_show_badge", False))
@@ -5161,20 +5188,21 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 selected_panel_recs.append(rendered_scene_records[-1])
             elif len(rendered_scene_records) == 2:
                 selected_panel_recs.append(rendered_scene_records[1])
+        yara_pw, yara_ph = (640, 360) if is_long_ep else (360, 640)
         for rec in selected_panel_recs[:3]:
             pf = work / f"art_panel_{rec['idx']:02d}.jpg"
             probe_t = min(1.5, max(0.3, float(rec["dur_s"]) * 0.35))
             run_cmd(["ffmpeg", "-y", "-ss", str(probe_t), "-i", str(rec["seg_mp4"]), "-vframes", "1", "-q:v", "3", str(pf)])
             if pf.exists():
-                panel_imgs.append(_PILImage.open(pf).convert("RGB").resize((360, 640)))
+                panel_imgs.append(_PILImage.open(pf).convert("RGB").resize((yara_pw, yara_ph)))
         while len(panel_imgs) < 3 and panel_imgs:
             panel_imgs.append(panel_imgs[-1].copy())
         if thumb_jpg.exists():
-            panel_imgs.append(_PILImage.open(thumb_jpg).convert("RGB").resize((360, 640)))
+            panel_imgs.append(_PILImage.open(thumb_jpg).convert("RGB").resize((yara_pw, yara_ph)))
         if len(panel_imgs) == 4:
-            sheet = _PILImage.new("RGB", (720, 1280), (8, 14, 22))
+            sheet = _PILImage.new("RGB", (yara_pw * 2, yara_ph * 2), (8, 14, 22))
             for pi, pimg in enumerate(panel_imgs):
-                sheet.paste(pimg, ((pi % 2) * 360, (pi // 2) * 640))
+                sheet.paste(pimg, ((pi % 2) * yara_pw, (pi // 2) * yara_ph))
             sheet_jpg = work / f"{ep_clean}_yara_art_sheet.jpg"
             sheet.save(sheet_jpg, "JPEG", quality=84)
             base_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
@@ -5189,6 +5217,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         "title_ar": str(episode.get("title_ar") or ""),
                         "graphic_style": ep_layout_style,
                         "thumbnail_style": ep_thumb_style,
+                        "font_family": ep_font_family or "Cairo",
+                        "thumbnail_text_hex": thumb_text_hex,
+                        "thumbnail_text_position": thumb_text_pos or "",
+                        "format": "long" if is_long_ep else "short",
                         "contact_sheet_base64": base64.b64encode(sheet_jpg.read_bytes()).decode("ascii"),
                         "mime_type": "image/jpeg",
                     }, ensure_ascii=False).encode("utf-8"),
@@ -5209,6 +5241,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     new_tstyle = str(ov.get("thumbnail_style") or "").strip().lower()
                     new_acc = str(ov.get("accent_hex") or "").strip()
                     new_bg = str(ov.get("bg_hex") or "").strip()
+                    new_txt = str(ov.get("text_hex") or "").strip()
+                    new_thumb_txt = str(ov.get("thumbnail_text_hex") or "").strip()
+                    new_thumb_pos = str(ov.get("thumbnail_text_position") or "").strip().lower()
+                    new_thumb_align = str(ov.get("thumbnail_text_align") or "").strip().lower()
+                    new_font = str(ov.get("font_family") or "").strip()[:40]
                     new_hsize = ov.get("headline_size_px")
                     new_kws = ov.get("highlight_keywords_ar")
                     new_thook = str(ov.get("thumbnail_hook_ar") or "").strip()
@@ -5227,6 +5264,16 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         accent_hex = new_acc
                     if re.match(r"^#[0-9a-fA-F]{6}$", new_bg):
                         bg_hex = new_bg
+                    if re.match(r"^#[0-9a-fA-F]{6}$", new_thumb_txt):
+                        thumb_text_hex = new_thumb_txt
+                    elif re.match(r"^#[0-9a-fA-F]{6}$", new_txt):
+                        thumb_text_hex = new_txt
+                    if new_thumb_pos in ("top", "center", "bottom"):
+                        thumb_text_pos = new_thumb_pos
+                    if new_thumb_align in ("right", "center", "left"):
+                        thumb_text_align = new_thumb_align
+                    if new_font and re.fullmatch(r"[A-Za-z0-9 \-']{2,40}", new_font):
+                        ep_font_family = new_font
                     if new_gstyle in ("editorial_luxury", "modern_bento_glass", "kinetic_spotlight", "split_cinematic", "centered_card"):
                         ep_layout_style = new_gstyle
                     if new_tstyle in ("modern_minimal_clean", "asymmetric_editorial", "bold_contrast_card", "curiosity_spotlight", "editorial_poster", "split_contrast_badge", "cinematic_minimal_glow"):
@@ -5245,6 +5292,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         if not spec.get("is_quran_recitation"):
                             spec["graphic_style"] = ep_layout_style
                             spec["layout_style"] = ep_layout_style
+                            if new_font and re.fullmatch(r"[A-Za-z0-9 \-']{2,40}", new_font):
+                                spec["font_family"] = new_font
+                            if re.match(r"^#[0-9a-fA-F]{6}$", new_txt):
+                                spec["text_hex"] = new_txt
+                                spec["headline_text_hex"] = new_txt
+                                spec["caption_text_hex"] = new_txt
                             if isinstance(new_hsize, (int, float)) and 48 <= new_hsize <= 88:
                                 spec["headline_size_px"] = int(new_hsize)
                             if new_kws:
@@ -5262,7 +5315,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             _composite_stock_with_timed_captions(
                                 Path(rec["stock_video_path"]), spec, rec["wav_p"], float(rec["dur_s"]),
                                 rec["seg_mp4"], work / f"seg_{rec['idx']:02d}_upgrade_caps",
-                                lut_eq="brightness=-0.05:saturation=0.92", is_quran=bool(rec.get("is_quran")),
+                                lut_eq=ep_lut_eq, is_quran=bool(rec.get("is_quran")),
+                                width=vid_w, height=vid_h,
                             )
                             upgraded_any = True
                         else:
@@ -5320,16 +5374,17 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         dur_probe = max(1.0, float(probe_duration(target_mp4)))
         stamps = [round(dur_probe * f, 2) for f in (0.12, 0.36, 0.62, 0.86)]
         frames = []
+        cs_pw, cs_ph = (640, 360) if is_long_ep else (360, 640)
         for fi, ts in enumerate(stamps):
             fp = work / f"cs_{target_png.stem}_{fi}.png"
             run_cmd(["ffmpeg", "-y", "-ss", str(ts), "-i", str(target_mp4), "-vframes", "1", str(fp)])
             if fp.exists():
-                frames.append(_PILImg.open(fp).convert("RGB").resize((360, 640)))
+                frames.append(_PILImg.open(fp).convert("RGB").resize((cs_pw, cs_ph)))
         while len(frames) < 4 and frames:
             frames.append(frames[-1].copy())
-        sheet = _PILImg.new("RGB", (360 * 4, 640), (7, 18, 30))
+        sheet = _PILImg.new("RGB", (cs_pw * 4, cs_ph), (7, 18, 30))
         for fi, img in enumerate(frames[:4]):
-            sheet.paste(img, (fi * 360, 0))
+            sheet.paste(img, (fi * cs_pw, 0))
         sheet.save(target_png, "PNG")
         return target_png
 
@@ -5432,11 +5487,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         stock_path = None  # cleanly swap to procedural serene geometric backdrop
 
                 if stock_path and Path(stock_path).exists():
-                    lut_filter = warm_lut_eq if strategy == "effect_genome_typography_refinement" else "contrast=1.08:brightness=-0.02:saturation=1.08"
+                    lut_filter = ep_lut_eq if strategy == "effect_genome_typography_refinement" else "contrast=1.08:brightness=-0.02:saturation=1.08"
                     _composite_stock_with_timed_captions(
                         Path(stock_path), spec, rec["wav_p"], float(rec["dur_s"]),
                         cand_seg, work / f"seg_{rec['idx']:02d}_repair_{iter_num}_caps",
                         lut_eq=lut_filter, is_quran=bool(rec.get("is_quran")),
+                        width=vid_w, height=vid_h,
                     )
                 else:
                     render_motion_board_mp4(
