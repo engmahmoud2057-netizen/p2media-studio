@@ -13,7 +13,16 @@ import { resolveChannelLongformPolicy } from '../functions/_domain/channel/missi
 import {
   releaseDailyLongformEpisode,
   checkDailyShortsCompletedGate,
+  runMiniLongformCouncil,
 } from '../functions/_application/media/release-longform-episode-use-case.js';
+import {
+  runDailyLongformCompetitorScout,
+  loadLatestMarwanLongformBrief,
+  parseIso8601DurationSec,
+} from '../functions/_omega-competitor-scout.js';
+import {
+  adjudicateMiniLongformCouncilSelection,
+} from '../functions/_domain/media/longform-council-policy.js';
 import { maybeDispatchLateStudioRender } from '../functions/_application/institution/heartbeat-and-lifecycle-recovery-use-cases.js';
 import { clipLongEpisodeToShorts } from '../functions/_application/media/remediation-and-analytics-use-cases.js';
 import { postJanaFirstCommentsForPublicEpisodes } from '../functions/_application/analytics/competitor-scout-use-cases.js';
@@ -160,6 +169,78 @@ test('Chaos #33.3: End-to-End 6-Chapter 5–10m Long-Form Release (`longform_dai
           model: sbModel,
           choices: [{ message: { content: JSON.stringify({ decision: 'APPROVE', revision_items: [], notes_ar: 'وثائقي رصين وموثق شرعياً وتاريخياً.' }) } }],
           usage: { prompt_tokens: 200, completion_tokens: 60, total_tokens: 260, cost: 0, cost_usd: 0 },
+        });
+      }
+      if (prompt.includes('المجلس المصغّر للتخطيط الوثائقي')) {
+        return Response.json({
+          id: `sb-lf-pitch-${sbCalls}`,
+          model: sbModel,
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                pitches: [
+                  {
+                    title_ar: 'لماذا بدأت رحلة الشمال… بخطوةٍ نحو الجنوب؟',
+                    topic_ar: 'التخطيط النبوي في خط سير الهجرة من مكة جنوباً إلى غار ثور ثم طريق الساحل',
+                    hook_ar: 'لو كانت وجهتك شمال مكة… لماذا تسير ثلاث ليالٍ في الاتجاه المعاكس؟',
+                    why_longform_not_stretched_short_ar: 'رحلة جغرافية وتخطيطية من 6 محطات على خريطة الحجاز تكشف فقه الأخذ بالأسباب.',
+                    chapter_outline_ar: ['مكة قبل الرحلة', 'خداع البوصلة جنوباً', 'غار ثور ثلاث ليالٍ', 'طريق الساحل المجهول', 'مطاردة سراقة', 'دخول قباء والمدينة'],
+                    visual_angle_ar: 'خريطة تضاريس 3D تفاعلية عبر محرك أثَر مع مسار ذهبي متحرك',
+                    recommended_engine: 'engine_athar_cinema',
+                    inspired_by_longform_signal: 'أصلية 100%',
+                    estimated_watch_hours_appeal_ar: 'تساؤل جغرافي فضولي يتكشف محطة بعد محطة',
+                  },
+                  {
+                    title_ar: 'المدينة التي بُنيت تحت الأرض لتنجو من الجفاف',
+                    topic_ar: 'هندسة قنوات المياه والأفلاج الإسلامية القديمة وكيف أحيت الصحراء',
+                    hook_ar: 'كيف نقل المهندسون الماء مئات الكيلومترات تحت الرمال بدون مضخة واحدة؟',
+                    why_longform_not_stretched_short_ar: 'استكشاف هندسي وتاريخي متعدد المراحل',
+                    chapter_outline_ar: ['أزمة العطش', 'اكتشاف العيون', 'حفر الأنفاق', 'الجاذبية', 'الزراعة', 'الإرث الباقي'],
+                    visual_angle_ar: 'خرائط ومقاطع ضوئية عبر محرك أثَر',
+                    recommended_engine: 'engine_athar_cinema',
+                    inspired_by_longform_signal: 'أصلية 100%',
+                    estimated_watch_hours_appeal_ar: 'فضول علمي وتاريخي عالٍ',
+                  },
+                  {
+                    title_ar: 'فضل الصبر في الحياة اليومية',
+                    topic_ar: 'موعظة عامة عن الصبر',
+                    hook_ar: 'اصبر فإن الله مع الصابرين',
+                    why_longform_not_stretched_short_ar: 'تأملات عامة',
+                    chapter_outline_ar: ['مقدمة', 'معنى الصبر', 'ثمرة الصبر', 'أمثلة', 'خاتمة'],
+                    visual_angle_ar: 'خلفيات هادئة',
+                    recommended_engine: 'engine_athar_cinema',
+                    inspired_by_longform_signal: 'عام',
+                    estimated_watch_hours_appeal_ar: 'عادي',
+                  },
+                ],
+              }),
+            },
+          }],
+          usage: { prompt_tokens: 300, completion_tokens: 350, total_tokens: 650, cost: 0, cost_usd: 0 },
+        });
+      }
+      if (prompt.includes('الناقد المستقل القاسي والمحايد في مجلس الفيديوهات الطويلة')) {
+        return Response.json({
+          id: `sb-lf-khalid-${sbCalls}`,
+          model: sbModel,
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                verdict: 'SELECT',
+                winning_index: 0,
+                winning_score: 91,
+                summary_ar: 'الفكرة الأولى تجمع لغزاً جغرافياً حقيقياً وتستثمر خرائط أثَر 3D بكفاءة عالية، بينما الثالثة وعظ ممل.',
+                pitch_audits: [
+                  { pitch_index: 0, score: 91, decision: 'SELECT', is_stretched_short: false, is_preachy_or_boring: false, critique_ar: 'ممتازة لساعات المشاهدة وتنوع الفصول.' },
+                  { pitch_index: 1, score: 83, decision: 'SELECT', is_stretched_short: false, is_preachy_or_boring: false, critique_ar: 'جيدة جداً كبديل.' },
+                  { pitch_index: 2, score: 38, decision: 'VETO', is_stretched_short: true, is_preachy_or_boring: true, critique_ar: 'وعظ جاف وشورت ممطوط مرفوض.' },
+                ],
+                vetoed_reasons_ar: ['استبعاد الفكرة 3 لأنها وعظ جاف بدون قوس سردي.'],
+                required_structural_fixes_ar: ['ابدأ الفصل الأول بسؤال البوصلة الجنوبية فوراً خلال أول 10 ثوانٍ.'],
+              }),
+            },
+          }],
+          usage: { prompt_tokens: 280, completion_tokens: 180, total_tokens: 460, cost: 0, cost_usd: 0 },
         });
       }
       const longDraft = {
@@ -314,6 +395,10 @@ test('Chaos #33.3: End-to-End 6-Chapter 5–10m Long-Form Release (`longform_dai
     const savedLong = sql.prepare('SELECT * FROM creator_episodes WHERE id = ?').get(lfRes.episode_id);
     assert.equal(savedLong.format, 'long');
     assert.equal(savedLong.publish_status, 'ypp_approved_ready_to_render');
+    assert.equal(lfRes.khalid_score, 91, 'Mini Council Khalid score must be recorded in release receipt');
+    const savedLongScript = JSON.parse(savedLong.script_json);
+    assert.equal(savedLongScript.workday_provenance?.mini_council_provenance?.khalid_score, 91);
+    assert.equal(savedLongScript.workday_provenance?.mini_council_provenance?.pitches_considered_count, 3);
     assert.ok(!savedLong.description_ar.toLowerCase().includes('#shorts'), 'Long-Form description must NEVER contain #shorts');
     const savedSeo = JSON.parse(savedLong.seo_json);
     assert.ok(!savedSeo.youtube_hashtags.some((h) => h.toLowerCase() === '#shorts'));
@@ -442,4 +527,148 @@ test('Chaos #33.4: Strict Shorts-First Render Dispatch Priority — Shorts alway
   } finally {
     sql.close();
   }
+});
+
+test('Chaos #33.5: Marwan Isolated Long-Form (>4m) Outlier Radar filters <240s Shorts, computes True Median 100x & stays air-gapped from Shorts radar', async () => {
+  assert.equal(parseIso8601DurationSec('PT8M32S'), 512);
+  assert.equal(parseIso8601DurationSec('PT1H2M5S'), 3725);
+  assert.equal(parseIso8601DurationSec('PT58S'), 58);
+
+  const { sql, DB } = makeMemoryD1();
+  const today = cairoNow().date;
+  try {
+    const { ensureCreatorTables } = await import('../functions/_creator-core.js');
+    const { ensureOmegaTables } = await import('../functions/_omega-foundation.js');
+    const { ensureForgeTables } = await import('../functions/_omega-forge-core.js');
+    await ensureCreatorTables(DB);
+    await ensureOmegaTables(DB);
+    await ensureForgeTables(DB);
+
+    const mockYtFetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/youtube/v3/search')) {
+        assert.ok(u.includes('videoDuration=medium'), 'Long-Form scout MUST query videoDuration=medium');
+        return Response.json({
+          items: [
+            { id: { videoId: 'SHORTLEAK01' }, snippet: { channelId: 'UCshortleak00001' } },
+            { id: { videoId: 'LONGHIT0001' }, snippet: { channelId: 'UClongdoc000001' } },
+          ],
+        });
+      }
+      if (u.includes('/youtube/v3/videos?part=snippet,statistics,contentDetails')) {
+        return Response.json({
+          items: [
+            {
+              id: 'SHORTLEAK01',
+              snippet: { channelId: 'UCshortleak00001', channelTitle: 'قناة شورتس', title: 'شورت سريع متسلل', description: '' },
+              contentDetails: { duration: 'PT55S' },
+              statistics: { viewCount: '900000', likeCount: '40000', commentCount: '1000' },
+            },
+            {
+              id: 'LONGHIT0001',
+              snippet: {
+                channelId: 'UClongdoc000001',
+                channelTitle: 'وثائقيات التاريخ',
+                title: 'كيف عبر المسلمون جبل طارق بالخرائط الكاملة؟',
+                description: 'وثائقي تاريخي عميق #تاريخ_الإسلام #الأندلس',
+                tags: ['تاريخ الإسلام', 'الأندلس', 'وثائقي'],
+              },
+              contentDetails: { duration: 'PT9M15S' },
+              statistics: { viewCount: '450000', likeCount: '22000', commentCount: '1800' },
+            },
+          ],
+        });
+      }
+      if (u.includes('/youtube/v3/channels?')) {
+        return Response.json({
+          items: [{ id: 'UClongdoc000001', statistics: { subscriberCount: '60000' }, contentDetails: { relatedPlaylists: { uploads: 'UUlongdoc000001' } } }],
+        });
+      }
+      if (u.includes('/youtube/v3/playlistItems?')) {
+        return Response.json({
+          items: ['LONGHIT0001', 'B1', 'B2', 'B3', 'B4'].map((videoId) => ({ contentDetails: { videoId } })),
+        });
+      }
+      if (u.includes('/youtube/v3/videos?part=statistics')) {
+        return Response.json({
+          items: [
+            { id: 'LONGHIT0001', statistics: { viewCount: '450000' } },
+            { id: 'B1', statistics: { viewCount: '4200' } },
+            { id: 'B2', statistics: { viewCount: '4500' } },
+            { id: 'B3', statistics: { viewCount: '4800' } },
+            { id: 'B4', statistics: { viewCount: '5000' } },
+          ],
+        });
+      }
+      if (u.includes('/youtube/v3/commentThreads?')) {
+        return Response.json({ items: [{ snippet: { topLevelComment: { snippet: { textDisplay: 'أروع وثائقي خرائط شاهدته!' } } } }] });
+      }
+      return Response.json({});
+    };
+
+    const res = await runDailyLongformCompetitorScout(DB, { YOUTUBE_API_KEY: 'yt-test-key' }, {
+      channelId: 'tamanina_space',
+      date: today,
+      fetchImpl: mockYtFetch,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.secrets_persisted, 1);
+    assert.equal(res.dissected[0].video_id, 'LONGHIT0001', 'Must keep >=240s Long-Form video and drop 55s Short');
+    assert.equal(res.dissected[0].outlier_basis, 'channel_median_views');
+    assert.ok(res.dissected[0].outlier_ratio >= 95, `Expected ~96.8x true median outlier, got ${res.dissected[0].outlier_ratio}`);
+
+    const shortsRadarCnt = sql.prepare(`SELECT COUNT(*) AS cnt FROM omega_forge_radar_signals WHERE source = 'marwan_daily_youtube_scout'`).get().cnt;
+    assert.equal(shortsRadarCnt, 0, 'Long-Form radar MUST NEVER pollute Shorts radar source');
+
+    const lfBrief = await loadLatestMarwanLongformBrief(DB, { channelId: 'tamanina_space' });
+    assert.ok(lfBrief?.brief_ar.includes('9د'));
+    assert.ok(lfBrief?.brief_ar.includes('جبل طارق'));
+  } finally {
+    sql.close();
+  }
+});
+
+test('Chaos #33.6: Khalid (AGT-14) Binding Veto blocks stretched-Short / weak documentary pitches BEFORE writing 800 words', () => {
+  const pitches = [
+    {
+      pitch_index: 0,
+      title_ar: 'فضل الصبر في الدنيا',
+      topic_ar: 'الصبر العام',
+      hook_ar: 'اصبر',
+      chapter_outline_ar: ['1', '2', '3', '4', '5'],
+    },
+    {
+      pitch_index: 1,
+      title_ar: 'قصة طريق الحرير والعلماء المسلمين بالخرائط',
+      topic_ar: 'كيف نقل المسلمون العلم عبر طريق الحرير',
+      hook_ar: 'كيف انتقل الورق والطب من سمرقند إلى قرطبة؟',
+      chapter_outline_ar: ['سمرقند', 'بغداد', 'دمشق', 'القاهرة', 'قرطبة', 'الأثر'],
+    },
+  ];
+
+  // 1) Khalid issues REJECT_ALL -> binding veto blocks writing!
+  const vetoAll = adjudicateMiniLongformCouncilSelection(pitches, {
+    verdict: 'REJECT_ALL',
+    summary_ar: 'الأفكار مكررة وضعيفة الاحتفاظ.',
+    vetoed_reasons_ar: ['الفكرة 1 شورت ممطوط'],
+  });
+  assert.equal(vetoAll.approved, false);
+  assert.equal(vetoAll.code, 'KHALID_LONGFORM_VETO_ALL');
+
+  // 2) Khalid selects pitch 0, but pitch 0 collides deterministically with today's Short -> promotes Khalid-approved alternate pitch 1!
+  const promoted = adjudicateMiniLongformCouncilSelection(pitches, {
+    verdict: 'SELECT',
+    winning_index: 0,
+    winning_score: 82,
+    pitch_audits: [
+      { pitch_index: 0, score: 82, decision: 'SELECT', is_stretched_short: false, is_preachy_or_boring: false },
+      { pitch_index: 1, score: 86, decision: 'SELECT', is_stretched_short: false, is_preachy_or_boring: false },
+    ],
+  }, {
+    todaySiblings: [{ title_ar: 'فضل الصبر في الدنيا', topic_ar: 'الصبر العام', hook_ar: 'اصبر' }],
+  });
+  assert.equal(promoted.approved, true);
+  assert.equal(promoted.winning_index, 1);
+  assert.equal(promoted.promoted_alternate, true);
+  assert.equal(promoted.winning_pitch.title_ar, 'قصة طريق الحرير والعلماء المسلمين بالخرائط');
 });

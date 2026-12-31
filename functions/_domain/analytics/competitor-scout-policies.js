@@ -522,6 +522,109 @@ export function formatMarwanCompetitorBrief(items = [], { maxChars = 960 } = {})
 }
 
 /**
+ * Parses ISO-8601 YouTube `contentDetails.duration` strings (e.g. `PT8M32S`, `PT1H02M15S`, `PT45S`)
+ * into exact total seconds (returns 0 if malformed).
+ */
+export function parseIso8601DurationSec(iso = '') {
+  const m = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i.exec(String(iso || '').trim());
+  if (!m) return 0;
+  return (Number(m[1] || 0) * 3600) + (Number(m[2] || 0) * 60) + Number(m[3] || 0);
+}
+
+const DEFAULT_LONGFORM_AR_SCOUT_QUERIES = Object.freeze([
+  'وثائقي السيرة النبوية قصص تاريخية كاملة',
+  'قصص تاريخ الإسلام خرائط وثائقي',
+  'تأملات إيمانية عميقة قصص الصحابة كاملة',
+  'وثائقي علمي إيماني أسرار الكون والتفكر',
+  'حكايات واقعية مؤثرة كاملة وعبر الحياة',
+  'تاريخ الأندلس والقدس وثائقي عربي',
+]);
+
+/**
+ * Selects 2 daily YouTube Long-Form (`> 4 min`) documentary search queries aligned with
+ * the channel's open `missionContract` (explicitly stripping `#shorts` / `شورتس` markers).
+ */
+export function selectDailyLongformScoutQueries(dateStr = '', trendQueries = [], { missionContract = null } = {}) {
+  const d = String(dateStr || '2026-01-01');
+  const seed = [...d].reduce((acc, ch) => ((acc * 31) + ch.charCodeAt(0)) % 997, 13);
+  const stripShorts = (q) => String(q || '')
+    .replace(/#?shorts\b|شورتس|شورت/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const isArabic = !missionContract?.language || String(missionContract.language).toLowerCase().startsWith('ar');
+  const pillars = Array.isArray(missionContract?.open_exploration_pillars)
+    ? missionContract.open_exploration_pillars.map(stripShorts).filter((s) => s.length >= 4)
+    : [];
+
+  const pool = isArabic
+    ? [
+        ...pillars.map((p) => `${p} وثائقي قصة كاملة`),
+        ...DEFAULT_LONGFORM_AR_SCOUT_QUERIES,
+      ]
+    : [
+        ...pillars.map((p) => `${p} documentary full story`),
+        'mini documentary deep dive explained',
+        'history geography map documentary',
+      ];
+
+  const uniquePool = [...new Set(pool.map((s) => s.trim()).filter(Boolean))];
+  const picked = [];
+  for (const tq of (Array.isArray(trendQueries) ? trendQueries : [])) {
+    const clean = stripShorts(tq);
+    if (clean.length >= 4 && picked.length < 1) {
+      picked.push(isArabic ? `${clean} وثائقي` : `${clean} documentary`);
+    }
+  }
+  for (let i = 0; i < uniquePool.length && picked.length < 2; i += 1) {
+    const cand = uniquePool[(seed + i * 2) % uniquePool.length];
+    if (cand && !picked.includes(cand)) picked.push(cand);
+  }
+  return picked.slice(0, 2);
+}
+
+export function formatMarwanLongformBrief(items = [], { maxChars = 1150 } = {}) {
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  if (!list.length) return '';
+  const limit = Math.max(260, Number(maxChars) || 1150);
+  const header = 'مذكرة مروان (AGT-02) — رادار الفيديوهات الطويلة (>4 دقائق) الصاعدة (للاستلهام الوثائقي الحر بدون نسخ):';
+  const available = Math.max(140, limit - header.length - 1);
+  const perItemBudget = Math.max(120, Math.floor((available - list.length) / list.length));
+  const clip = (raw, n) => {
+    const clean = String(raw || '').replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim();
+    if (!clean || containsCredentialPattern(clean)) return '';
+    return clean.length > n ? `${clean.slice(0, Math.max(1, n - 1)).trim()}…` : clean;
+  };
+  const lines = list.map((it, idx) => {
+    const ratio = Number.isFinite(Number(it.outlier_ratio)) ? `${Number(it.outlier_ratio)}x` : '?x';
+    const durMin = Number(it.duration_sec || 0) >= 60 ? `${Math.round(Number(it.duration_sec) / 60)}د` : 'طويل';
+    const waveTag = it.trend_wave?.distinct_channels_count >= 2
+      ? (it.trend_wave.wave_status === 'SATURATING_FAST'
+          ? ` | ⚠️متشبع ${it.trend_wave.distinct_channels_count}ق`
+          : ` | 🔥موجة ${it.trend_wave.distinct_channels_count}ق`)
+      : '';
+    const prefix = `${idx + 1}) [${it.id || 'LFCMP'} | ${durMin} | ${ratio}${waveTag}]`;
+    const bodyBudget = Math.max(90, perItemBudget - prefix.length - 1);
+    const fieldCap = Math.min(92, Math.max(36, Math.floor(bodyBudget / 5)));
+    const parts = [];
+    const t = clip(it.title, Math.min(44, fieldCap));
+    if (t) parts.push(`«${t}»`);
+    const hook = clip(it.hook_secret_ar || it.why_it_succeeded_summary_ar, fieldCap);
+    if (hook) parts.push(`هوك/غلاف 16:9: ${hook}`);
+    const arc = clip(it.retention_arc_secret_ar || it.pacing_and_twist_ar, fieldCap);
+    if (arc) parts.push(`قوس الاحتفاظ: ${arc}`);
+    const vis = clip(it.recommended_modern_design_cue_ar || it.visual_and_design_secret_ar, fieldCap);
+    if (vis) parts.push(`إخراج: ${vis}`);
+    const ang = clip(it.original_longform_angle_ar || it.original_tamanina_angle_ar, fieldCap);
+    if (ang) parts.push(`زاوية وثائقية: ${ang}`);
+    const line = `${prefix} ${parts.join(' | ')}`;
+    return line.length > perItemBudget ? `${line.slice(0, perItemBudget - 1).trim()}…` : line;
+  });
+  const full = [header, ...lines].join('\n');
+  return full.length > limit ? `${full.slice(0, limit - 1).trim()}…` : full;
+}
+
+/**
  * Senior-Grade Scalable History Context for Khalid (AGT-14) — ZERO arbitrary 8 or 20 ceiling!
  * Always combines:
  *   1) Latest 15 distinct episodes strictly ordered NEWEST-FIRST (created_at DESC)

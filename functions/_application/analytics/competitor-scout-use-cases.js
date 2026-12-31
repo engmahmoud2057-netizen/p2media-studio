@@ -7,6 +7,8 @@ import { cairoNow, extractJsonSafe, resolveYouTubeOAuthCredentialsAsync, uid } f
 import { getEmployeeCraftBrief } from "../../_omega-employee-craft-library.js";
 import {
   selectDailyScoutQueries,
+  selectDailyLongformScoutQueries,
+  parseIso8601DurationSec,
   deriveUploadsPlaylistId,
   computeChannelBaselineMedianViews,
   computeOutlierRank,
@@ -15,6 +17,7 @@ import {
   extractCompetitorSeoMetadata,
   buildCompetitorSeoDigest,
   formatMarwanCompetitorBrief,
+  formatMarwanLongformBrief,
   isCompetitorVideoEligibleForChannel,
 } from "../../_domain/analytics/competitor-scout-policies.js";
 import {
@@ -89,7 +92,7 @@ function arrayBufferToBase64(buf) {
  * (`fileData.fileUri` primary -> HD thumbnail + comments Vision fallback), uncovering
  * WHY it went viral without copying it.
  */
-export async function watchAndDissectBreakoutVideo(env, video, comments = [], { fetchImpl = fetch, missionContract = null } = {}) {
+export async function watchAndDissectBreakoutVideo(env, video, comments = [], { fetchImpl = fetch, missionContract = null, longformMode = false } = {}) {
   const keys = getGeminiKeyPool(env);
   if (!keys.length || !video?.video_id) return null;
   const marwanCraft = getEmployeeCraftBrief('AGT-02', { maxChars: 700 });
@@ -102,19 +105,28 @@ export async function watchAndDissectBreakoutVideo(env, video, comments = [], { 
   const baselineHint = video.outlier_basis === 'channel_median_views' && video.channel_median_views
     ? ` (وسيط مشاهدات القناة المعتاد: ${video.channel_median_views} مشاهدة — أي تفوّق حقيقي ${video.outlier_ratio}x فوق المعتاد!)`
     : '';
+  const durHint = longformMode && Number(video.duration_sec || 0) >= 60
+    ? ` | المدة: ${Math.round(Number(video.duration_sec) / 60)} دقيقة`
+    : '';
   const waveHint = video.trend_wave?.distinct_channels_count >= 2
     ? `🔥 إشارة Trendjacking عبر القنوات (${video.trend_wave.wave_status}): نفس المحور نجح في ${video.trend_wave.distinct_channels_count} قنوات مختلفة الآن (${(video.trend_wave.shared_concepts || []).join('، ')}) — استخلص زاوية جديدة ذات قيمة مضافة لقناتنا لركوب الموجة في مقترحات يوتيوب قبل التشبّع وبدون نسخ!`
     : '';
+  const longformTaskNote = longformMode
+    ? 'مهمتك الآن (رادار الفيديوهات الطويلة > 4 دقائق): حلّل هذا الفيديو الطويل الصاعد لتكشف لماذا ضغط المشاهد على غلافه 16:9 ولماذا بقي يشاهده لعدة دقائق (قوس الاحتفاظ وسر الفصول وسر الإلقاء الوثائقي) واقترح زاوية وثائقية أصلية 5–10 دقائق لقناتنا بدون نسخ وتجاهل أي موسيقى تماماً.'
+    : 'مهمتك الآن: شاهد واسمع وحلّل هذا الفيديو الصاعد بعمق كخبير يوتيوب ونمو لتكشف «سر نجاحه الحقيقي» وتطرحه على مجلس الفجر وفارس مهندس الصوت وآدم خبير الـ SEO (بدون أي نسخ أو تقليد حرفي — استخلص المعادلة النفسية والبصرية والصوتية في نبرة الإلقاء والوقفات وسرعة الكلام وصياغة العنوان والوسوم فقط، مع تجاهل أي موسيقى تماماً).';
+  const jsonSchemaHint = longformMode
+    ? '{"hook_secret_ar":"","retention_arc_secret_ar":"","visual_and_design_secret_ar":"","voice_and_delivery_secret_ar":"","seo_and_title_secret_ar":"","pacing_and_twist_ar":"","psychological_trigger_ar":"","why_it_succeeded_summary_ar":"","original_longform_angle_ar":"","original_channel_angle_ar":"","original_tamanina_angle_ar":"","recommended_modern_design_cue_ar":""}'
+    : '{"hook_secret_ar":"","visual_and_design_secret_ar":"","voice_and_delivery_secret_ar":"","seo_and_title_secret_ar":"","pacing_and_twist_ar":"","psychological_trigger_ar":"","why_it_succeeded_summary_ar":"","original_channel_angle_ar":"","original_tamanina_angle_ar":"","recommended_modern_design_cue_ar":""}';
   const prompt = [
     marwanCraft?.brief_ar || 'أنت مروان (AGT-02) خبير Growth Hacking وتشريح الفيديوهات الصاعدة.',
     missionHint,
     waveHint,
-    'مهمتك الآن: شاهد واسمع وحلّل هذا الفيديو الصاعد بعمق كخبير يوتيوب ونمو لتكشف «سر نجاحه الحقيقي» وتطرحه على مجلس الفجر وفارس مهندس الصوت وآدم خبير الـ SEO (بدون أي نسخ أو تقليد حرفي — استخلص المعادلة النفسية والبصرية والصوتية في نبرة الإلقاء والوقفات وسرعة الكلام وصياغة العنوان والوسوم فقط، مع تجاهل أي موسيقى تماماً).',
-    `بيانات الفيديو: العنوان: "${video.title}" | القناة: "${video.channel_title}" | المشاهدات: ${video.views} | المشتركون: ${video.subscribers} | معامل الانفجار (Outlier): ${video.outlier_ratio}x${baselineHint} | التفاعل: ${video.engagement_pct}%`,
+    longformTaskNote,
+    `بيانات الفيديو: العنوان: "${video.title}" | القناة: "${video.channel_title}"${durHint} | المشاهدات: ${video.views} | المشتركون: ${video.subscribers} | معامل الانفجار (Outlier): ${video.outlier_ratio}x${baselineHint} | التفاعل: ${video.engagement_pct}%`,
     seoMetaHint || '',
     commentsSnippet ? `عينة من تعليقات الجمهور الحقيقية:\n${commentsSnippet}` : 'لا توجد تعليقات متاحة.',
     'أرجع JSON صالح فقط بهذه الحقول (كل قيمة عربية مختصرة ودقيقة 8-28 كلمة):',
-    '{"hook_secret_ar":"","visual_and_design_secret_ar":"","voice_and_delivery_secret_ar":"","seo_and_title_secret_ar":"","pacing_and_twist_ar":"","psychological_trigger_ar":"","why_it_succeeded_summary_ar":"","original_channel_angle_ar":"","original_tamanina_angle_ar":"","recommended_modern_design_cue_ar":""}',
+    jsonSchemaHint,
   ].filter(Boolean).join('\n');
 
   const models = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash'];
@@ -583,6 +595,325 @@ export async function loadLatestMarwanCompetitorBrief(db, { channelId = 'tamanin
       };
     });
     const text = formatMarwanCompetitorBrief(items, { maxChars });
+    const seoDigest = buildCompetitorSeoDigest(items);
+    const latestScoutDate = String(
+      (extractJsonSafe(rows[0]?.payload_json) || {}).scouted_on_cairo_date || rows[0]?.created_at || ''
+    ).slice(0, 10);
+    return { items, signal_ids: items.map((i) => i.id), latest_scout_date: latestScoutDate, brief_ar: text, seo_digest: seoDigest };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Isolated Long-Form (`> 4 minutes`, `videoDuration=medium`) Competitor Outlier & Wave Scout (AGT-02 Marwan).
+ * - Strictly air-gapped from Shorts (`competitor-longform-scout:${channelId}:${date}`, `source='marwan_daily_longform_scout'`)
+ * - Budget: 2 focused queries (200 units) + <=6 units True Median 100x baseline = ~208 units/day (2% of free YouTube quota, $0.00!)
+ * - Verifies `duration_sec >= 240` via ISO-8601 `contentDetails.duration` so 3-minute Shorts NEVER pollute Long-Form intelligence.
+ */
+export async function runDailyLongformCompetitorScout(db, env, {
+  channelId = 'tamanina_space',
+  date = cairoNow().date,
+  trendQueries = [],
+  fetchImpl = fetch,
+  maxWatchCount = 2,
+} = {}) {
+  if (!db) return { ok: false, skipped: true, reason: 'NO_DB' };
+  const idemKey = `competitor-longform-scout:${channelId}:${date}`;
+  const existing = await db.prepare(
+    `SELECT status, response_json FROM omega_idempotency_keys WHERE idempotency_key = ? LIMIT 1`
+  ).bind(idemKey).first().catch(() => null);
+  if (existing?.status === 'COMPLETED') {
+    return { ok: true, already_completed: true, ...(extractJsonSafe(existing.response_json) || {}) };
+  }
+
+  const auth = await getYouTubeAuthHeadersOrKey(db, env, channelId, fetchImpl);
+  if (!auth) return { ok: false, skipped: true, reason: 'YOUTUBE_AUTH_UNAVAILABLE' };
+
+  const ownChannelRow = await db.prepare(
+    `SELECT id, name, niche_ar, default_dialect, country_code, youtube_channel_id, character_bible_json
+       FROM creator_channels WHERE id = ? LIMIT 1`
+  ).bind(channelId).first().catch(() => null);
+  const ownYtChannelId = String(ownChannelRow?.youtube_channel_id || '').trim();
+  const missionContract = parseChannelMissionContract(ownChannelRow || { id: channelId });
+  const scoutRegion = missionContract.region || 'EG';
+  const scoutLang = missionContract.language || 'ar';
+
+  const corr = uid('OMG-LFSCT');
+  const nowIso = new Date().toISOString();
+  const claim = await db.prepare(
+    `INSERT INTO omega_idempotency_keys
+       (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+     VALUES (?, 'competitor_longform_scout', ?, ?, 'IN_PROGRESS', '{}', ?, ?)
+     ON CONFLICT(idempotency_key) DO UPDATE SET
+       correlation_id = excluded.correlation_id, status = 'IN_PROGRESS', updated_at = excluded.updated_at
+     WHERE omega_idempotency_keys.status IN ('FAILED_RETRYABLE', 'ABANDONED_STALE_LOCK')
+        OR (omega_idempotency_keys.status = 'IN_PROGRESS' AND datetime(omega_idempotency_keys.updated_at) <= datetime('now', '-8 minutes'))`
+  ).bind(idemKey, channelId, corr, nowIso, nowIso).run().catch(() => null);
+  if (!claim?.success || Number(claim?.meta?.changes || 0) !== 1) {
+    return { ok: false, skipped: true, reason: 'LONGFORM_SCOUT_CLAIM_BUSY' };
+  }
+
+  try {
+    const queries = selectDailyLongformScoutQueries(date, trendQueries, { missionContract });
+    const publishedAfter = new Date(Date.now() - 45 * 86400 * 1000).toISOString();
+    const foundVideoIds = new Set();
+
+    for (const q of queries) {
+      const sData = await ytGet(
+        `search?part=snippet&type=video&videoDuration=medium&order=viewCount&regionCode=${encodeURIComponent(scoutRegion)}&relevanceLanguage=${encodeURIComponent(scoutLang)}&maxResults=12&publishedAfter=${encodeURIComponent(publishedAfter)}&q=${encodeURIComponent(q)}`,
+        auth,
+        fetchImpl,
+      );
+      for (const item of (sData?.items || [])) {
+        const vid = item?.id?.videoId;
+        const cid = item?.snippet?.channelId;
+        if (vid && (!ownYtChannelId || cid !== ownYtChannelId)) foundVideoIds.add(vid);
+      }
+    }
+
+    const idsList = [...foundVideoIds].slice(0, 22);
+    if (!idsList.length) {
+      const emptySummary = { status: 'NO_LONGFORM_CANDIDATES_FOUND', queries, samples_analyzed: 0, secrets_persisted: 0 };
+      await db.prepare(`UPDATE omega_idempotency_keys SET status='FAILED_RETRYABLE', response_json=?, updated_at=? WHERE idempotency_key=? AND correlation_id=?`)
+        .bind(JSON.stringify(emptySummary), new Date().toISOString(), idemKey, corr).run().catch(() => {});
+      return { ok: false, ...emptySummary };
+    }
+
+    const vData = await ytGet(`videos?part=snippet,statistics,contentDetails&id=${encodeURIComponent(idsList.join(','))}`, auth, fetchImpl);
+    const hydratedVideos = (vData?.items || []).map((v) => {
+      const seoMeta = extractCompetitorSeoMetadata(v?.snippet);
+      const durationSec = parseIso8601DurationSec(v?.contentDetails?.duration || '');
+      return {
+        video_id: v?.id,
+        channel_id: v?.snippet?.channelId || '',
+        channel_title: String(v?.snippet?.channelTitle || '').slice(0, 80),
+        title: String(v?.snippet?.title || '').slice(0, 140),
+        description: String(v?.snippet?.description || '').slice(0, 260),
+        default_language: String(v?.snippet?.defaultLanguage || ''),
+        default_audio_language: String(v?.snippet?.defaultAudioLanguage || ''),
+        published_at: v?.snippet?.publishedAt || '',
+        duration_sec: durationSec,
+        views: Number(v?.statistics?.viewCount || 0),
+        likes: Number(v?.statistics?.likeCount || 0),
+        comments: Number(v?.statistics?.commentCount || 0),
+        competitor_tags: seoMeta.competitor_tags,
+        competitor_hashtags: seoMeta.competitor_hashtags,
+      };
+    }).filter((v) => v.video_id && v.duration_sec >= 240 && v.views >= 5000);
+
+    const rawVideos = hydratedVideos.filter((v) => isCompetitorVideoEligibleForChannel(v, {
+      channelId,
+      language: missionContract.language,
+      strictCreedGuard: missionContract.strict_creed_guard,
+    }).eligible);
+
+    const chIds = [...new Set(rawVideos.map((v) => v.channel_id).filter(Boolean))].slice(0, 20);
+    const chSubs = {};
+    const chUploadsPlaylists = {};
+    if (chIds.length) {
+      const cData = await ytGet(`channels?part=statistics,contentDetails&id=${encodeURIComponent(chIds.join(','))}`, auth, fetchImpl);
+      for (const ch of (cData?.items || [])) {
+        chSubs[ch.id] = Number(ch?.statistics?.subscriberCount || 1000);
+        const upId = deriveUploadsPlaylistId(ch.id, ch?.contentDetails?.relatedPlaylists?.uploads);
+        if (upId) chUploadsPlaylists[ch.id] = upId;
+      }
+    }
+
+    const chBaselineMedians = {};
+    const topBaselineChannelIds = [...new Set(
+      [...rawVideos]
+        .sort((a, b) => (b.views / Math.max(500, chSubs[b.channel_id] || 5000)) - (a.views / Math.max(500, chSubs[a.channel_id] || 5000)) || b.views - a.views)
+        .map((v) => v.channel_id)
+        .filter(Boolean),
+    )].slice(0, 5);
+
+    if (topBaselineChannelIds.length) {
+      const channelRecentIdsMap = new Map();
+      const allBaselineVidIds = new Set();
+      await Promise.all(topBaselineChannelIds.map(async (cid) => {
+        const plId = chUploadsPlaylists[cid] || deriveUploadsPlaylistId(cid);
+        if (!plId) return;
+        const plData = await ytGet(`playlistItems?part=contentDetails&playlistId=${encodeURIComponent(plId)}&maxResults=9`, auth, fetchImpl);
+        const vids = (plData?.items || []).map((it) => String(it?.contentDetails?.videoId || '').trim()).filter(Boolean);
+        if (vids.length >= 3) {
+          channelRecentIdsMap.set(cid, vids);
+          for (const vid of vids) {
+            if (allBaselineVidIds.size < 45) allBaselineVidIds.add(vid);
+          }
+        }
+      }));
+      if (allBaselineVidIds.size > 0) {
+        const bStats = await ytGet(`videos?part=statistics&id=${encodeURIComponent([...allBaselineVidIds].join(','))}`, auth, fetchImpl);
+        const viewsById = new Map();
+        for (const item of (bStats?.items || [])) {
+          viewsById.set(String(item?.id || ''), Number(item?.statistics?.viewCount ?? NaN));
+        }
+        for (const [cid, vids] of channelRecentIdsMap.entries()) {
+          const entries = vids.map((id) => ({ id, views: viewsById.get(id) })).filter((e) => Number.isFinite(e.views));
+          const median = computeChannelBaselineMedianViews(entries);
+          if (median !== null) chBaselineMedians[cid] = { median, entries };
+        }
+      }
+    }
+
+    const preliminarilyRanked = rawVideos.map((v) => {
+      const subs = chSubs[v.channel_id] || 5000;
+      const baseRec = chBaselineMedians[v.channel_id];
+      const exactBaseline = baseRec
+        ? computeChannelBaselineMedianViews(baseRec.entries, { excludeVideoId: v.video_id })
+        : null;
+      const r = computeOutlierRank({ ...v, subscribers: subs, channelBaselineViews: exactBaseline });
+      return {
+        ...v,
+        subscribers: subs,
+        outlier_ratio: r.outlierRatio,
+        outlier_basis: r.outlierBasis,
+        channel_median_views: r.channelMedianViews,
+        subscriber_outlier_ratio: r.subscriberOutlierRatio,
+        engagement_pct: r.engagementPct,
+        outlier_score: r.score,
+      };
+    });
+
+    const waveReport = detectCrossChannelTrendWaves(preliminarilyRanked);
+    const ranked = preliminarilyRanked
+      .map((v) => {
+        const wave = waveReport.byVideoId.get(v.video_id) || null;
+        return {
+          ...v,
+          trend_wave: wave,
+          outlier_score: Number((v.outlier_score + Number(wave?.wave_score_boost || 0)).toFixed(2)),
+        };
+      })
+      .sort((a, b) => b.outlier_score - a.outlier_score);
+
+    const winners = ranked.slice(0, Math.max(1, Math.min(2, maxWatchCount)));
+    const persistedIds = [];
+    const dissectedSummaries = [];
+    const nowTs = new Date().toISOString();
+
+    for (const w of winners) {
+      const cThreads = await ytGet(
+        `commentThreads?part=snippet&videoId=${encodeURIComponent(w.video_id)}&order=relevance&maxResults=8`,
+        auth,
+        fetchImpl,
+      );
+      const comments = (cThreads?.items || [])
+        .map((it) => String(it?.snippet?.topLevelComment?.snippet?.textDisplay || '').replace(/<[^>]+>/g, ' ').trim())
+        .filter(Boolean);
+      const dissected = await watchAndDissectBreakoutVideo(env, w, comments, {
+        fetchImpl,
+        missionContract,
+        longformMode: true,
+      });
+      const fallbackAngle = `استلهام وثائقي عميق (${Math.round(w.duration_sec / 60)}د) من نجاح «${w.title.slice(0, 48)}» (${w.outlier_ratio}x) بزاوية أصلية لقناتنا`;
+      const payload = {
+        ...w,
+        scouted_on_cairo_date: date,
+        format: 'long',
+        ...(dissected || {
+          viewing_mode: 'METADATA_OUTLIER_ONLY',
+          why_it_succeeded_summary_ar: `فيديو طويل (${Math.round(w.duration_sec / 60)} دقيقة) حقق ${w.outlier_ratio}x فوق المعتاد بتفاعل ${w.engagement_pct}%.`,
+          original_longform_angle_ar: fallbackAngle,
+          original_tamanina_angle_ar: fallbackAngle,
+        }),
+      };
+      const sigId = `FRG-LF-RAD-${w.video_id}-${date.replace(/-/g, '')}`;
+      const ins = await db.prepare(
+        `INSERT OR REPLACE INTO omega_forge_radar_signals
+          (id, radar_type, channel_id, source, signal_kind, observed_vs_predicted, score, payload_json, created_at)
+         VALUES (?, 'competitive_lab', ?, 'marwan_daily_longform_scout', 'longform_viral_secret', 'OBSERVED', ?, ?, ?)`
+      ).bind(sigId, channelId, Number(w.outlier_score || 0), JSON.stringify(payload), nowTs).run().catch(() => null);
+      if (ins?.success !== true) continue;
+      persistedIds.push(sigId);
+      dissectedSummaries.push({
+        signal_id: sigId,
+        video_id: w.video_id,
+        title: w.title,
+        duration_sec: w.duration_sec,
+        outlier_ratio: w.outlier_ratio,
+        outlier_basis: w.outlier_basis,
+        trend_wave: w.trend_wave?.wave_status || null,
+        viewing_mode: payload.viewing_mode,
+      });
+    }
+
+    const doneSummary = {
+      status: persistedIds.length ? 'LONGFORM_SCOUT_COMPLETED' : 'NO_ELIGIBLE_LONGFORM_WINNERS',
+      queries,
+      samples_analyzed: ranked.length,
+      secrets_persisted: persistedIds.length,
+      signal_ids: persistedIds,
+      trend_waves_detected: waveReport.waves.length,
+      dissected: dissectedSummaries,
+      cost_usd: 0,
+    };
+    await db.prepare(
+      `UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ?
+        WHERE idempotency_key = ? AND correlation_id = ?`
+    ).bind(persistedIds.length ? 'COMPLETED' : 'FAILED_RETRYABLE', JSON.stringify(doneSummary), new Date().toISOString(), idemKey, corr).run().catch(() => {});
+    return { ok: true, ...doneSummary };
+  } catch (err) {
+    const errObj = { status: 'LONGFORM_SCOUT_ERROR', error: String(err?.message || err).slice(0, 140) };
+    await db.prepare(`UPDATE omega_idempotency_keys SET status='FAILED_RETRYABLE', response_json=?, updated_at=? WHERE idempotency_key=? AND correlation_id=?`)
+      .bind(JSON.stringify(errObj), new Date().toISOString(), idemKey, corr).run().catch(() => {});
+    return { ok: false, ...errObj };
+  }
+}
+
+/**
+ * Loads Marwan's (AGT-02) freshest Long-Form (`> 4m`) breakout secrets from `marwan_daily_longform_scout`.
+ */
+export async function loadLatestMarwanLongformBrief(db, { channelId = 'tamanina_space', limit = 3, maxChars = 1150 } = {}) {
+  if (!db) return null;
+  try {
+    const res = await db.prepare(
+      `SELECT id, score, payload_json, created_at
+         FROM omega_forge_radar_signals
+        WHERE channel_id = ? AND radar_type = 'competitive_lab' AND source = 'marwan_daily_longform_scout'
+        ORDER BY created_at DESC LIMIT ?`
+    ).bind(channelId, Math.max(limit * 3, 9)).all().catch(() => ({ results: [] }));
+    const rawRows = res?.results || [];
+    if (!rawRows.length) return null;
+    const seenVids = new Set();
+    const rows = [];
+    for (const r of rawRows) {
+      const p = extractJsonSafe(r.payload_json) || {};
+      const vid = String(p.video_id || r.id).trim();
+      if (seenVids.has(vid)) continue;
+      if (!isCompetitorVideoEligibleForChannel(p, { channelId }).eligible) continue;
+      seenVids.add(vid);
+      rows.push(r);
+      if (rows.length >= limit) break;
+    }
+    if (!rows.length) return null;
+    const items = rows.map((r) => {
+      const p = extractJsonSafe(r.payload_json) || {};
+      return {
+        id: r.id,
+        title: String(p.title || '').slice(0, 84),
+        channel_title: String(p.channel_title || '').slice(0, 60),
+        duration_sec: Number(p.duration_sec || 0),
+        outlier_ratio: p.outlier_ratio,
+        outlier_basis: p.outlier_basis || 'subscriber_fallback',
+        channel_median_views: p.channel_median_views || null,
+        trend_wave: p.trend_wave || null,
+        viewing_mode: p.viewing_mode,
+        hook_secret_ar: p.hook_secret_ar || '',
+        retention_arc_secret_ar: p.retention_arc_secret_ar || p.pacing_and_twist_ar || '',
+        visual_and_design_secret_ar: p.visual_and_design_secret_ar || '',
+        voice_and_delivery_secret_ar: p.voice_and_delivery_secret_ar || '',
+        seo_and_title_secret_ar: p.seo_and_title_secret_ar || '',
+        competitor_tags: Array.isArray(p.competitor_tags) ? p.competitor_tags : [],
+        competitor_hashtags: Array.isArray(p.competitor_hashtags) ? p.competitor_hashtags : [],
+        why_it_succeeded_summary_ar: p.why_it_succeeded_summary_ar || '',
+        original_longform_angle_ar: p.original_longform_angle_ar || p.original_tamanina_angle_ar || '',
+        original_tamanina_angle_ar: p.original_tamanina_angle_ar || p.original_longform_angle_ar || '',
+        recommended_modern_design_cue_ar: p.recommended_modern_design_cue_ar || '',
+      };
+    });
+    const text = formatMarwanLongformBrief(items, { maxChars });
     const seoDigest = buildCompetitorSeoDigest(items);
     const latestScoutDate = String(
       (extractJsonSafe(rows[0]?.payload_json) || {}).scouted_on_cairo_date || rows[0]?.created_at || ''

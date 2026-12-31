@@ -5,10 +5,13 @@
 
 export {
   selectDailyScoutQueries,
+  selectDailyLongformScoutQueries,
+  parseIso8601DurationSec,
   deriveUploadsPlaylistId,
   computeChannelBaselineMedianViews,
   computeOutlierRank,
   detectCrossChannelTrendWaves,
+  formatMarwanLongformBrief,
   extractNormalizedArabicTokens,
   isCompetitorVideoEligibleForChannel,
 } from "./_domain/analytics/competitor-scout-policies.js";
@@ -17,6 +20,8 @@ export {
   watchAndDissectBreakoutVideo,
   runDailyCompetitorVideoScout,
   loadLatestMarwanCompetitorBrief,
+  runDailyLongformCompetitorScout,
+  loadLatestMarwanLongformBrief,
   buildScalableHistoryForCritic,
   runCouncilCriticPass,
   runSalmaChannelSelfVideoAudit,
