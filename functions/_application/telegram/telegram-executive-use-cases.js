@@ -201,20 +201,29 @@ export function resolveEmployeeAndChannelFromEgyptianText(text = '', { recentTur
     };
   }
 
-  const isCollective = /جمع\s*الموظفين|اجمعهم|اجتمع|مع\s*الفريق|فكروا\s*سوا|فكروا\s*في\s*فرصة|اكتشفتوها|شاور|استشير|اس[أا]ل|قبل\s*ما\s*ترد|اتشاوروا|راجعوا\s*سوا|ناقشوا\s*سوا|فكروا\s*مع\s*بعض/i.test(raw);
-  if (matchedAgents.length > 1 && !isCollective) {
-    return {
-      ambiguous: true,
-      ambiguity_type: 'EMPLOYEE',
-      candidates: matchedAgents.map((a) => `${a.id}:${a.name_ar}`),
-      disambiguation_ar: `ناديت أكتر من موظف (${matchedAgents.map((a) => a.name_ar).join(' و ')}) — تحب مين يرد الأول، ولا تحب أجمعهم في نقاش مشترك محدود؟`,
-    };
-  }
+  const isConsultOrchestrator = /جمع\s*الموظفين|اجمعهم|اجتمع|مع\s*الفريق|فكروا\s*سوا|فكروا\s*في\s*فرصة|اكتشفتوها|شاور|استشير|اس[أا]ل|قبل\s*ما\s*ترد|اتشاوروا|راجعوا\s*سوا|ناقشوا\s*سوا|فكروا\s*مع\s*بعض/i.test(raw);
+  const firstAddressedLead = matchedAgents.length > 0 && new RegExp(`(?:^|[\\s،,])يا\\s+${matchedAgents[0].name_ar}`, 'i').test(raw)
+    ? matchedAgents[0]
+    : null;
 
-  // Follow-up detection ("كمّل", "ليه؟", "طب وإيه تاني", "اشرح أكتر") inherits prior employee + channel
-  let targetAgent = (matchedAgents.length > 1 && isCollective)
-    ? AGENT_BY_ID.get('AGT-10')
-    : (matchedAgents[0] || null);
+  // Follow-up detection ("كمّل", "ليه؟", "طب وإيه تاني", "اشرح أكتر") inherits prior employee + channel.
+  // When 2+ employees are mentioned, NEVER stall with a dead-end disambiguation prompt:
+  // route directly to the lead employee (or AGT-10 for collective consultation) and pass collaborator_agents
+  // so the AI understands the request and delegates/collaborates autonomously!
+  let targetAgent = null;
+  let collaboratorAgents = [];
+  if (matchedAgents.length > 1) {
+    if (isConsultOrchestrator && (!firstAddressedLead || firstAddressedLead.id === 'AGT-10')) {
+      targetAgent = AGENT_BY_ID.get('AGT-10');
+    } else {
+      targetAgent = firstAddressedLead || matchedAgents[0];
+    }
+    collaboratorAgents = matchedAgents
+      .filter((a) => a.id !== targetAgent.id)
+      .map((a) => ({ id: a.id, name_ar: a.name_ar, role_ar: a.role_ar }));
+  } else {
+    targetAgent = matchedAgents[0] || null;
+  }
   if (!targetAgent && isFollowUp && recentTurn?.employee_id && AGENT_BY_ID.has(recentTurn.employee_id)) {
     targetAgent = AGENT_BY_ID.get(recentTurn.employee_id);
   }
@@ -232,6 +241,8 @@ export function resolveEmployeeAndChannelFromEgyptianText(text = '', { recentTur
   return {
     ambiguous: false,
     employee: targetAgent,
+    collaborator_agents: collaboratorAgents,
+    multi_employee_collaboration: collaboratorAgents.length > 0,
     channel_id: channelId,
     is_follow_up: isFollowUp && Boolean(recentTurn),
   };
@@ -491,6 +502,7 @@ export async function handleOmegaTelegramExecutiveMessage(db, env, {
         handled: false,
         requires_llm_reasoning: true,
         employee_id: employee.id,
+        collaborator_agents: Array.isArray(routed.collaborator_agents) ? routed.collaborator_agents : [],
         channel_id: channelId,
         user_text: safeText,
         correlation_id: corr,

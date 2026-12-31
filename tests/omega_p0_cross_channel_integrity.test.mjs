@@ -379,10 +379,13 @@ test('P0-SEC-02: Ambiguous requests, employee switching, and follow-up continuit
   assert.equal(ambCh.ambiguous, true);
   assert.equal(ambCh.ambiguity_type, 'CHANNEL');
 
-  // Multi-employee non-collective ambiguity MUST disambiguate
-  const ambEmp = resolveEmployeeAndChannelFromEgyptianText('يا سلمى ويا نور راجعوا الحلقة على مساحة طمأنينة');
-  assert.equal(ambEmp.ambiguous, true);
-  assert.equal(ambEmp.ambiguity_type, 'EMPLOYEE');
+  // Multi-employee mention resolves directly to lead employee with collaborator_agents (AI auto-delegation)
+  const multiEmp = resolveEmployeeAndChannelFromEgyptianText('يا سلمى ويا نور راجعوا الحلقة على مساحة طمأنينة');
+  assert.equal(multiEmp.ambiguous, false);
+  assert.equal(multiEmp.employee.id, 'AGT-03');
+  assert.equal(multiEmp.channel_id, 'tamanina_space');
+  assert.equal(multiEmp.multi_employee_collaboration, true);
+  assert.ok(multiEmp.collaborator_agents.some((c) => c.id === 'AGT-04'));
 
   // Follow-up stays with previous canonical employee; explicit name switches cleanly
   const follow = routeQuestionToResponsibleEmployee('ليه؟ اشرحي أكتر', { recentEmployeeId: 'AGT-03' });

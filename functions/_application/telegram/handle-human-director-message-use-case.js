@@ -803,8 +803,12 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       if (!retrievedKnwIds.includes(`arch:${ARCHITECTURE_KNOWLEDGE_ID}`)) {
         retrievedKnwIds = [`arch:${ARCHITECTURE_KNOWLEDGE_ID}`, ...retrievedKnwIds];
       }
+      const summonedCollaborators = Array.isArray(telegramExecutive?.collaborator_agents) && telegramExecutive.collaborator_agents.length
+        ? `المؤسس استدعى معك في هذه الرسالة الزملاء (${telegramExecutive.collaborator_agents.map((c) => `${c.name_ar} (${c.id})`).join(' و ')}) — افهم المطلوب بدقة واستدعِهم فعلياً عبر أداة delegate_specialist_subtask (وضع investigate أو critique حسب المطلوب) ثم قدّم الرد الموحّد للمؤسس مباشرة بدون طلب توضيح روتيني.`
+        : undefined;
       prompt = buildPrivateTelegramPrompt({ channel: ch, channelId, specialist, userText, founderExecutiveAuthorized: execAuthorized, cairo, context: {
         architecture_knowledge: archDigest,
+        summoned_collaborators_ar: summonedCollaborators,
         live_shift: liveShift || undefined,
         recent: relevant(turnRows, 3, 200, 2),
         memory: selectedMemTexts,

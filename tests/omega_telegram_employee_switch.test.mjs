@@ -26,9 +26,11 @@ test('direct Egyptian Arabic address switches employee and bare name does not in
     assert.equal(e.employee.id, expected);
     assert.equal(e.channel_id, old.channel_id);
   }
-  const ambiguous = resolveEmployeeAndChannelFromEgyptianText('AGT-03 و AGT-15: مين يبدأ؟');
-  assert.equal(ambiguous.ambiguous, true);
-  assert.equal(ambiguous.ambiguity_type, 'EMPLOYEE');
+  const multi = resolveEmployeeAndChannelFromEgyptianText('AGT-03 و AGT-15: مين يبدأ؟');
+  assert.equal(multi.ambiguous, false);
+  assert.equal(multi.employee.id, 'AGT-03');
+  assert.equal(multi.multi_employee_collaboration, true);
+  assert.ok(multi.collaborator_agents.some((c) => c.id === 'AGT-15'));
 });
 
 test('multi-employee consultation phrases route directly to AGT-10 orchestrator without hanging on disambiguation', () => {

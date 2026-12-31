@@ -194,10 +194,12 @@ test('Phase 6.2: Security & all edge cases (unauth, duplicate, out-of-order, con
   assert.equal(c1.ok, true);
   assert.equal(c2.ok, true);
 
-  // 4) Ambiguous employee & ambiguous channel references
-  const ambEmp = resolveEmployeeAndChannelFromEgyptianText('يا كريم ويا خالد ردوا عليا');
-  assert.equal(ambEmp.ambiguous, true);
-  assert.equal(ambEmp.ambiguity_type, 'EMPLOYEE');
+  // 4) Multi-employee mention auto-collaborates (never stalls) while ambiguous channel still isolates strictly
+  const multiEmp = resolveEmployeeAndChannelFromEgyptianText('يا كريم ويا خالد ردوا عليا');
+  assert.equal(multiEmp.ambiguous, false);
+  assert.equal(multiEmp.employee.id, 'AGT-01');
+  assert.equal(multiEmp.multi_employee_collaboration, true);
+  assert.ok(multiEmp.collaborator_agents.some((c) => c.id === 'AGT-14'));
   const ambCh = resolveEmployeeAndChannelFromEgyptianText('يا سلمى قولي وضع زوزو وطمأنينة');
   assert.equal(ambCh.ambiguous, true);
   assert.equal(ambCh.ambiguity_type, 'CHANNEL');
