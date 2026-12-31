@@ -663,8 +663,13 @@ export async function onRequest({ request, env: rawEnv }) {
         const verifiedPublic = !notYetPublic;
         const status = verifiedPublic ? 'published_youtube_verified' : body.scheduled_publish_at_utc
           ? 'youtube_upload_scheduled' : 'youtube_upload_not_public_verified';
+        const epFmtRow = await env.DB.prepare('SELECT format FROM creator_episodes WHERE id = ? AND channel_id = ? LIMIT 1')
+          .bind(epId, studioInput.channelId).first().catch(() => null);
+        const isLongFmt = String(epFmtRow?.format || '').toLowerCase() === 'long'
+          || body.youtube_url === `https://www.youtube.com/watch?v=${ytId}`;
+        const canonicalYtUrl = isLongFmt ? `https://www.youtube.com/watch?v=${ytId}` : `https://youtube.com/shorts/${ytId}`;
         const result = await completeStudioReceipt(env.DB, env, studioInput, {
-          status, externalId: ytId, youtubeUrl: `https://youtube.com/shorts/${ytId}`, qaJson, verifiedPublic,
+          status, externalId: ytId, youtubeUrl: canonicalYtUrl, qaJson, verifiedPublic,
         });
         if (!result.ok) return jsonResponse(409, result);
         await reconcileStudioAssignments(env.DB,epChannelId,epId,verifiedPublic).catch(()=>console.error('STUDIO_TASK_LINK_PENDING'));

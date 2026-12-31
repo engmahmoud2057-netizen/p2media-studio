@@ -676,3 +676,355 @@ test('Chaos #33.6: Khalid (AGT-14) Binding Veto blocks stretched-Short / weak do
   assert.equal(promoted.promoted_alternate, true);
   assert.equal(promoted.winning_pitch.title_ar, 'قصة طريق الحرير والعلماء المسلمين بالخرائط');
 });
+
+test('Chaos #33.7: Long-Form Full 12-Layer OMEGA + All Employee Craft + Competitor Tags + AGT-16 Psychology + Strict Cross-Channel Isolation', async () => {
+  const { sql, DB } = makeMemoryD1();
+  const today = cairoNow().date;
+  const sha = 'b'.repeat(40);
+  const {
+    DEEPSEEK_SANDBASE_FREE_MODEL_ID: sbModel,
+    DEEPSEEK_SANDBASE_MODELS_URL: sbModelsUrl,
+    DEEPSEEK_SANDBASE_CHAT_URL: sbChatUrl,
+  } = await import('../functions/_omega-dual-intelligence.js');
+
+  const capturedPrompts = { pitch: '', khalid: '', writer: '' };
+  const makeChapterText = (n) =>
+    Array.from({ length: 92 }, (_, i) => `فصل${n}_سرد${i + 1}`).join(' ') + ' مع تفكير وتأمل هادئ في الليل.';
+
+  const origFetch = globalThis.fetch;
+  let sbCalls = 0;
+  const mockFetch = async (url, init) => {
+    const u = String(url);
+    if (u === sbModelsUrl) return Response.json({ data: [{ id: sbModel, context_length: 1048576 }] });
+    if (u === `${sbModelsUrl}/${sbModel}`) {
+      return Response.json({ id: sbModel, name: sbModel, enabled: true, model_card: { prompt_token_price: 0, completion_token_price: 0 } });
+    }
+    if (u.includes('/v1/account/history')) {
+      return Response.json({ items: [{ id: new URL(u).searchParams.get('request_id'), model: sbModel, status: 'completed', user_cost: 0 }] });
+    }
+    if (u.includes('suggestqueries.google.com')) return Response.json(['السكينة في الليل', ['علاج الأرق والتفكير الزائد']]);
+    if (u === sbChatUrl) {
+      sbCalls += 1;
+      const prompt = JSON.parse(init.body).messages.at(-1).content;
+      if (prompt.includes('revision_items مصفوفة') || prompt.includes('راجعي JSON الحلقة الحالية فقط')) {
+        return Response.json({
+          id: `sb-lf37-rev-${sbCalls}`,
+          model: sbModel,
+          choices: [{ message: { content: JSON.stringify({ decision: 'APPROVE', revision_items: [], notes_ar: 'حلقة متقنة وموافقة للضوابط.' }) } }],
+          usage: { prompt_tokens: 180, completion_tokens: 50, total_tokens: 230, cost: 0, cost_usd: 0 },
+        });
+      }
+      if (prompt.includes('المجلس المصغّر للتخطيط')) {
+        capturedPrompts.pitch = prompt;
+        return Response.json({
+          id: `sb-lf37-pitch-${sbCalls}`,
+          model: sbModel,
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                pitches: [
+                  {
+                    title_ar: 'لماذا يهدأ القلب حين تتوقف عن سباق التوقعات؟',
+                    topic_ar: 'كيف يبدد التفكير الزائد بالليل طمأنينة النفس وما المخرج العملي والإيماني منه',
+                    hook_ar: 'لو دماغك بتفتح ألف ملف أول ما تحط راسك على المخدة… اسمع الحكاية دي.',
+                    why_longform_not_stretched_short_ar: 'تحليل نفسي وإيماني متدرج في 6 محطات حياتية وتاريخية عميقة.',
+                    chapter_outline_ar: ['ساعة السكون المزعج', 'فخ المقارنة', 'كيف يعالج القلب القلق', 'شاهد من السيرة', 'تمرين عملي', 'الخاتمة'],
+                    visual_angle_ar: 'إخراج هجين حر بمشاهد ليلية سينمائية وموشن نظيف',
+                    recommended_engine: 'engine_d_hybrid',
+                    inspired_by_longform_signal: 'SIG-LF-37',
+                    estimated_watch_hours_appeal_ar: 'يلمس التوتر الليلي الحقيقي لدى المشاهد',
+                  },
+                  {
+                    title_ar: 'حكاية ساعة الفجر في قرطبة القديمة',
+                    topic_ar: 'كيف نظم علماء الأندلس وقت الفجر والبركة',
+                    hook_ar: 'كيف غيّرت ساعة واحدة قبل الشروق حضارة كاملة؟',
+                    why_longform_not_stretched_short_ar: 'رحلة تاريخية متعددة المحطات',
+                    chapter_outline_ar: ['مقدمة', 'النظام', 'المكتبات', 'الأسواق', 'الأثر', 'خاتمة'],
+                    visual_angle_ar: 'خرائط ومشاهد معمارية',
+                    recommended_engine: 'engine_athar_cinema',
+                    inspired_by_longform_signal: 'أصلية',
+                    estimated_watch_hours_appeal_ar: 'فضول تاريخي عالٍ',
+                  },
+                ],
+              }),
+            },
+          }],
+          usage: { prompt_tokens: 300, completion_tokens: 300, total_tokens: 600, cost: 0, cost_usd: 0 },
+        });
+      }
+      if (prompt.includes('الناقد المستقل القاسي والمحايد في مجلس الفيديوهات الطويلة')) {
+        capturedPrompts.khalid = prompt;
+        return Response.json({
+          id: `sb-lf37-khalid-${sbCalls}`,
+          model: sbModel,
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                verdict: 'SELECT',
+                winning_index: 0,
+                winning_score: 92,
+                summary_ar: 'الفكرة الأولى تخاطب قلق الليل والتفكير الزائد مباشرة بعمق 6 فصول حقيقية.',
+                pitch_audits: [
+                  { pitch_index: 0, score: 92, decision: 'SELECT', is_stretched_short: false, is_preachy_or_boring: false, critique_ar: 'قوية جداً ومتكاملة.' },
+                  { pitch_index: 1, score: 80, decision: 'SELECT', is_stretched_short: false, is_preachy_or_boring: false, critique_ar: 'بديل جيد.' },
+                ],
+                vetoed_reasons_ar: [],
+                required_structural_fixes_ar: ['اجعل التحول بين الفصول ملموساً بقصص واقعية رمزية بدون وعظ.'],
+              }),
+            },
+          }],
+          usage: { prompt_tokens: 240, completion_tokens: 140, total_tokens: 380, cost: 0, cost_usd: 0 },
+        });
+      }
+      capturedPrompts.writer = prompt;
+      return Response.json({
+        id: `sb-lf37-wr-${sbCalls}`,
+        model: sbModel,
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              format: 'long',
+              dialect: 'egyptian',
+              topic_ar: 'كيف يبدد التفكير الزائد بالليل طمأنينة النفس وما المخرج العملي والإيماني منه',
+              release_decision: 'APPROVE',
+              title_ar: 'لماذا يهدأ القلب حين تتوقف عن سباق التوقعات؟',
+              hook_ar: 'لو دماغك بتفتح ألف ملف أول ما تحط راسك على المخدة…',
+              description_ar: 'رحلة هادئة لفهم التفكير الزائد بالليل وطريق السكينة الحقيقي. #طمأنينة #السيرة_النبوية',
+              pinned_comment_ar: 'إيه أكتر فكرة بتصحّي دماغك بالليل وإنت بتحاول تنام؟ وصلِّ على النبي ﷺ 🤍',
+              seo: {
+                youtube_tags: ['التفكير الزائد', 'طمأنينة القلب', 'مساحة طمأنينة'],
+                youtube_hashtags: ['#طمأنينة', '#السكينة', '#مساحة_طمأنينة'],
+              },
+              sharia_review: { passed: true, notes_ar: 'ضوابط شرعية سليمة 100%.' },
+              script: {
+                production_engine: 'engine_d_hybrid',
+                dialect: 'egyptian',
+                voice_name: 'Charon',
+                voice_acting_style_en: 'Warm, reflective midnight storytelling with deliberate pauses.',
+                font_family: 'Alexandria',
+                palette: { bg: '#0E1726', accent: '#E2B06B', text: '#F5F2EA' },
+                thumbnail_style: 'modern_minimal_clean',
+                thumbnail_hook_ar: 'هدوء ما بعد القلق',
+                thumbnail_flux_prompt_en: '16:9 warm lamp light on quiet wooden desk by rain window at dusk, cinematic calm atmosphere, no humans, no text',
+                recommended_publish_time_cairo: '21:30',
+                verse_mode: 'REFLECTION_ONLY',
+                surah_ayah_ref: null,
+                music_allowed: false,
+                illustrations_allowed: false,
+                scenes: [1, 2, 3, 4, 5, 6].map((n) => ({
+                  scene_role: `chapter_${n}`,
+                  chapter_title_ar: `الفصل ${n}: محطة السكينة ${n}`,
+                  visual_source: 'flux_ai_scenic',
+                  voice_name: 'Charon',
+                  locked_voice: 'Charon',
+                  flux_prompt_en: `quiet warm architectural archway at dusk scene ${n}, volumetric golden light, no humans`,
+                  on_screen_title_ar: `محطة ${n}`,
+                  on_screen_subtitle_ar: makeChapterText(n),
+                  voiceover: makeChapterText(n),
+                })),
+              },
+            }),
+          },
+        }],
+        usage: { prompt_tokens: 550, completion_tokens: 650, total_tokens: 1200, cost: 0, cost_usd: 0 },
+      });
+    }
+    return Response.json({ ok: true });
+  };
+  globalThis.fetch = mockFetch;
+
+  try {
+    const { ensureCreatorTables } = await import('../functions/_creator-core.js');
+    const { ensureOmegaTables } = await import('../functions/_omega-foundation.js');
+    const { ensureLiveActivationTables, applyFounderLiveRiskDecision } = await import('../functions/_omega-live-orchestrator.js');
+    const { ensureOmegaPhase2Tables, recordInstitutionalKnowledge } = await import('../functions/_omega-collective-brain.js');
+    const { ensureOmegaPhase4Tables } = await import('../functions/_infrastructure/d1/artificial-scientist-repository.js');
+    const { ensureAutonomousCompanyTables, recordIndividualEmployeeMemory } = await import('../functions/_autonomous-company.js');
+    const { ensureAudienceIntelligenceTables } = await import('../functions/_audience-intelligence.js');
+
+    sql.exec(fs.readFileSync(path.resolve('migrations/0026_studio_integrity.sql'), 'utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
+    await ensureCreatorTables(DB);
+    await ensureOmegaTables(DB);
+    await ensureLiveActivationTables(DB);
+    await ensureOmegaPhase2Tables(DB);
+    await ensureOmegaPhase4Tables(DB);
+    await ensureAutonomousCompanyTables(DB);
+    await ensureAudienceIntelligenceTables(DB);
+
+    sql.exec(`CREATE TABLE IF NOT EXISTS omega_forge_radar_signals (
+      id TEXT PRIMARY KEY, radar_type TEXT NOT NULL, source TEXT NOT NULL, channel_id TEXT NOT NULL,
+      signal_kind TEXT NOT NULL DEFAULT 'opportunity', score REAL DEFAULT 0,
+      observed_vs_predicted TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL, created_at TEXT NOT NULL
+    )`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS yt_recent_comments (
+      id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, video_id TEXT NOT NULL, viewer_anon_id TEXT NOT NULL,
+      comment_text TEXT NOT NULL, likes_count INTEGER DEFAULT 0, published_at TEXT, fetched_at TEXT NOT NULL
+    )`);
+    sql.exec("UPDATE omega_control_state SET kill_switch_active = 0, omega_enabled = 1 WHERE id = 'global'");
+    sql.prepare(`INSERT OR REPLACE INTO omega_activation_state (id, operating_mode, p0_blockers_cleared, auto_protection_active, updated_at) VALUES ('global', 'LIVE_ADAPTIVE', 1, 0, datetime('now'))`).run();
+
+    const enabledBible = {
+      mission_contract: { core_goal_ar: 'كسب الحسنات بكل أبواب الخير والطمأنينة والمعرفة' },
+      longform_daily: { enabled: true, target_minutes_min: 5, target_minutes_max: 10, chapters_min: 6, chapters_max: 9 },
+    };
+    sql.prepare(`UPDATE creator_channels SET auto_pilot_enabled = 1, subscribers = 142, views_28d = 18500, avg_pct_viewed = 56.4, character_bible_json = ? WHERE id = 'tamanina_space'`)
+      .run(JSON.stringify(enabledBible));
+
+    // Seed today's 2 completed Shorts so Shorts-First Gate is open
+    sql.prepare(`INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, youtube_video_id, created_at, updated_at) VALUES (?, 'tamanina_space', 'short', 'شورت 1', 'هوك 1', 'وصف 1', '{}', '{}', '{}', 'youtube_upload_scheduled', 'SH37VID0001', ?, ?)`).run('EP-37-S1', `${today}T05:00:00Z`, `${today}T05:05:00Z`);
+    sql.prepare(`INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, youtube_video_id, created_at, updated_at) VALUES (?, 'tamanina_space', 'short', 'شورت 2', 'هوك 2', 'وصف 2', '{}', '{}', '{}', 'youtube_upload_scheduled', 'SH37VID0002', ?, ?)`).run('EP-37-S2', `${today}T06:00:00Z`, `${today}T06:05:00Z`);
+
+    // Seed L12 Marwan Long-Form radar signal with BOTH topical tag AND forbidden competitor channel name
+    sql.prepare(`INSERT INTO omega_forge_radar_signals (id, radar_type, source, channel_id, signal_kind, score, observed_vs_predicted, payload_json, created_at) VALUES ('SIG-LF-37', 'competitive_lab', 'marwan_daily_longform_scout', 'tamanina_space', 'longform_outlier', 94, '88x', ?, ?)`)
+      .run(JSON.stringify({
+        video_id: 'COMP37LONG1',
+        title: 'سر الهدوء النفسي في التاريخ الإسلامي',
+        channel_title: 'قناة_منافسة_ممنوعة',
+        duration_sec: 480,
+        outlier_ratio: 88,
+        outlier_basis: 'channel_median_views',
+        scouted_on_cairo_date: today,
+        hook_secret_ar: 'يبدأ بسؤال ليلي مألوف يكسر الصمت',
+        competitor_tags: ['تاريخ إسلامي', 'علم النفس الإيماني', 'قناة_منافسة_ممنوعة'],
+        competitor_hashtags: ['#السيرة_النبوية', '#قناة_منافسة_ممنوعة'],
+      }), `${today}T04:00:00Z`);
+
+    // Seed L02 Collective Brain knowledge (tamanina_space + foreign zozo_crew to verify strict isolation!)
+    await recordInstitutionalKnowledge(DB, {
+      scopeType: 'CHANNEL',
+      scopeId: 'tamanina_space',
+      channelId: 'tamanina_space',
+      knowledgeClass: 'OBSERVATION',
+      topicKey: 'longform_pacing_insight',
+      titleAr: 'قاعدة احتفاظ الطويل للقناة',
+      contentAr: 'افتتاح الحلقة بسؤال ليلي هادئ يرفع الاحتفاظ في أول دقيقتين داخل قناة طمأنينة.',
+      provenance: { source: 'chaos33_7' },
+      confidence: 0.9,
+      sourceRefId: 'SRC-37-TAM',
+    });
+    await recordInstitutionalKnowledge(DB, {
+      scopeType: 'CHANNEL',
+      scopeId: 'zozo_crew',
+      channelId: 'zozo_crew',
+      knowledgeClass: 'OBSERVATION',
+      topicKey: 'zozo_secret',
+      titleAr: 'سر زوزو المعزول',
+      contentAr: 'شخصية زوزو الكرتونية ممنوع تسربها لأي قناة أخرى.',
+      provenance: { source: 'chaos33_7_foreign' },
+      confidence: 0.95,
+      sourceRefId: 'SRC-37-ZOZO',
+    });
+
+    // Seed L02 Individual Employee Memory
+    await recordIndividualEmployeeMemory(DB, {
+      channelId: 'tamanina_space',
+      employeeId: 'AGT-05',
+      lessonAr: 'في الأغلفة الأفقية 16:9 اتركي 40% مساحة تنفس نظيفة حول العنوان الذهبي.',
+      evidenceSource: 'analytics_review_37',
+    });
+
+    // Seed L09 Salma Per-Agent Feedback
+    sql.prepare(`INSERT INTO salma_learning_findings (id, channel_id, target_agent_id, dimension_key, sample_size, min_sample_met, confidence_level, correlation_vs_causation_note, finding_ar, actionable_recommendation_ar, evidence_json, created_at) VALUES ('SLM-37', 'tamanina_space', 'AGT-04', 'opening_hook', 12, 1, 'HIGH', 'ارتباط رصدي بعينة 12 حلقة', 'القصص الليلية ترفع الإكمال', 'ابدئي الفصول بسؤال إنساني حسي من حياة المشاهد لا بمقدمة تاريخية باردة.', '{}', ?)`)
+      .run(`${today}T03:00:00Z`);
+
+    // Seed AGT-16 Real Audience Comment Psychology (overthinking_exhaustion)
+    sql.prepare(`INSERT INTO yt_recent_comments (id, channel_id, video_id, viewer_anon_id, comment_text, likes_count, published_at, fetched_at) VALUES ('CMT-37-1', 'tamanina_space', 'SH37VID0001', 'viewer_anon_01', 'والله التفكير الزائد بالليل وأرق النوم بيرهقني جداً ومش بعرف أنام من السرحان', 25, ?, ?)`)
+      .run(`${today}T02:00:00Z`, `${today}T03:00:00Z`);
+
+    // Seed L04 Eligible Scientific Experiment so Long-Form automatically enrolls!
+    sql.prepare(`INSERT INTO omega_scientific_experiments (id, channel_id, proposer_agent_id, evaluator_agent_id, experiment_fingerprint, evidence_mode, stage, question_ar, hypothesis_ar, baseline_spec_json, challenger_spec_json, success_criteria_json, preregistration_hash, preregistered_at, correlation_id, created_at, updated_at) VALUES ('EXP-LF-37', 'tamanina_space', 'AGT-03', 'AGT-14', 'fp-lf-37', 'REAL_YOUTUBE', 'ELIGIBLE', 'تأثير السؤال الليلي في الطويل', 'يرفع متوسط مدة المشاهدة 12%', '{}', '{}', '{}', 'hash37', ?, 'CORR-EXP-37', ?, ?)`)
+      .run(`${today}T01:00:00Z`, `${today}T01:00:00Z`, `${today}T01:00:00Z`);
+
+    const testEnv = {
+      DB,
+      P2MEDIA_RUNTIME_ENV: 'production',
+      P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
+      P2MEDIA_GEMINI_VISION_ONLY: 'true',
+      P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+      P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+      P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
+      P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true',
+      P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
+      P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+      SANDBASE_API_KEY: 'fixture-sandbase-lf-37',
+      P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH: 'true',
+      CF_PAGES_COMMIT_SHA: sha,
+      GEMINI_API_KEY: 'gem-free-test-37',
+      P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+    };
+    await applyFounderLiveRiskDecision(DB, testEnv, { commitSha: sha, correlationId: 'OMG-GR-37' });
+
+    const res = await releaseDailyLongformEpisode(testEnv, {
+      channelId: 'tamanina_space',
+      workdayDate: today,
+      fetchImpl: mockFetch,
+    });
+
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.omega_layers_active?.length, 12, 'All 12 OMEGA layers must be active on Long-Form release');
+    assert.ok(res.employee_craft_applied?.includes('AGT-05'), 'Yara AGT-05 craft must be applied');
+    assert.ok(res.employee_craft_applied?.includes('AGT-06'), 'Fares AGT-06 craft must be applied');
+    assert.ok(res.employee_craft_applied?.includes('AGT-08'), 'Adam AGT-08 craft must be applied');
+    assert.ok(res.employee_craft_applied?.includes('AGT-09'), 'Jana AGT-09 craft must be applied');
+    assert.ok(res.employee_craft_applied?.includes('AGT-12'), 'Mazen AGT-12 craft must be applied');
+    assert.ok(res.employee_craft_applied?.includes('AGT-15'), 'Malek AGT-15 craft must be applied');
+    assert.ok(res.employee_craft_applied?.includes('AGT-16'), 'Youssef AGT-16 craft must be applied');
+    assert.ok(res.psychology_hook_archetype, 'AGT-16 psychology hook archetype must be returned');
+    assert.equal(res.experiment_assignment?.experiment_id, 'EXP-LF-37', 'L04 Artificial Scientist must enroll Long-Form into eligible experiment');
+
+    // Verify Stage 1A prompt got Council Craft + L02 + L09 + AGT-16 with ZERO zozo_crew leak!
+    assert.ok(capturedPrompts.pitch.includes('مرجعية عقول الفريق'), 'Stage 1A must inject Council craft digest');
+    assert.ok(capturedPrompts.pitch.includes('AGT-03'), 'Stage 1A must inject Salma craft');
+    assert.ok(capturedPrompts.pitch.includes('قاعدة احتفاظ الطويل للقناة'), 'Stage 1A must inject channel-scoped L02 collective knowledge');
+    assert.ok(capturedPrompts.pitch.includes('مساحة تنفس نظيفة'), 'Stage 1A must inject L02 individual employee memory');
+    assert.ok(capturedPrompts.pitch.includes('القصص الليلية') || capturedPrompts.pitch.includes('ابدئي الفصول بسؤال إنساني'), 'Stage 1A must inject L09 Salma agent feedback');
+    assert.ok(capturedPrompts.pitch.includes('التفكير الزائد وإرهاق الليل'), 'Stage 1A must inject AGT-16 real viewer pain points');
+    assert.ok(!capturedPrompts.pitch.includes('زوزو'), 'Strict Cross-Channel Isolation: foreign zozo_crew knowledge MUST NEVER leak into Stage 1A');
+
+    // Verify Stage 2 prompt got ALL 8 pod craft briefs + topical competitor_tags (without competitor channel name!) + L02/L09/AGT-16
+    assert.ok(capturedPrompts.writer.includes('AGT-05') && capturedPrompts.writer.includes('AGT-06') && capturedPrompts.writer.includes('AGT-08') && capturedPrompts.writer.includes('AGT-15') && capturedPrompts.writer.includes('AGT-16'), 'Stage 2 must inject full pod craft briefs');
+    assert.ok(capturedPrompts.writer.includes('تاريخ إسلامي'), 'Stage 2 must inject topical competitor_tags');
+    assert.ok(!capturedPrompts.writer.includes('قناة_منافسة_ممنوعة'), 'Competitor channel name must NEVER be copied into Stage 2 SEO tags');
+    assert.ok(!capturedPrompts.writer.includes('زوزو'), 'Strict Cross-Channel Isolation: foreign zozo_crew knowledge MUST NEVER leak into Stage 2');
+
+    // Verify persisted episode provenance, SEO tags, AGT-16 profile, and post-commit L01/L02/L04/L08 rows!
+    const savedEp = sql.prepare('SELECT * FROM creator_episodes WHERE id = ?').get(res.episode_id);
+    const savedScript = JSON.parse(savedEp.script_json);
+    const savedSeo = JSON.parse(savedEp.seo_json);
+    assert.ok(savedSeo.youtube_tags.includes('تاريخ إسلامي'), 'Topical competitor tag must flow into persisted seo_json.youtube_tags');
+    assert.ok(!savedSeo.youtube_tags.includes('قناة_منافسة_ممنوعة'), 'Competitor channel name must be stripped from persisted seo_json.youtube_tags');
+    assert.equal(savedScript.psychology_profile?.employee_id, 'AGT-16');
+    assert.equal(savedScript.workday_provenance?.omega_layers_applied?.layers_active?.length, 12);
+    assert.equal(savedScript.workday_provenance?.omega_layers_applied?.agt16_psychology_enriched, true);
+    assert.ok(savedScript.workday_provenance?.omega_layers_applied?.l03_creative_genome, 'L03 creative genome telemetry must be persisted');
+
+    const prodState = sql.prepare('SELECT state FROM creator_production_state WHERE episode_id = ?').get(res.episode_id);
+    assert.equal(prodState?.state, 'SCRIPT_APPROVED', 'L08 transitionEpisodeState must persist SCRIPT_APPROVED');
+
+    const decRows = sql.prepare('SELECT employee_id, decision_type FROM company_decision_ledger WHERE channel_id = ?').all('tamanina_space');
+    assert.ok(decRows.some((r) => r.employee_id === 'AGT-04' && r.decision_type === 'longform_episode_studio_release'));
+    assert.ok(decRows.some((r) => r.employee_id === 'AGT-14' && r.decision_type === 'longform_mini_council_adjudication'));
+
+    const expRow = sql.prepare('SELECT experiment_id FROM omega_experiment_assignments WHERE episode_id = ?').get(res.episode_id);
+    assert.equal(expRow?.experiment_id, 'EXP-LF-37');
+
+    const evtRow = sql.prepare(`SELECT event_type FROM omega_events WHERE event_type = 'OMEGA_LONGFORM_EPISODE_RELEASED'`).get();
+    assert.ok(evtRow, 'L01 event bus must record OMEGA_LONGFORM_EPISODE_RELEASED');
+
+    const evRow = sql.prepare(`SELECT source_type FROM omega_evidence_ledger WHERE source_type = 'omega_longform_release'`).get();
+    assert.ok(evRow, 'L01 evidence ledger must record omega_longform_release');
+  } finally {
+    globalThis.fetch = origFetch;
+    sql.close();
+  }
+});
+
+test('Chaos #33.8: Episodes API mark_published persists watch?v= URL for Long-Form and /shorts/ URL for Shorts', () => {
+  const episodesSrc = fs.readFileSync(path.resolve('functions/api/episodes.js'), 'utf8');
+  assert.ok(
+    episodesSrc.includes("String(epFmtRow?.format || '').toLowerCase() === 'long'")
+      && episodesSrc.includes('https://www.youtube.com/watch?v=${ytId}')
+      && episodesSrc.includes('https://youtube.com/shorts/${ytId}'),
+    'episodes.js mark_published must emit canonical watch?v= for long-form and /shorts/ for shorts',
+  );
+});

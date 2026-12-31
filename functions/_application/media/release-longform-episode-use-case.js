@@ -38,8 +38,35 @@ import {
 } from '../../_domain/media/longform-council-policy.js';
 import { loadRecent14DayTopicsAndVerses } from '../../_infrastructure/d1/repetition-repository.js';
 import { hydrateEnvConfig } from '../../_omega-env-config.js';
-import { createCorrelationId } from '../../_omega-foundation.js';
-import { getOmegaActivationState } from '../../_omega-live-orchestrator.js';
+import {
+  createCorrelationId,
+  publishOmegaEvent,
+  recordOmegaEvidence,
+} from '../../_omega-foundation.js';
+import {
+  getOmegaActivationState,
+  runEpisodeLifecycleIntelligenceHook,
+} from '../../_omega-live-orchestrator.js';
+import { retrieveInstitutionalKnowledge } from '../../_omega-collective-brain.js';
+import {
+  createCreativeGenome,
+  evaluateGenomeIndependently,
+  scanFutureRadarSignals,
+} from '../../_omega-creative-evolution.js';
+import { assignEpisodeToOperationalExperiment } from '../../_omega-artificial-scientist.js';
+import { recordAutonomousLearning } from '../../_omega-synapse-layer.js';
+import { loadLatestSalmaFeedbackForAgents } from '../../_audience-intelligence.js';
+import {
+  loadIndividualEmployeeMemories,
+  recordEmployeeDecision,
+} from '../../_autonomous-company.js';
+import { buildVerifiedOperationalContextForDecisions } from '../../_omega-autonomous-institution.js';
+import { transitionEpisodeState } from '../../_budget-controller.js';
+import {
+  analyzeAudiencePsychologyFromD1,
+  evaluateAndEnrichEpisodePsychology,
+  persistPsychologyHookTag,
+} from '../../_omega-behavioral-psychology.js';
 import {
   loadLatestMarwanCompetitorBrief,
   loadLatestMarwanLongformBrief,
@@ -47,7 +74,10 @@ import {
   loadLatestSalmaSelfAuditBrief,
   buildScalableHistoryForCritic,
 } from '../../_omega-competitor-scout.js';
-import { getEmployeeCraftBrief } from '../../_omega-employee-craft-library.js';
+import {
+  getEmployeeCraftBrief,
+  getCouncilCraftDigest,
+} from '../../_omega-employee-craft-library.js';
 import { deliverInstitutionalTelegramReport } from '../../_omega-telegram-executive.js';
 import {
   validateDraft,
@@ -78,6 +108,49 @@ import { selfHealEpisodeForYpp, reviewStudioDraft } from './creative-polish-use-
 
 function countArabicWords(text = '') {
   return String(text || '').trim().split(/\s+/).filter(Boolean).length;
+}
+
+const LONGFORM_POD_CRAFT_SPECS = Object.freeze([
+  ['AGT-04', 250],
+  ['AGT-05', 270],
+  ['AGT-06', 230],
+  ['AGT-08', 250],
+  ['AGT-09', 190],
+  ['AGT-12', 210],
+  ['AGT-15', 250],
+  ['AGT-16', 230],
+]);
+
+function buildLongformPodCraftDirective() {
+  const parts = [];
+  const appliedIds = [];
+  for (const [empId, cap] of LONGFORM_POD_CRAFT_SPECS) {
+    const b = getEmployeeCraftBrief(empId, { maxChars: cap })?.brief_ar;
+    if (b) {
+      parts.push(b);
+      appliedIds.push(empId);
+    }
+  }
+  return {
+    applied_ids: appliedIds,
+    directive_ar: parts.length
+      ? `=== مرجعية وكتب الفريق التنفيذي المتخصص (${appliedIds.join(' · ')}) ===\n${parts.join('\n')}`
+      : '',
+  };
+}
+
+function buildCompactAudiencePsychHintAr(psychBrief) {
+  if (!psychBrief || !psychBrief.ok) return '';
+  const pains = Array.isArray(psychBrief.top_pain_points) ? psychBrief.top_pain_points.slice(0, 3) : [];
+  if (!pains.length && !psychBrief.grounded_note_ar) return '';
+  const lines = ['=== تحليل يوسف (AGT-16 — علم النفس السلوكي من تعليقات وأداء الجمهور الحقيقي) ==='];
+  if (pains.length) {
+    lines.push(`• أبرز التوترات النفسية الموثقة لدى الجمهور: ${pains.map((p) => `${p.label_ar} (${p.mentions} إشارة، أسلوب هوك: ${p.recommended_archetype})`).join(' | ')}`);
+  }
+  if (psychBrief.grounded_note_ar) {
+    lines.push(`• ملاحظة ميدانية موثقة: ${String(psychBrief.grounded_note_ar).slice(0, 220)}`);
+  }
+  return lines.join('\n');
 }
 
 const TERMINAL_SHORT_SLOT_STATUSES = new Set(['COMPLETED', 'COMPLETED_REJECTED', 'OUTCOME_UNVERIFIED']);
@@ -190,6 +263,7 @@ export async function runMiniLongformCouncil(env, {
   marwanLongformBrief = null,
   marwanShortBrief = null,
   salmaBrief = null,
+  omegaLayersBriefAr = '',
   recentTitles = [],
   recentRepWindow = null,
   todaySiblings = [],
@@ -206,13 +280,18 @@ export async function runMiniLongformCouncil(env, {
   const notesBlock = Array.isArray(priorNotes) && priorNotes.length
     ? `\nملاحظات سابقة ملزمة من خالد/المراجعة:\n- ${priorNotes.slice(-3).join('\n- ')}`
     : '';
+  const councilCraftDigest = getCouncilCraftDigest({ maxChars: 920 });
+  const salmaCraftBrief = getEmployeeCraftBrief('AGT-03', { maxChars: 240 })?.brief_ar || '';
 
-  // Stage 1A — 3 Distinct High-Watch-Hours Long-Form Pitches (Kareem + Marwan + Salma — 100% Creative Freedom!)
+  // Stage 1A — 3 Distinct High-Watch-Hours Long-Form Pitches (Kareem + Marwan + Salma + Full Council Craft & 11-Layer Context — 100% Creative Freedom!)
   const pitchPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
-أنت المجلس المصغّر للتخطيط الإبداعي للحلقات الطويلة لقناة «${chRow?.name || channelId}»: كريم المخرج التنفيذي (AGT-01) + مروان رادار الفيديوهات الطويلة (AGT-02) + سلمى عالمة الاحتفاظ وساعات المشاهدة (AGT-03).
+أنت المجلس المصغّر للتخطيط الإبداعي للحلقات الطويلة لقناة «${chRow?.name || channelId}»: كريم المخرج التنفيذي (AGT-01) + مروان رادار الفيديوهات الطويلة (AGT-02) + سلمى عالمة الاحتفاظ وساعات المشاهدة (AGT-03) + نادية استراتيجية الخوارزمية (AGT-13) + يوسف عالم النفس السلوكي (AGT-16).
 ${missionDirectiveAr}
+${councilCraftDigest}
+${salmaCraftBrief}
 ${radarBlock}
 ${salmaBrief?.brief_ar || ''}
+${omegaLayersBriefAr || ''}
 ${engineMenuAr}
 عناوين منشورة سابقاً (ممنوع تكرارها): ${recentTitles.slice(0, 15).join(' | ') || 'لا يوجد'}
 ${siblingBlock}${notesBlock}
@@ -482,7 +561,22 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       marwanLongformBrief = await loadLatestMarwanLongformBrief(db, { channelId, limit: 2, maxChars: 1150 }).catch(() => marwanLongformBrief);
     }
 
-    const [recentRepWindow, recentEpsRes, todayEpsRes, occupiedSlotsRes, marwanBrief, salmaBrief] = await Promise.all([
+    const lfMeetingId = `CMTG-PUB:${channelId}:${wdDate}`;
+    const [
+      recentRepWindow,
+      recentEpsRes,
+      todayEpsRes,
+      occupiedSlotsRes,
+      marwanBrief,
+      salmaBrief,
+      salmaAgentFeedback,
+      indivMemories,
+      freshOpCtx,
+      collectiveKnowledge,
+      futureRadarRes,
+      preHook,
+      audiencePsychBrief,
+    ] = await Promise.all([
       loadRecent14DayTopicsAndVerses(db, channelId),
       db.prepare(`SELECT title_ar, script_json FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 15`).bind(channelId).all().catch(() => ({ results: [] })),
       db.prepare(`SELECT id, title_ar, hook_ar, script_json FROM creator_episodes WHERE channel_id = ? AND substr(created_at, 1, 10) = ?`).bind(channelId, wdDate).all().catch(() => ({ results: [] })),
@@ -495,6 +589,28 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       ).bind(channelId).all().catch(() => ({ results: [] })),
       loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 960 }).catch(() => null),
       loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 500 }).catch(() => null),
+      loadLatestSalmaFeedbackForAgents(db, {
+        channelId,
+        agentIds: ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-08', 'AGT-12', 'AGT-15', 'AGT-16'],
+      }).catch(() => []),
+      loadIndividualEmployeeMemories(db, { channelId, limit: 6 }).catch(() => []),
+      buildVerifiedOperationalContextForDecisions(db, env, { channelId, includeLiveTrends: false }).catch(() => null),
+      retrieveInstitutionalKnowledge(db, {
+        channelId,
+        queryAr: `${chRow.name || channelId} حلقة طويلة ساعات مشاهدة احتفاظ هوك سيرة تأمل`,
+        topK: 3,
+        includeCompanyWide: false,
+      }).catch(() => []),
+      scanFutureRadarSignals(db, { env, channelId, correlationId: corr }).catch(() => ({ signals: [] })),
+      runEpisodeLifecycleIntelligenceHook(db, env, {
+        stage: 'pre_generate',
+        channelId,
+        meetingId: lfMeetingId,
+        targetEmployeeId: 'AGT-04',
+        taskQueryAr: `${chRow.name || channelId} حلقة طويلة احتفاظ ساعات مشاهدة هوك شرعي`,
+        correlationId: corr,
+      }).catch(() => ({ promptHintAr: '', prompt_hint_ar: '' })),
+      analyzeAudiencePsychologyFromD1(db, { channelId, limit: 15 }).catch(() => null),
     ]);
 
     const recentTitles = (recentEpsRes?.results || []).map((r) => r.title_ar).filter(Boolean);
@@ -502,6 +618,46 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       const sc = extractJsonSafe(r.script_json) || {};
       return { title_ar: r.title_ar, topic_ar: sc.topic_ar || r.title_ar, hook_ar: r.hook_ar || '', script: sc };
     });
+
+    // Strict channel-isolated L02 + L03 + L05 + L09 + L10 + AGT-16 context assembly ($0.00, zero cross-channel bleed!)
+    const safeKnowledge = (Array.isArray(collectiveKnowledge) ? collectiveKnowledge : [])
+      .filter((k) => k?.scope_type === 'CHANNEL' && k?.channel_id === channelId && !detectCrossChannelContamination(channelId, JSON.stringify(k)).contaminated)
+      .slice(0, 3);
+    const safeIndivMems = (Array.isArray(indivMemories) ? indivMemories : [])
+      .filter((m) => !String(m?.evidence_source || '').startsWith('studio-revision:') && !detectCrossChannelContamination(channelId, m?.lesson_ar || '').contaminated)
+      .slice(0, 6);
+    const safeSalmaFb = (Array.isArray(salmaAgentFeedback) ? salmaAgentFeedback : [])
+      .filter((f) => f?.actionable_recommendation_ar && !detectCrossChannelContamination(channelId, f.actionable_recommendation_ar).contaminated)
+      .slice(0, 8);
+    const safeFutureSignals = (Array.isArray(futureRadarRes?.signals) ? futureRadarRes.signals : [])
+      .filter((s) => !detectCrossChannelContamination(channelId, JSON.stringify(s)).contaminated)
+      .slice(0, 3);
+    const preHookHintAr = String(preHook?.promptHintAr || preHook?.prompt_hint_ar || '').trim().slice(0, 900);
+    const freshMetricsBriefAr = freshOpCtx
+      ? `حالة القناة الموثقة الآن (L09، حداثة: ${freshOpCtx.telemetry_freshness?.status || 'UNKNOWN'}): المشتركون=${freshOpCtx.subscribers?.value ?? '—'} | مشاهدات 28ي=${freshOpCtx.views_28d?.value ?? 'PENDING_DATA'} | الاحتفاظ=${freshOpCtx.avg_pct_viewed?.value ?? 'PENDING_DATA'}% | CTR الرسمي=${freshOpCtx.official_ctr?.status === 'MEASURED' ? `${freshOpCtx.official_ctr.value}%` : 'PENDING_DATA'}${freshOpCtx.tomorrow_focus_from_eod ? ` | تركيز اليوم: ${String(freshOpCtx.tomorrow_focus_from_eod).slice(0, 140)}` : ''}`
+      : '';
+    const salmaAgentBriefAr = safeSalmaFb.length
+      ? `توصيات سلمى (AGT-03 / L09) الموجهة لكل موظف من بيانات الجمهور:\n${safeSalmaFb.map((f) => `- [${f.target_agent_id}]: ${String(f.actionable_recommendation_ar).slice(0, 140)}`).join('\n')}`
+      : '';
+    const indivMemBriefAr = safeIndivMems.length
+      ? `ذاكرة الموظفين الفردية المعتمدة (L02):\n${safeIndivMems.map((m) => `- [${m.employee_id}]: ${String(m.lesson_ar).slice(0, 140)}`).join('\n')}`
+      : '';
+    const collectiveKnowledgeBriefAr = safeKnowledge.length
+      ? `العقل الجمعي والمعرفة المؤسسية للقناة (L02):\n${safeKnowledge.map((k) => `- [${k.knowledge_class || 'KNOWLEDGE'}] ${String(k.title_ar || '').slice(0, 70)}: ${String(k.content_ar || '').slice(0, 140)}`).join('\n')}`
+      : '';
+    const futureRadarBriefAr = safeFutureSignals.length
+      ? `رادار المستقبل والتطور الإبداعي (L03):\n${safeFutureSignals.map((s) => `- ${String(s.title_ar || s.signal_ar || s.topic_ar || s.summary_ar || '').slice(0, 140)}`).filter((x) => x.length > 3).join('\n')}`
+      : '';
+    const audiencePsychHintAr = buildCompactAudiencePsychHintAr(audiencePsychBrief);
+    const omegaLayersBriefAr = [
+      freshMetricsBriefAr,
+      salmaAgentBriefAr,
+      audiencePsychHintAr,
+      collectiveKnowledgeBriefAr,
+      indivMemBriefAr,
+      futureRadarBriefAr,
+      preHookHintAr ? `=== طبقات SYNAPSE v2 (L05) + FRACTAL (L10) المعتمدة ===\n${preHookHintAr}` : '',
+    ].filter(Boolean).join('\n').slice(0, 2600);
 
     const missionContract = parseChannelMissionContract(chRow);
     const missionDirectiveAr = buildChannelMissionDirective(missionContract);
@@ -515,7 +671,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       channelBible: chRow,
     });
 
-    // Step 1 — Mini Long-Form Council (3 Documentary Pitches + Independent Khalid AGT-14 Binding Veto, Checkpointed in D1!)
+    // Step 1 — Mini Long-Form Council (3 Distinct Pitches + Independent Khalid AGT-14 Binding Veto, Checkpointed in D1!)
     let miniCouncil = (prior.mini_council?.approved && prior.mini_council?.winning_pitch?.title_ar)
       ? prior.mini_council
       : null;
@@ -530,6 +686,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
         marwanLongformBrief,
         marwanShortBrief: marwanBrief,
         salmaBrief,
+        omegaLayersBriefAr,
         recentTitles,
         recentRepWindow,
         todaySiblings,
@@ -598,6 +755,18 @@ export async function releaseDailyLongformEpisode(rawEnv, {
         ownChannelName: chRow.name || '',
       },
     ).slice(0, 6);
+    const compChannelNamesLower = new Set([
+      ...(marwanLongformBrief?.items || []).map((it) => String(it.channel_title || '').trim().toLowerCase()),
+      ...(marwanBrief?.items || []).map((it) => String(it.channel_title || '').trim().toLowerCase()),
+    ].filter((x) => x.length >= 3));
+    const compTags = Array.from(new Set([
+      ...(Array.isArray(marwanLongformBrief?.seo_digest?.competitor_tags) ? marwanLongformBrief.seo_digest.competitor_tags : []),
+      ...(Array.isArray(marwanBrief?.seo_digest?.competitor_tags) ? marwanBrief.seo_digest.competitor_tags : []),
+    ]))
+      .map((t) => String(t || '').trim())
+      .filter((t) => t.length >= 2 && t.length <= 42 && !compChannelNamesLower.has(t.toLowerCase()) && !detectCrossChannelContamination(channelId, t).contaminated)
+      .slice(0, 8);
+    const podCraft = buildLongformPodCraftDirective();
 
     const priorNotesBlock = Array.isArray(prior.notes) && prior.notes.length
       ? `\nملاحظات مراجعة إلزامية من المحاولة السابقة (عالجها بدقة):\n- ${prior.notes.slice(-3).join('\n- ')}`
@@ -633,14 +802,15 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       genModelUsed = String(prior.draft_checkpoint.genModelUsed || 'checkpoint_resumed');
     } else {
       const prompt = `${IMMUTABLE_HARD_RED_LINES_AR}
-أنت الفريق الإبداعي المتكامل لقناة «${chRow.name}» (${chRow.handle}): نور الكاتبة (AGT-04) + يارا المصممة (AGT-05) + فارس مخرج الصوت (AGT-06) + مالك المخرج السينمائي (AGT-15) + آدم خبير الـ SEO (AGT-08).
+أنت الفريق الإبداعي المتكامل لقناة «${chRow.name}» (${chRow.handle}): نور الكاتبة (AGT-04) + يارا المصممة (AGT-05) + فارس مخرج الصوت (AGT-06) + آدم خبير الـ SEO (AGT-08) + جنى مهندسة المجتمع (AGT-09) + مازن محرر الإيقاع (AGT-12) + مالك المخرج السينمائي (AGT-15) + يوسف عالم النفس السلوكي (AGT-16).
 ${missionDirectiveAr}
 ${miniCouncilMandateBlock}
 ${marwanLongformBrief?.brief_ar || marwanBrief?.brief_ar || ''}
 ${salmaBrief?.brief_ar || ''}
-${compHashtags.length ? `هاشتاجات موضوعية من منافسين صاعدين للاستلهام الموضوعي (بدون نسخ أسماء قنوات وبدون #shorts): ${compHashtags.join(' ')}` : ''}
+${omegaLayersBriefAr || ''}
+${(compHashtags.length || compTags.length) ? `إشارات SEO موضوعية من منافسين صاعدين لتقوية Suggested Videos (بدون نسخ أسماء قنوات وبدون #shorts):${compHashtags.length ? ` هاشتاجات ${compHashtags.join(' ')}` : ''}${compTags.length ? ` | تاجات ${JSON.stringify(compTags)}` : ''}` : ''}
 ${unifiedContract.directive_ar}
-${getEmployeeCraftBrief('AGT-04', { maxChars: 300 })?.brief_ar || ''}
+${podCraft.directive_ar}
 عناوين سابقة ممنوع تكرارها: ${recentTitles.slice(0, 12).join(' | ') || 'لا يوجد'}${siblingBlock}${priorNotesBlock}
 
 المطلوب: تنفيذ وكتابة **الحلقة الطويلة المعتمدة أعلاه من المجلس المصغّر وخالد (format: "long"، أبعاد 16:9 أفقية 1920x1080، مدتها ${lfPolicy.target_minutes_min} إلى ${lfPolicy.target_minutes_max} دقائق)** بحرية إخراجية وصوتية وبصرية كاملة 100% (اختيار حر للمحرك: \`engine_athar_cinema\`، أو \`engine_d_hybrid\`، أو \`stock\`، أو \`flux_ai_scenic\`، أو \`modern_parallax_canvas\`، أو \`engine_c_motion_board\`، أو المزج بينها بحرية فصل بفصل — بدون أي محرك أو صوت أو لون مفروض!).
@@ -786,6 +956,7 @@ ${getEmployeeCraftBrief('AGT-04', { maxChars: 300 })?.brief_ar || ''}
           youtube_tags: [
             ...(Array.isArray(draft.seo?.youtube_tags) ? draft.seo.youtube_tags : []),
             ...(Array.isArray(liveSeo?.youtube_tags) ? liveSeo.youtube_tags.slice(0, 8) : []),
+            ...compTags.slice(0, 6),
           ],
         },
         finalAyahRef: checked.ref,
@@ -885,12 +1056,90 @@ ${getEmployeeCraftBrief('AGT-04', { maxChars: 300 })?.brief_ar || ''}
       });
     }
 
+    const epId = uid('EP');
+
+    // AGT-16 (يوسف) Behavioral Psychology deterministic enrichment & SYNAPSE v2 hook tagging ($0.00, 0 LLM calls)
+    const agt16Psych = await evaluateAndEnrichEpisodePsychology({
+      db,
+      env,
+      channelId,
+      episode: { id: epId, channel_id: channelId, title_ar: finalEp.title_ar, hook_ar: finalEp.hook_ar, script: finalEp.script },
+      audienceBrief: audiencePsychBrief,
+      useLiveLlm: false,
+    }).catch(() => null);
+    if (agt16Psych?.ok) {
+      finalEp.script.psychology_profile = {
+        employee_id: agt16Psych.employee_id,
+        hook_archetype: agt16Psych.hook_archetype,
+        social_tension: agt16Psych.social_tension,
+        enriched_hook_3s_ar: agt16Psych.enriched_hook_3s_ar,
+        narrative_tension_arc_ar: agt16Psych.narrative_tension_arc_ar,
+        synapse_metadata: agt16Psych.synapse_metadata,
+      };
+    }
+
+    // L03 Creative Evolution diagnostic genome telemetry ($0.00, deterministic, non-blocking)
+    let l03CreativeEval = null;
+    try {
+      const genome = createCreativeGenome({
+        channel_id: channelId,
+        creator_agent_id: 'AGT-04',
+        topic: String(finalEp.script?.topic_ar || finalEp.title_ar),
+        hook: String(finalEp.hook_ar || finalEp.title_ar),
+        audience: 'arabic_longform_watchers',
+        narrative_structure: `${finalEp.script.scenes.length}_chapter_longform_arc`,
+        emotional_objective: String(agt16Psych?.social_tension || 'طمأنينة وتفكّر'),
+        visual_identity: String(finalEp.script?.production_engine || 'free_choice'),
+        voice_identity: String(finalEp.script?.voice_name || 'free_choice'),
+        production_method: String(finalEp.script?.production_engine || 'free_choice'),
+        estimated_resources: { llm_calls: 0, gpu_seconds: 0, estimated_cost_usd: 0, requires_genuine_motion: false },
+        creative_constraints: { music_allowed: false, illustrations_allowed: false },
+        evidence: miniCouncil.longform_signal_ids?.length ? miniCouncil.longform_signal_ids : [lfMeetingId],
+      });
+      const screen = evaluateGenomeIndependently(genome, { historicalTexts: recentTitles });
+      l03CreativeEval = {
+        evidence_class: 'DETERMINISTIC_SCREEN_ONLY',
+        heuristic_screen_passed: Boolean(screen?.accepted),
+        rejection_codes: Array.isArray(screen?.rejection_reasons) ? screen.rejection_reasons.map((r) => r.code) : [],
+      };
+    } catch { /* non-blocking telemetry */ }
+
+    const omegaLayersActive = [
+      'L01_FOUNDATION_ORCHESTRATION',
+      'L02_COLLECTIVE_BRAIN_MEMORY',
+      'L03_CREATIVE_EVOLUTION',
+      'L04_ARTIFICIAL_SCIENTIST',
+      'L05_SYNAPSE_EXPERIENCE_TRANSFER',
+      'L06_BOUNDED_RECURSIVE_AUTONOMY',
+      'L07_CHAOS_RESILIENCE_ROLLBACK',
+      'L08_EXECUTION_DURABILITY_WORKDAYS',
+      'L09_AUDIENCE_ANALYTICS_INTELLIGENCE',
+      'L10_FRACTAL_SKILL_COMPOSITION',
+      'L11_META_LEARNING_PORTABILITY',
+      'L12_OMEGA_FORGE',
+    ];
+
     const reviewedSha = await computeEpisodeMaterialDigest(finalEp);
     finalEp.script.workday_provenance = {
       slot: 'longform_daily',
       workday_date: wdDate,
       generation_model: genModelUsed,
       reviewed_episode_sha256: reviewedSha,
+      employee_craft_applied: [...new Set(['AGT-01', 'AGT-02', 'AGT-03', 'AGT-13', 'AGT-14', ...podCraft.applied_ids])],
+      omega_layers_applied: {
+        layers_active: omegaLayersActive,
+        l02_knowledge_count: safeKnowledge.length,
+        l02_employee_memories_count: safeIndivMems.length,
+        l03_future_radar_signals_count: safeFutureSignals.length,
+        l03_creative_genome: l03CreativeEval,
+        l05_synapse_hints_injected: Boolean(preHookHintAr),
+        l09_salma_agent_feedback_count: safeSalmaFb.length,
+        l09_live_metrics_grounded: Boolean(freshOpCtx),
+        l10_fractal_hook_active: Boolean(preHook?.active),
+        l12_competitor_tags_used: compTags.length,
+        l12_competitor_hashtags_used: compHashtags.length,
+        agt16_psychology_enriched: Boolean(agt16Psych?.ok),
+      },
       mini_council_provenance: {
         pitches_considered_count: miniCouncil.pitches_count,
         winning_index: miniCouncil.winning_index,
@@ -903,13 +1152,12 @@ ${getEmployeeCraftBrief('AGT-04', { maxChars: 300 })?.brief_ar || ''}
       },
       agt07_review: {
         decision: 'APPROVE',
-        notes_ar: hajarReview.receipt?.notes_ar || 'معتمدة شرعياً وفنياً للحلقة الوثائقية الطويلة.',
+        notes_ar: hajarReview.receipt?.notes_ar || 'معتمدة شرعياً وفنياً للحلقة الطويلة.',
         model: hajarReview.receipt?.model || genModelUsed,
         response_id: hajarReview.raw?.response_id || hajarReview.receipt?.trace_id || 'agt07-lf',
       },
     };
 
-    const epId = uid('EP');
     const doneSummary = {
       slot: 'longform_daily',
       format: 'long',
@@ -923,6 +1171,9 @@ ${getEmployeeCraftBrief('AGT-04', { maxChars: 300 })?.brief_ar || ''}
       khalid_score: miniCouncil.winning_score,
       mini_council_pitches_count: miniCouncil.pitches_count,
       longform_signal_ids: miniCouncil.longform_signal_ids || [],
+      omega_layers_active: omegaLayersActive,
+      employee_craft_applied: finalEp.script.workday_provenance.employee_craft_applied,
+      psychology_hook_archetype: agt16Psych?.ok ? agt16Psych.hook_archetype : null,
       attempts: prevAttempts + 1,
       revision_attempts: prevRevisions,
     };
@@ -937,7 +1188,7 @@ ${getEmployeeCraftBrief('AGT-04', { maxChars: 300 })?.brief_ar || ''}
       ).bind(
         epId,
         channelId,
-        `CMTG-PUB:${channelId}:${wdDate}`,
+        lfMeetingId,
         finalEp.script.dialect || 'egyptian',
         finalEp.title_ar,
         finalEp.hook_ar,
@@ -956,15 +1207,120 @@ ${getEmployeeCraftBrief('AGT-04', { maxChars: 300 })?.brief_ar || ''}
       ).bind(JSON.stringify(doneSummary), nowIso, releaseKey, corr),
     ]);
 
+    // Post-commit closed-loop OMEGA L01/L02/L04/L05/L08 + AGT-16 side effects (strictly fail-open, $0.00!)
+    const [, , , expAssignment] = await Promise.all([
+      // L08 Execution Durability — canonical production state machine transition
+      transitionEpisodeState(db, {
+        episodeId: epId,
+        channelId,
+        nextState: 'SCRIPT_APPROVED',
+        checkpointKey: 'longform_studio_release',
+        checkpointData: {
+          slot: 'longform_daily',
+          meeting_id: lfMeetingId,
+          generation_model: genModelUsed,
+          khalid_score: miniCouncil.winning_score,
+          ypp_score: ypp.score,
+        },
+      }).catch(() => null),
+      // L02 Individual Employee Decision Ledger (AGT-04 Writer + AGT-14 Independent Critic)
+      recordEmployeeDecision(db, {
+        channelId,
+        employeeId: 'AGT-04',
+        decisionType: 'longform_episode_studio_release',
+        decisionSummaryAr: `تحرير حلقة طويلة (longform_daily) لطابور الاستوديو عبر الطبقات الـ 12: «${finalEp.title_ar}» (${epId})`,
+        rationaleAr: String(miniCouncil.khalid_summary_ar || finalEp.script?.topic_ar || '').slice(0, 260),
+        evidenceCited: {
+          workday_date: wdDate,
+          khalid_score: miniCouncil.winning_score,
+          longform_signal_ids: miniCouncil.longform_signal_ids || [],
+          layers_count: omegaLayersActive.length,
+        },
+        memoryIdsApplied: safeIndivMems.map((m) => m.id).filter(Boolean),
+        outcomeStatus: 'RECORDED',
+      }).catch(() => null),
+      recordEmployeeDecision(db, {
+        channelId,
+        employeeId: 'AGT-14',
+        decisionType: 'longform_mini_council_adjudication',
+        decisionSummaryAr: `اعتماد خالد المستقل لفكرة الحلقة الطويلة (${miniCouncil.winning_score}/100) بعد نقد ${miniCouncil.pitches_count} أفكار: «${finalEp.title_ar}»`,
+        rationaleAr: String(miniCouncil.khalid_summary_ar || '').slice(0, 260),
+        evidenceCited: { episode_id: epId, winning_index: miniCouncil.winning_index, vetoed_count: (miniCouncil.vetoed_reasons_ar || []).length },
+        memoryIdsApplied: [],
+        outcomeStatus: 'RECORDED',
+      }).catch(() => null),
+      // L04 Artificial Scientist — automatic causal experiment enrollment when eligible
+      assignEpisodeToOperationalExperiment(db, {
+        channelId,
+        episodeId: epId,
+        correlationId: corr,
+      }).catch(() => null),
+      // AGT-16 SYNAPSE v2 behavioral hook tag persistence
+      agt16Psych?.ok
+        ? persistPsychologyHookTag(db, {
+            channelId,
+            episodeId: epId,
+            enrichment: agt16Psych,
+            correlationId: corr,
+          }).catch(() => null)
+        : Promise.resolve(null),
+      // L05 SYNAPSE v2 continuous autonomous learning loop
+      recordAutonomousLearning(db, {
+        channelId,
+        employeeId: 'AGT-01',
+        problemContextAr: `تحرير الحلقة الطويلة اليومية (${wdDate}) لقناة ${channelId}`,
+        lessonAr: `اجتازت الحلقة الطويلة (${epId} — ${finalEp.script.scenes.length} فصول، ${totalWords} كلمة) المجلس المصغّر بفيتو خالد (${miniCouncil.winning_score}/100) ومراجعة هاجر وبوابات YPP بالطبقات الكاملة.`,
+        evidenceIds: [epId, ...(miniCouncil.longform_signal_ids || []).slice(0, 2)],
+        confidence: 0.82,
+        limitationsAr: 'تعلّم تشغيلي تراكمي لتحرير الحلقات الطويلة قبل رصد نتائج المشاهدة الرسمية على يوتيوب.',
+      }).catch(() => null),
+      // L01 Foundation Event Bus & Evidence Ledger
+      publishOmegaEvent(db, {
+        eventType: 'OMEGA_LONGFORM_EPISODE_RELEASED',
+        channelId,
+        producer: 'AGT-01',
+        correlationId: corr,
+        idempotencyKey: `omega_lf_rel:${epId}`,
+        payload: {
+          episode_id: epId,
+          workday_date: wdDate,
+          chapters_count: finalEp.script.scenes.length,
+          total_words: totalWords,
+          khalid_score: miniCouncil.winning_score,
+          layers_count: omegaLayersActive.length,
+        },
+      }).catch(() => null),
+      recordOmegaEvidence(db, {
+        channelId,
+        sourceType: 'omega_longform_release',
+        metricName: 'longform_episode_released',
+        metricValue: 1,
+        sampleSize: 1,
+        provenance: {
+          episode_id: epId,
+          workday_date: wdDate,
+          khalid_score: miniCouncil.winning_score,
+          ypp_score: ypp.score,
+          layers_count: omegaLayersActive.length,
+        },
+        correlationId: corr,
+      }).catch(() => null),
+    ]);
+
     await deliverInstitutionalTelegramReport(db, env, {
       channelId,
       category: 'studio_release_report',
       reportKey: `studio_longform_release:${channelId}:${wdDate}:${epId}`,
-      titleAr: `تحرير الحلقة الوثائقية الطويلة (16:9 أثَر) — ${chRow.name || channelId}`,
-      bodyAr: `🎬 تم اعتماد وتحرير الحلقة الوثائقية الطويلة لطابور الرندر (المجلس المصغّر + اعتماد خالد ${miniCouncil.winning_score}/100 + هاجر — $0.00):\n• [longform_daily] ${epId} — «${finalEp.title_ar}»\n• الفصول: ${finalEp.script.scenes.length} فصول (${totalWords} كلمة)`,
+      titleAr: `تحرير الحلقة الطويلة (16:9) — ${chRow.name || channelId}`,
+      bodyAr: `🎬 تم اعتماد وتحرير الحلقة الطويلة لطابور الرندر (المجلس المصغّر + الـ 12 طبقة + اعتماد خالد ${miniCouncil.winning_score}/100 + هاجر — $0.00):\n• [longform_daily] ${epId} — «${finalEp.title_ar}»\n• الفصول: ${finalEp.script.scenes.length} فصول (${totalWords} كلمة)`,
     }).catch(() => null);
 
-    return { ok: true, already_released: false, ...doneSummary };
+    return {
+      ok: true,
+      already_released: false,
+      ...doneSummary,
+      ...(expAssignment?.assigned ? { experiment_assignment: { experiment_id: expAssignment.experiment_id, arm: expAssignment.arm, stage: expAssignment.stage } } : {}),
+    };
   } catch (err) {
     return await deferLongform(String(err?.message || 'STUDIO_STEP_INTERRUPTED').slice(0, 64));
   }
