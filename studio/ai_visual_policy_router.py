@@ -28,8 +28,11 @@ How it works (Creative Sovereignty + Strict AI Boundary):
 
 from __future__ import annotations
 
+import json
+import os
 import re
-from typing import Any
+import urllib.request
+from typing import Any, Callable
 
 try:
     from studio.religious_content_guard import (
@@ -65,7 +68,7 @@ _METAPHOR_RULES: list[tuple[re.Pattern[str], str]] = [
         "serene sunlit mosque courtyard and woven prayer mat facing a carved stone arch bathed in warm golden dawn rays, floating dust motes, quiet spiritual sanctuary",
     ),
     (
-        re.compile(r"\b(?:tea|coffee|cup|mug|rain|window|home|room|cozy|desk|notebook|book|read|reading|study|kitchen)\b", re.I),
+        re.compile(r"\b(?:tea|coffee|cup|mug)\b", re.I),
         "warm steaming ceramic tea cup resting beside an open notebook on a wooden sill next to a rain-streaked glass window, cozy amber interior lamp glow, quiet cinematic still life",
     ),
     (
@@ -154,22 +157,111 @@ def reframe_prompt_to_symbolic_environment(prompt_en: str, *, mood_hint: str = "
 
 
 _LIVING_BEING_STRIP_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b(?:a\s+|an\s+|the\s+)?(?:warm\s+|elderly\s+|young\s+|modest\s+|egyptian\s+|arab\s+)*(?:human\s+|man'?s?\s+|woman'?s?\s+|person'?s?\s+|craftsman'?s?\s+)?(?:hand|hands|palm|palms|fingers?)\s+(?:gently\s+|softly\s+|warmly\s+)?(?:holding|gripping|lifting|pouring|touching|reaching\s+for|cradling)\b", re.I), ""),
+    (re.compile(r"\b(?:a\s+|an\s+|the\s+)?(?:warm\s+|elderly\s+|young\s+|modest\s+|egyptian\s+|arab\s+|weathered\s+)*(?:human\s+|man'?s?\s+|woman'?s?\s+|person'?s?\s+|craftsman'?s?\s+|carpenter'?s?\s+|artisan'?s?\s+|worker'?s?\s+)?(?:weathered\s+|aged\s+|gentle\s+|steady\s+)*(?:hand|hands|palm|palms|fingers?)\s+(?:gently\s+|softly\s+|warmly\s+|carefully\s+|slowly\s+)?(?:holding|gripping|lifting|pouring|touching|reaching\s+for|cradling|guiding|turning|cutting|carving|shaping|measuring|resting\s+on|working\s+on|placing|opening|closing)\b", re.I), ""),
     (re.compile(r"\b(?:a\s+|an\s+|the\s+)?(?:warm\s+|calm\s+|peaceful\s+|egyptian\s+|modest\s+)*(?:man'?s?\s+|person'?s?\s+|human\s+)?(?:chest|shoulders?|face|eyes|profile|silhouette)\s+(?:rising\s+and\s+falling\s+with\s+a\s+deep\s+breath|breathing\s+deeply|looking\s+out|gazing\s+at)\b", re.I), "soft sunlit morning breeze gently moving sheer linen curtains beside an open wooden window"),
-    (re.compile(r"\b(?:hand|hands|palm|palms|finger|fingers)\s+(?:gently\s+|softly\s+)?(?:adjusts?\s+grip|moves?|holds?|lifts?|touches?)\b", re.I), "warm gentle breeze drifts softly"),
+    (re.compile(r"\b(?:hand|hands|palm|palms|finger|fingers)\s+(?:gently\s+|softly\s+)?(?:adjusts?\s+grip|moves?|holds?|lifts?|touches?|guides?|turns?)\b", re.I), "warm gentle motion drifts softly"),
+    # Strip any residual isolated living-being noun phrase while preserving all physical objects/environment
+    (re.compile(r"\b(?:a\s+|an\s+|the\s+)?(?:elderly\s+|young\s+|modest\s+|egyptian\s+|arab\s+|weathered\s+)*(?:carpenter'?s?|craftsman'?s?|artisan'?s?|worker'?s?|man'?s?|woman'?s?|person'?s?|human'?s?)\s+(?:weathered\s+|aged\s+)?(?:hand|hands|palm|palms|fingers?|face|eyes|silhouette|body)\b", re.I), ""),
 ]
 
 
-def reframe_ai_video_object_focus(prompt_en: str, *, mood_hint: str = "") -> str:
-    """Surgically strips living-being mentions from an explicit `ai_video_gen` (Wan 2.2) prompt
-    so the team's exact hero physical object, lighting, and palette stay intact for AI video
-    synthesis — falling back to symbolic environmental metaphor only if living-being terms remain."""
+def ai_rewrite_prompt_inanimate_via_llm(
+    prompt_en: str,
+    *,
+    mood_hint: str = "",
+    llm_rewriter: Callable[[str], str] | None = None,
+) -> str:
+    """AI-native cinematographer rewriter (replaces brittle regex/template hijacking):
+    Asks Gemini Flash ($0.00 free tier, <600ms) to preserve 100% of the employee's exact physical
+    hero objects, workshop/setting, camera framing, lighting, and color palette while removing ONLY
+    human body parts/living beings — strictly forbidding inventing unrelated objects (e.g. tea cups).
+    Returns empty string cleanly when offline or if verification detects any residual living being."""
+    raw = str(prompt_en or "").strip()
+    if not raw:
+        return ""
+    if callable(llm_rewriter):
+        try:
+            out = str(llm_rewriter(raw) or "").strip()
+            if len(out) >= 18 and not detect_positive_living_beings_in_prompt(out)["has_living_beings"]:
+                return f"{out[:340]}, {AI_NO_LIVING_BEINGS_LOCK_EN}"
+        except Exception:
+            pass
+        return ""
+
+    # Live runtime only (never fires during offline tests without API keys)
+    keys = [
+        k.strip()
+        for k in (
+            os.environ.get("GEMINI_API_KEY_BACKUP", ""),
+            os.environ.get("GEMINI_API_KEY_BACKUP_2", ""),
+            os.environ.get("GEMINI_API_KEY", ""),
+        )
+        if k and k.strip() and not k.strip().startswith(("test", "gem-"))
+    ]
+    if not keys:
+        return ""
+
+    sys_prompt = (
+        "You are an expert AI cinematography prompt editor. Rewrite the user's English visual prompt "
+        "to preserve 100% of its exact physical hero objects, tools, setting, lighting, camera angle, "
+        "depth of field, and color palette, while removing ONLY any mention of humans, people, faces, "
+        "hands, fingers, silhouettes, animals, or birds (describe the inanimate objects/tools/environment in motion instead). "
+        "CRITICAL: NEVER replace the scene with unrelated clichés like tea cups, lanterns, or deserts that were NOT in the original prompt. "
+        "Return ONLY one concise English visual prompt (no markdown, no explanation).\n"
+        f"Original prompt: {raw}"
+        + (f"\nMood hint: {mood_hint}" if mood_hint else "")
+    )
+    payload = json.dumps({
+        "contents": [{"role": "user", "parts": [{"text": sys_prompt}]}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 180},
+    }).encode("utf-8")
+
+    for key in keys[:2]:
+        try:
+            req = urllib.request.Request(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent",
+                data=payload,
+                headers={"Content-Type": "application/json", "x-goog-api-key": key},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                if getattr(resp, "status", 200) != 200:
+                    continue
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                rewritten = " ".join(
+                    str(p.get("text") or "").strip() for p in parts if not p.get("thought") and p.get("text")
+                ).strip().strip('"\'`')
+                if len(rewritten) >= 18 and not detect_positive_living_beings_in_prompt(rewritten)["has_living_beings"]:
+                    return f"{rewritten[:340]}, {AI_NO_LIVING_BEINGS_LOCK_EN}"
+        except Exception:
+            continue
+    return ""
+
+
+def reframe_ai_video_object_focus(
+    prompt_en: str,
+    *,
+    mood_hint: str = "",
+    llm_rewriter: Callable[[str], str] | None = None,
+) -> str:
+    """AI-first object-preserving reframe for `ai_video_gen` (Wan 2.2) & inanimate AI art:
+    1) Uses Gemini Flash cinematographer rewriter (when available) to keep 100% of the employee's
+       exact workshop/tools/objects/palette while removing only human body parts.
+    2) Offline deterministic fallback removes only the living-being subject tokens cleanly,
+       NEVER hijacking a carpentry/workshop scene into a hardcoded tea cup!"""
     raw = str(prompt_en or "").strip()
     if not raw:
         return reframe_prompt_to_symbolic_environment(raw, mood_hint=mood_hint)
+
+    ai_rewritten = ai_rewrite_prompt_inanimate_via_llm(raw, mood_hint=mood_hint, llm_rewriter=llm_rewriter)
+    if ai_rewritten:
+        return ai_rewritten
+
     cleaned = raw
     for pat, repl in _LIVING_BEING_STRIP_PATTERNS:
         cleaned = pat.sub(repl, cleaned)
+    cleaned = re.sub(r"\s*:\s*,\s*", ": ", cleaned)
     cleaned = re.sub(r"\s*,\s*,+", ", ", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,.-")
     # Preserve original hero composition when surgical stripping removed ALL living beings cleanly
@@ -186,6 +278,7 @@ def route_ai_visual_prompt_smart(
     allow_stock_reroute: bool = True,
     episode_script: dict[str, Any] | None = None,
     mood_hint: str = "",
+    llm_rewriter: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     """Smart, non-intrusive visual policy router for AI synthesis boundaries.
 
@@ -231,7 +324,7 @@ def route_ai_visual_prompt_smart(
 
     purpose_norm = str(purpose or "scene").strip().lower()
     if purpose_norm == "ai_video_gen":
-        object_focused = reframe_ai_video_object_focus(raw, mood_hint=mood_hint)
+        object_focused = reframe_ai_video_object_focus(raw, mood_hint=mood_hint, llm_rewriter=llm_rewriter)
         return {
             "policy": "SMART_AI_LIVING_BEINGS_ROUTER",
             "enforced": True,
@@ -243,7 +336,10 @@ def route_ai_visual_prompt_smart(
             "matched_terms": scan["matched_terms"],
         }
 
-    reframed = reframe_prompt_to_symbolic_environment(raw, mood_hint=mood_hint)
+    # For thumbnails/scenes needing AI fallback, try AI-native object-preserving rewrite first when live
+    # so unrelated templates (like tea cups) NEVER override the employee's exact subject!
+    ai_reframed = ai_rewrite_prompt_inanimate_via_llm(raw, mood_hint=mood_hint, llm_rewriter=llm_rewriter)
+    reframed = ai_reframed or reframe_prompt_to_symbolic_environment(raw, mood_hint=mood_hint)
     if purpose_norm in ("scene", "thumbnail") and allow_stock_reroute:
         # Preserve the employee's exact creative visual subject via real-camera licensed media first;
         # keep `reframed_ai_prompt_en` ONLY as last-resort fallback if stock lookup is unavailable.

@@ -816,6 +816,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
    • في AYAH_ANCHORED فقط، اختر reciter_edition من ar.alafasy أو ar.husary أو ar.minshawi على مستوى script ومشهد التلاوة مع locked_voice=VERIFIED_HUMAN_RECITER_ONLY. ضع رقمها الدقيق فقط في \`surah_ayah_ref\` و\`is_quran_recitation: true\` و\`voiceover: ""\` (الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن نهائياً!).
    • ممنوع أي حديث ضعيف أو غير موثّق، ممنوع الفتاوى الخلافية أو الشبهات أو التنجيم أو الطائفية.
    • صفر موسيقى (\`music_allowed: false\`)، والالتزام بضابط الحشمة الشرعية (\`POLICY_RELIGIOUS_MODESTY_GUARD\`): يُسمح بالمشاهد السينمائية الطبيعية شاملة الرجال والأشخاص والظلال والطيور والحيوانات والطبيعة، ويُمنع فقط الصور غير المحتشمة أو النساء غير المحجبات.
+   • شفافية أدوات التصوير (كي يخرج مشهدك 100% كما صممته دون أي تعديل تلقائي): إذا كان المشهد يتطلب ظهور إنسان أو يد محتشم اختر \`visual_source: "stock_footage"\` (لقطة كاميرا حقيقية مرخّصة)؛ وعند اختيار \`ai_video_gen\` أو \`flux_ai_scenic\` أو \`thumbnail_flux_prompt_en\` صِف الأشياء والأدوات والبيئة والضوء فقط بدون ذكر أي يد أو إنسان لتخرج لقطتك كما كتبتها 100%.
    • ممنوع تماماً ذكر أي شخصيات أو عبارات تخص أي قناة أخرى.`;
 
     const siblingSlotTopicAr = slot === 'secondary'

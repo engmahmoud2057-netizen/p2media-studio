@@ -34,7 +34,7 @@ const METAPHOR_RULES = [
     'serene sunlit mosque courtyard and woven prayer mat facing a carved stone arch bathed in warm golden dawn rays, floating dust motes, quiet spiritual sanctuary',
   ],
   [
-    /\b(?:tea|coffee|cup|mug|rain|window|home|room|cozy|desk|notebook|book|read|reading|study|kitchen)\b/i,
+    /\b(?:tea|coffee|cup|mug)\b/i,
     'warm steaming ceramic tea cup resting beside an open notebook on a wooden sill next to a rain-streaked glass window, cozy amber interior lamp glow, quiet cinematic still life',
   ],
   [
@@ -77,8 +77,21 @@ export function detectPositiveLivingBeingsInPrompt(promptText = '') {
   return { has_living_beings: matched.length > 0, matched_terms: matched };
 }
 
+const OBJECT_FOCUS_STRIP_PATTERNS = [
+  /\b(?:a\s+|an\s+|the\s+)?(?:warm\s+|elderly\s+|young\s+|modest\s+|egyptian\s+|arab\s+|weathered\s+)*(?:human\s+|man'?s?\s+|woman'?s?\s+|person'?s?\s+|craftsman'?s?\s+|carpenter'?s?\s+|artisan'?s?\s+|worker'?s?\s+)?(?:weathered\s+|aged\s+|gentle\s+|steady\s+)*(?:hand|hands|palm|palms|fingers?)\s+(?:gently\s+|softly\s+|warmly\s+|carefully\s+|slowly\s+)?(?:holding|gripping|lifting|pouring|touching|reaching\s+for|cradling|guiding|turning|cutting|carving|shaping|measuring|resting\s+on|working\s+on|placing|opening|closing)\b/gi,
+  /\b(?:a\s+|an\s+|the\s+)?(?:elderly\s+|young\s+|modest\s+|egyptian\s+|arab\s+|weathered\s+)*(?:carpenter'?s?|craftsman'?s?|artisan'?s?|worker'?s?|man'?s?|woman'?s?|person'?s?|human'?s?)\s+(?:weathered\s+|aged\s+)?(?:hand|hands|palm|palms|fingers?|face|eyes|silhouette|body)\b/gi,
+];
+
 export function reframePromptToSymbolicEnvironment(promptText = '') {
   const raw = String(promptText || '').trim();
+  let cleaned = raw;
+  for (const pat of OBJECT_FOCUS_STRIP_PATTERNS) {
+    cleaned = cleaned.replace(pat, '');
+  }
+  cleaned = cleaned.replace(/\s*:\s*,\s*/g, ': ').replace(/\s*,\s*,+/g, ', ').replace(/\s{2,}/g, ' ').replace(/^[\s,.-]+|[\s,.-]+$/g, '');
+  if (cleaned.length >= 18 && !detectPositiveLivingBeingsInPrompt(cleaned).has_living_beings) {
+    return `${cleaned.slice(0, 360)}, ${AI_NO_LIVING_BEINGS_LOCK_EN}`;
+  }
   const moods = [...new Set([...raw.matchAll(MOOD_TOKENS_RE)].map((m) => String(m[0] || '').trim().toLowerCase()))].slice(0, 4);
   const moodSuffix = moods.length ? `, ${moods.join(', ')}` : '';
   for (const [re, metaphor] of METAPHOR_RULES) {

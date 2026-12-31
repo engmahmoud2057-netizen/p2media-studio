@@ -46,3 +46,16 @@ test('Smart AI Living-Beings Policy (JS Domain #3): zozo_crew stays 100% unrestr
   assert.equal(res.reframed, false);
   assert.equal(res.prompt_en, 'calico cat sitting on cozy Cairo kitchen counter');
 });
+
+test('Smart AI Living-Beings Policy (JS Domain #4): carpentry workshop with window and hands preserves workshop+saw and NEVER hijacks to tea cup', () => {
+  const res = sanitizeAiVisualPromptForChannel(
+    "Cinematic close-up inside a warm Egyptian carpentry workshop: a carpenter's weathered hands guiding a wooden plank through a circular saw near a sunlit window",
+    { channelId: 'tamanina_space', isScenicOnly: true },
+  );
+  assert.equal(res.enforced, true);
+  assert.equal(res.reframed, true);
+  assert.match(res.prompt_en, /carpentry workshop/i);
+  assert.match(res.prompt_en, /circular saw/i);
+  assert.doesNotMatch(res.prompt_en, /tea cup/i);
+  assert.equal(detectPositiveLivingBeingsInPrompt(res.prompt_en).has_living_beings, false);
+});

@@ -121,6 +121,44 @@ class TestSmartAiVisualPolicyRouter(unittest.TestCase):
         post_scan = detect_positive_living_beings_in_prompt(res["prompt_en"])
         self.assertFalse(post_scan["has_living_beings"], f"Reframed Wan 2.2 prompt leaked living being: {post_scan}")
 
+    def test_carpentry_workshop_with_window_and_hands_never_becomes_tea_cup(self):
+        original = (
+            "Cinematic close-up inside a warm Egyptian carpentry workshop: "
+            "a carpenter's weathered hands guiding a wooden plank through a circular saw, "
+            "sawdust flying in a shaft of golden afternoon light from a window"
+        )
+        # 1) Live AI Cinematographer Rewriter path (injected deterministic stub)
+        res_ai = route_ai_visual_prompt_smart(
+            original,
+            channel_id="tamanina_space",
+            purpose="ai_video_gen",
+            allow_stock_reroute=False,
+            llm_rewriter=lambda _p: (
+                "Cinematic close-up inside a warm Egyptian carpentry workshop: "
+                "a wooden plank sliding past a spinning circular saw blade, golden sawdust dancing "
+                "in a sunlit shaft from a dusty workshop window"
+            ),
+        )
+        self.assertEqual(res_ai["action"], "REFRAME_AI_VIDEO_OBJECT_FOCUS")
+        self.assertIn("carpentry workshop", res_ai["prompt_en"].lower())
+        self.assertIn("circular saw", res_ai["prompt_en"].lower())
+        self.assertNotIn("tea cup", res_ai["prompt_en"].lower())
+        self.assertFalse(detect_positive_living_beings_in_prompt(res_ai["prompt_en"])["has_living_beings"])
+
+        # 2) Offline fallback path (no API key): must STILL preserve carpentry workshop + saw + window, NEVER tea cup!
+        res_offline = route_ai_visual_prompt_smart(
+            original,
+            channel_id="tamanina_space",
+            purpose="ai_video_gen",
+            allow_stock_reroute=False,
+        )
+        self.assertEqual(res_offline["action"], "REFRAME_AI_VIDEO_OBJECT_FOCUS")
+        self.assertIn("carpentry workshop", res_offline["prompt_en"].lower())
+        self.assertIn("wooden plank", res_offline["prompt_en"].lower())
+        self.assertIn("circular saw", res_offline["prompt_en"].lower())
+        self.assertNotIn("tea cup", res_offline["prompt_en"].lower())
+        self.assertFalse(detect_positive_living_beings_in_prompt(res_offline["prompt_en"])["has_living_beings"])
+
 
 if __name__ == "__main__":
     unittest.main()

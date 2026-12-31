@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { detectSameDaySiblingWorldCollision } from '../functions/_domain/context/scoped-context-projector.js';
+import { detect14DayMeetingRepetition } from '../functions/_domain/media/repetition-and-scripture-policy.js';
 import { releaseEpisodesFromCompletedWorkday } from '../functions/_application/media/release-workday-episodes.js';
 import { cairoNow } from '../functions/_creator-core.js';
 
@@ -326,4 +327,41 @@ test('Chaos #32.2: Reverse-order sibling guard — when secondary (EP-0A41701E) 
     globalThis.fetch = origFetch;
     sql.close();
   }
+});
+
+test('Chaos #32.3: Generic Arabic discourse stems (حقيقة/موقف/قصة) never cause false DUPLICATE_FOCAL_CONCEPT_SAME_DAY blocks while real focal concepts still block', () => {
+  const distinctSameDay = detect14DayMeetingRepetition(
+    {
+      today_primary_slot: {
+        topic_ar: 'مكالمة أب في زحمة اليوم تكشف حقيقة جبر الخاطر وبر الوالدين',
+        hook_ar: 'مكالمة تلات ثواني… جبرت خاطر أبويا',
+        verse_mode: 'REFLECTION_ONLY',
+      },
+      today_secondary_slot: {
+        topic_ar: 'خطأ غير مقصود في ورشة نجارة يكشف حقيقة عن الرزق',
+        hook_ar: 'القطعة اللي اتقصت غلط… طلعت أرزق من المظبوطة',
+        verse_mode: 'REFLECTION_ONLY',
+      },
+    },
+    { verses: [], topics: [] },
+  );
+  assert.equal(distinctSameDay.repeated, false, `Generic stem "حقيقة" must NOT false-block distinct episode: ${JSON.stringify(distinctSameDay)}`);
+
+  const sameCarpentryFocal = detect14DayMeetingRepetition(
+    {
+      today_primary_slot: {
+        topic_ar: 'حكاية ورشة نجارة ثانية ومسطرة خشب',
+        hook_ar: 'الورشة والنجارة',
+        verse_mode: 'REFLECTION_ONLY',
+      },
+      today_secondary_slot: {
+        topic_ar: 'خطأ في ورشة نجارة يكشف بركة العمل',
+        hook_ar: 'القطعة اللي اتقصت غلط',
+        verse_mode: 'REFLECTION_ONLY',
+      },
+    },
+    { verses: [], topics: [] },
+  );
+  assert.equal(sameCarpentryFocal.repeated, true, `Real focal concept "نجاره/ورشه" MUST still block same-day duplicate: ${JSON.stringify(sameCarpentryFocal)}`);
+  assert.ok(sameCarpentryFocal.reasons.some((r) => r.startsWith('DUPLICATE_FOCAL_CONCEPT_SAME_DAY:')));
 });
