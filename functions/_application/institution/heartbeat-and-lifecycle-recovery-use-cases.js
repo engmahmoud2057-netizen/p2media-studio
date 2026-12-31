@@ -3,7 +3,7 @@
  * ========================================================================================
  */
 
-import { eligibleStudioRevision } from "../../_studio-remediation.js";
+import { eligibleStudioRevision, PERSISTENT_TRANSIENT_MAX_ATTEMPTS } from "../../_studio-remediation.js";
 import { cairoNow, extractJsonSafe, uid } from "../../_creator-core.js";
 import { hydrateEnvConfig } from "../../_omega-env-config.js";
 import {
@@ -246,7 +246,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
           const deployTag = String(env?.CF_PAGES_COMMIT_SHA || '').slice(0, 7);
           for (const slot of slots) {
             const recoveryKey = [channelId, effectiveDate, slot, wdKind, deployTag].filter(Boolean).join(':');
-            if (await claimRecovery(db, recoveryKey, Date.now(), { maxAttempts: 24, baseBackoffMs: 900000, maxBackoffMs: 3600000 }).catch(() => false)) {
+            if (await claimRecovery(db, recoveryKey, Date.now(), { maxAttempts: PERSISTENT_TRANSIENT_MAX_ATTEMPTS, baseBackoffMs: 900000, maxBackoffMs: 3600000 }).catch(() => false)) {
               allowed.push(slot);
               // Give 1 slot per heartbeat the full ~102s request budget across SandBase -> Gemini -> Workers AI.
               if (recoveryOnly) break;

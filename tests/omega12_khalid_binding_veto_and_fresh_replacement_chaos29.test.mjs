@@ -51,7 +51,7 @@ test('Chaos #29.2: revisionCode covers ALL ANTI_REPETITION_BLOCKED sub-reasons (
     revisionCode({ code: 'ANTI_REPETITION_BLOCKED', reasons: ['DUPLICATE_THEME_AXIS_SAME_DAY:heart_peace_and_dua'], revision_attempts: 1 }),
     'ANTI_REPETITION_BLOCKED',
   );
-  assert.equal(MAX_REVISIONS, 10, 'Content revision retry cap must be 10');
+  assert.equal(MAX_REVISIONS, 100, 'Content revision retry cap must be 100');
   assert.equal(
     revisionCode({ code: 'ANTI_REPETITION_BLOCKED', reasons: ['DUPLICATE_FOCAL_CONCEPT_SAME_DAY:نفس'], revision_attempts: 3 }),
     'ANTI_REPETITION_BLOCKED',

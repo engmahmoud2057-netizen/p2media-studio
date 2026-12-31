@@ -390,9 +390,14 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
   const queue = [...new Set(activeSlots)];
   const reqCtx = requestContext();
   const deadline = Math.min(Date.now() + 103000, reqCtx ? reqCtx.start + 102000 : Infinity);
+  // Protect live Cloudflare Worker subrequest budgets: execute at most 3 in-process revision retries per HTTP request,
+  // handing remaining revisions (up to MAX_REVISIONS=100 total) cleanly to subsequent heartbeats via D1 FAILED_RETRYABLE.
+  const perCallRevisionCap = reqCtx ? 3 : MAX_REVISIONS;
+  const perSlotCallCount = new Map();
   const blocked=new Set(),cooldowns=new Map();
   for (const slot of queue) {
     if (Date.now()>=deadline-10000) break;
+    perSlotCallCount.set(slot, (perSlotCallCount.get(slot) || 0) + 1);
     let replacement=decisions[slot]==='REJECT_IDEA';
     if (decisions[slot]==='HARD_HOLD') {
       const holdInfo = extractSlotHoldDetails([...(wdJson.history || []), ...completedTasks], slot, { workdayId: wdJson.workday_id || null });
@@ -537,8 +542,9 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       if (rejectedPayload && env.P2MEDIA_RUNTIME_ENV==='production') batch.push(rejectedDraft(db,releaseKey,corr,channelId,flight.attempt,rejectedPayload,payload.code,result.notes,payload.reasons));
       const [saved] = await db.batch(batch);
       if (saved?.meta?.changes!==1) throw new Error('REVISION_FENCE_LOST');
-      if (retry && !persistentDefer) queue.push(slot);
-      else released.push({ok:false,slot,rejected:!persistentDefer,retryable:persistentDefer,...payload,...(!persistentDefer?{error:result.error}:{}),attempts:result.attempts ?? (state?.attempts || 0)});
+      const canContinueInThisCall = (perSlotCallCount.get(slot) || 0) < perCallRevisionCap;
+      if (retry && !persistentDefer && canContinueInThisCall) queue.push(slot);
+      else released.push({ok:false,slot,rejected:!(retry || persistentDefer),retryable:Boolean(retry || persistentDefer),...payload,...(!(retry || persistentDefer)?{error:result.error}:{}),attempts:result.attempts ?? (state?.attempts || 0)});
     };
     // Fence each costly handoff and keep the owner alive during long provider waits.
     let pending=null, lost=false, step='prepare';
