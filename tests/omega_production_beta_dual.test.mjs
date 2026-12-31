@@ -370,7 +370,7 @@ for (const recoverStale of [false,true]) test((recoverStale ? 'Heartbeat renewal
     await t.test('D1 rejected slot → full AGT-07 revision → free choice → approval or sealed third refusal', async () => {
       const {DEEPSEEK_SANDBASE_FREE_MODEL_ID:model,DEEPSEEK_SANDBASE_MODELS_URL:models,DEEPSEEK_SANDBASE_CHAT_URL:chat} =
         await import('../functions/_omega-dual-intelligence.js');
-      const {writerContext,verseChoice} = await import('../functions/_studio-remediation.js');
+      const {writerContext,verseChoice,MAX_REVISIONS} = await import('../functions/_studio-remediation.js');
       const {parseValidSurahAyahRef:parse} = await import('../functions/api/meeting.js');
       assert.equal(parse('114:7'),null);
       assert.equal(parse('65:13'),null);
@@ -439,15 +439,15 @@ for (const recoverStale of [false,true]) test((recoverStale ? 'Heartbeat renewal
       }
       if (!recoverStale) {
         const stopped=await release('secondary');
-        assert.equal(stopped.released[0].error.attempts,3);
+        assert.equal(stopped.released[0].error.attempts,MAX_REVISIONS);
         assert.equal(stopped.released[0].error.terminal,true);
-        assert.equal(reviews,5);
+        assert.equal(reviews,2+MAX_REVISIONS);
       } else {
         const {reapStaleIdempotencyLocks,recoverAutonomousDailyProductionLifecycle} =
           await import('../functions/_omega-autonomous-institution.js');
         const {renewStudioLock,eligibleStudioRevision}=await import('../functions/_studio-remediation.js');
         const key='studio-workday-release:tamanina_space:'+cairo.date+':secondary';
-        const stale={slot:'secondary',attempts:2,notes:['prior literal note'],references:['9:51'],
+        const stale={slot:'secondary',attempts:MAX_REVISIONS-1,notes:['prior literal note'],references:['9:51'],
           initial_rejection:{code:'ANTI_REPETITION_BLOCKED',reasons:['REPEATED_VERSE_14D:secondary:65:3']}};
         const now=Date.now();
         sql.prepare("UPDATE omega_idempotency_keys SET status='IN_PROGRESS',correlation_id='old',updated_at=?,response_json=? WHERE idempotency_key=?")
@@ -458,7 +458,7 @@ for (const recoverStale of [false,true]) test((recoverStale ? 'Heartbeat renewal
         assert.equal(read().status,'IN_PROGRESS');
         await reapStaleIdempotencyLocks(DB,{nowMs:now+26*60000});
         assert.equal(read().status,'ABANDONED_STALE_LOCK');
-        assert.equal(eligibleStudioRevision(read().status,{...stale,attempts:3},'secondary'),false);
+        assert.equal(eligibleStudioRevision(read().status,{...stale,attempts:MAX_REVISIONS},'secondary'),false);
         assert.equal(eligibleStudioRevision(read().status,{...stale,episode_id:'EP-1'},'secondary'),false);
         let picked;
         await recoverAutonomousDailyProductionLifecycle(opts,{channelId:'tamanina_space',triggerSlot:'cloudflare_heartbeat',
@@ -466,11 +466,11 @@ for (const recoverStale of [false,true]) test((recoverStale ? 'Heartbeat renewal
         assert.ok(picked?.slots.includes('secondary'));
         const stopped=await releaseEpisodesFromCompletedWorkday(opts,picked);
         const terminal=stopped.released.find(r=>r.slot==='secondary');
-        assert.equal(terminal.error.attempts,3);
+        assert.equal(terminal.error.attempts,MAX_REVISIONS);
         assert.equal(terminal.error.terminal,true);
         assert.equal(reviews,3);
         assert.match(prompts.at(-1),/prior literal note/);
-        assert.match(prompts.at(-1),/REVISION_ATTEMPT=3/);
+        assert.match(prompts.at(-1),new RegExp(`REVISION_ATTEMPT=${MAX_REVISIONS}`));
         await assert.rejects(renewStudioLock(DB,key,'old'),/REVISION_FENCE_LOST/);
         assert.equal(read().status,'COMPLETED_REJECTED');
       }

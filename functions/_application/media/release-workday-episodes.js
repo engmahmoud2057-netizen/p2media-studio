@@ -585,10 +585,19 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     }
     const effTopic = handoff.topic_resolution.effective_topic_ar;
     const specialistBriefAr = handoff.specialist_brief_ar;
-    const khalidVetoNotes = unappliedKhalidSlotVeto
+    const khalidWriterVetoNotes = unappliedKhalidSlotVeto
       ? [`توجيه إلزامي من الناقد خالد (AGT-14) للخانة ${slot === 'secondary' ? 'الثانية (secondary)' : 'الأولى (primary)'} — الفكرة الأولية («${String(originalSlot.topic_ar || '').slice(0, 80)}») مرفوضة للتكرار؛ ابتكري فكرة وموضوعاً وعنواناً جديدين تماماً بعيداً عنها وطبّقي الجزء الخاص بالخانة ${slot === 'secondary' ? 'الثانية' : 'الأولى'} فقط: ${String(khalidReview?.critique_ar || '').slice(0, 650)} | ${String(khalidReview?.revision_guidance_ar || '').slice(0, 650)}`]
       : [];
-    const slotReviewNotes = [...new Set([...(state?.notes || reviews), ...khalidVetoNotes, ...handoff.reviewer_handoff_notes])];
+    const khalidReviewerCheckNotes = unappliedKhalidSlotVeto
+      ? [`معيار مراجعة هاجر (AGT-07) للخانة الواحدة (${slot} فقط — هذه المسودة تمثّل حلقة واحدة بديلة للخانة ${slot} فقط وليست الحلقتين معاً!): الفكرة الصباحية المرفوضة («${String(originalSlot.topic_ar || '').slice(0, 80)}») تم استبدالها بالفعل بهذه المسودة. تحققي فقط من: (1) أن المسودة المرفقة موضوعها وعنوانها مختلفان فعلاً عن الفكرة المرفوضة؛ (2) سلامة الضوابط الشرعية والحشمة وصفر موسيقى وصحة التلاوة إن وُجدت؛ (3) تطابق العنوان والمحتوى لسياسات YPP. إذا تحققت هذه الشروط اعتمدي الحلقة (APPROVE) فوراً ولا ترفضيها بحجة قرار خالد القديم أو لعدم احتوائها على الخانة الأخرى.`]
+      : [];
+    const isStaleKhalidDualSlotConfusionNote = (n) => /لا يمثل الحلتين الجديدتين|القرار إلزامي من الناقد خالد|توجيه إلزامي من الناقد خالد/i.test(String(n || ''));
+    const priorReviewNotesClean = replacement
+      ? (Array.isArray(state?.notes) ? state.notes : []).filter((n) => !isStaleKhalidDualSlotConfusionNote(n))
+      : (state?.notes || reviews);
+    const slotReviewNotes = replacement
+      ? [...new Set([...khalidReviewerCheckNotes, ...priorReviewNotesClean])]
+      : [...new Set([...priorReviewNotesClean, ...khalidReviewerCheckNotes, ...handoff.reviewer_handoff_notes])];
 
     // Phase 3 Genuine Autonomous Release Adjudication (never hardcode approval=true, never bypass failed/unverified mandatory reviews!)
     const preGate = evaluateAutonomousWorkdayReleaseDecision({
@@ -626,7 +635,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     const proposal = verseChoice(channelId,mtgSlot,parseValidSurahAyahRef);
     const recentRepWindow = await loadRecent14DayTopicsAndVerses(db, channelId, wdDate, { excludeMeetingId:effectiveMeetingId, forEpisodeRelease:true });
     if (!state) {
-      if (replacement) {await reject({status:'REJECT_IDEA',code:'REJECT_IDEA'}, khalidVetoNotes);continue;}
+      if (replacement) {await reject({status:'REJECT_IDEA',code:'REJECT_IDEA'}, khalidWriterVetoNotes);continue;}
       if (proposal.error) {
         await reject({status:proposal.error,code:proposal.error});
         continue;
@@ -642,7 +651,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       }
     }
     const lessonIds=[];
-    const writerNotes = [...new Set([...(state?.notes || reviews), ...khalidVetoNotes])];
+    const writerNotes = [...new Set([...priorReviewNotesClean, ...khalidWriterVetoNotes])];
     const brief = await writerContext(db,channelId,wdDate,recentRepWindow,writerNotes,state?.attempts,lessonIds)
       +(versePolicy(channelId)==='OPTIONAL'?'\nCouncil lock: REFLECTION_ONLY or only the council-authorized reference if present: '+JSON.stringify(originalSlot.surah_ayah_ref||null):'');
     const effMode = String(mtgSlot?.motion_mode || '').trim();

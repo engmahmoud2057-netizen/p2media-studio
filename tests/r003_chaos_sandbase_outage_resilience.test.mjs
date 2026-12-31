@@ -696,8 +696,9 @@ test('Chaos #9: WRITER_CONTEXT_LIMIT auto-recovers safely (without reopening HAR
     false,
     'HARD_HOLD must NEVER reopen',
   );
+  const { MAX_REVISIONS: studioMaxRev } = await import('../functions/_studio-remediation.js');
   assert.equal(
-    eligibleStudioRevision('COMPLETED_REJECTED', { ...stuckPrior, attempts: 3 }, 'primary', { allowPersistentTransient: true }),
+    eligibleStudioRevision('COMPLETED_REJECTED', { ...stuckPrior, attempts: studioMaxRev }, 'primary', { allowPersistentTransient: true }),
     false,
     'Exhausted attempts must NEVER reopen',
   );

@@ -35,7 +35,7 @@ function makeSqliteD1() {
   return { sql, DB };
 }
 import {studioCall,checkpoint,deferStudioStep,retryDelay} from '../functions/_studio-flight.js';
-import {eligibleStudioRevision,resumeData,writerContext,planVerdicts,validateDraft,lessonStatement} from '../functions/_studio-remediation.js';
+import {eligibleStudioRevision,resumeData,writerContext,planVerdicts,validateDraft,lessonStatement,MAX_REVISIONS} from '../functions/_studio-remediation.js';
 import {releasePolicy,pullReserve,checkBeforeStudio} from '../functions/_studio-reserve.js';
 import {parseValidSurahAyahRef as parse,loadRecent14DayTopicsAndVerses,detect14DayMeetingRepetition} from '../functions/api/meeting.js';
 import {cairoNow,extractJsonSafe} from '../functions/_creator-core.js';
@@ -133,7 +133,7 @@ test('05 recovered stale lease only eligible before terminal cap',async()=>{
   sql.exec("UPDATE omega_idempotency_keys SET updated_at=datetime('now','-27 minutes')");
   await reapStaleIdempotencyLocks(db);
   assert.equal(read().status,'ABANDONED_STALE_LOCK');
-  for (const n of [1,2,3,4]) assert.equal(eligibleStudioRevision(read().status,{slot,code:'STUDIO_STEP_INTERRUPTED',attempts:n},slot),n<3);
+  for (const n of [1,2,MAX_REVISIONS-1,MAX_REVISIONS,MAX_REVISIONS+1]) assert.equal(eligibleStudioRevision(read().status,{slot,code:'STUDIO_STEP_INTERRUPTED',attempts:n},slot),n<MAX_REVISIONS);
 });
 test('06 canonical reference repaired only from supplied unambiguous fields',async()=>{
   for (const ref of ['009:051','سورة ٩ آية ٥١','٩：٥١']){
@@ -361,10 +361,10 @@ test('single reset cron window and non-publishing atomic claim restore READY',as
   assert.equal(now,midnight+180000);assert.equal(mock.mock.callCount(),1);
 });
 
-test('third attempt can resume saved review once without replaying its writer',()=>{
-  const prior={slot,attempts:3,failure:'REVIEW_DEFERRED',checkpoint:{draft:{text:'draft'},episode:{},resumeCount:0}};
+test('final revision attempt can resume saved review once without replaying its writer',()=>{
+  const prior={slot,attempts:MAX_REVISIONS,failure:'REVIEW_DEFERRED',checkpoint:{draft:{text:'draft'},episode:{},resumeCount:0}};
   assert.ok(eligibleStudioRevision('RETRYABLE_ERROR',prior,slot));
-  assert.equal(resumeData(prior,slot,[]).attempts,3);
+  assert.equal(resumeData(prior,slot,[]).attempts,MAX_REVISIONS);
   delete prior.checkpoint.draft;
   assert.equal(eligibleStudioRevision('RETRYABLE_ERROR',prior,slot),false);
 });
@@ -534,30 +534,30 @@ test('claimRecovery scales exponential backoff and allows persistent attempts up
 });
 
 test('eligibleStudioRevision retries transient provider errors past 3 in persistent mode while keeping hard blocks closed',async()=>{
-  const {eligibleStudioRevision,PERSISTENT_TRANSIENT_MAX_ATTEMPTS}=await import('../functions/_studio-remediation.js');
+  const {eligibleStudioRevision,PERSISTENT_TRANSIENT_MAX_ATTEMPTS,MAX_REVISIONS}=await import('../functions/_studio-remediation.js');
   const past=Date.now()-1000;
-  const transientPrior={slot:'primary',attempts:4,failure:'PROVIDER_HTTP_503',retryAt:past,error:{terminal:true,code:'PROVIDER_HTTP_503'}};
-  // Default (non-persistent) mode keeps strict MAX_REVISIONS=3 and respects error.terminal
+  const transientPrior={slot:'primary',attempts:MAX_REVISIONS+1,failure:'PROVIDER_HTTP_503',retryAt:past,error:{terminal:true,code:'PROVIDER_HTTP_503'}};
+  // Default (non-persistent) mode keeps strict MAX_REVISIONS and respects error.terminal
   assert.equal(eligibleStudioRevision('RETRYABLE_ERROR',transientPrior,'primary'),false);
   // Persistent mode retries transient errors up to cap across RETRYABLE_*/FAILED_RETRYABLE/ABANDONED_STALE_LOCK
   for (const code of ['PROVIDER_HTTP_503','LLM_CALL_TIMEOUT','LLM_CALL_FAILED','WORKDAY_EPISODE_GENERATION_UNVERIFIED']) {
-    const prior={slot:'primary',attempts:5,failure:code,code,retryAt:past};
+    const prior={slot:'primary',attempts:MAX_REVISIONS+2,failure:code,code,retryAt:past};
     assert.equal(eligibleStudioRevision('RETRYABLE_ERROR',prior,'primary',{allowPersistentTransient:true}),true);
     assert.equal(eligibleStudioRevision('FAILED_RETRYABLE',prior,'primary',{allowPersistentTransient:true}),true);
   }
   // Future retryAt must wait
-  assert.equal(eligibleStudioRevision('RETRYABLE_TIMEOUT',{slot:'primary',attempts:4,failure:'LLM_CALL_TIMEOUT',retryAt:Date.now()+60000},'primary',{allowPersistentTransient:true}),false);
+  assert.equal(eligibleStudioRevision('RETRYABLE_TIMEOUT',{slot:'primary',attempts:MAX_REVISIONS+1,failure:'LLM_CALL_TIMEOUT',retryAt:Date.now()+60000},'primary',{allowPersistentTransient:true}),false);
   // Cap stops at PERSISTENT_TRANSIENT_MAX_ATTEMPTS
   assert.equal(eligibleStudioRevision('RETRYABLE_ERROR',{slot:'primary',attempts:PERSISTENT_TRANSIENT_MAX_ATTEMPTS,failure:'PROVIDER_HTTP_503',retryAt:past},'primary',{allowPersistentTransient:true}),false);
   // Already-settled COMPLETED_REJECTED is never reopened
-  assert.equal(eligibleStudioRevision('COMPLETED_REJECTED',{slot:'primary',attempts:3,failure:'PROVIDER_HTTP_503',retryAt:past},'primary',{allowPersistentTransient:true}),false);
+  assert.equal(eligibleStudioRevision('COMPLETED_REJECTED',{slot:'primary',attempts:MAX_REVISIONS,failure:'PROVIDER_HTTP_503',retryAt:past},'primary',{allowPersistentTransient:true}),false);
   // Hard blocks & committed episodes remain strictly fail-closed even on attempt 1
   for (const hard of ['PROVIDER_HTTP_402','BILLING_BLOCKED','DEEPSEEK_PAID_ROUTE_BLOCKED','HARD_HOLD','HOLD_DAY','POLICY_QURAN_TTS_FORBIDDEN','POLICY_RELIGIOUS_MODESTY_GUARD','CREATIVE_POD_REJECTED','INVALID_PROVIDER_PAYLOAD']) {
     assert.equal(eligibleStudioRevision('FAILED_RETRYABLE',{slot:'primary',attempts:1,code:hard,failure:hard,retryAt:past},'primary',{allowPersistentTransient:true}),false,hard);
   }
-  // Policy/creative revision codes stay capped at MAX_REVISIONS=3 (never extended to 12 by persistent transient mode)
+  // Policy/creative revision codes stay capped at MAX_REVISIONS (never extended to 24 by persistent transient mode)
   for (const rev of ['SHARIA_REVIEW_REJECTED','ANTI_REPETITION_BLOCKED','COUNCIL_AYAH_LOCK','REJECT_IDEA']) {
-    assert.equal(eligibleStudioRevision('FAILED_RETRYABLE',{slot:'primary',attempts:3,code:rev,failure:rev,retryAt:past},'primary',{allowPersistentTransient:true}),false,rev);
+    assert.equal(eligibleStudioRevision('FAILED_RETRYABLE',{slot:'primary',attempts:MAX_REVISIONS,code:rev,failure:rev,retryAt:past},'primary',{allowPersistentTransient:true}),false,rev);
   }
   assert.equal(eligibleStudioRevision('RETRYABLE_ERROR',{slot:'primary',attempts:1,episode_id:'EP-DONE',failure:'PROVIDER_HTTP_503',retryAt:past},'primary',{allowPersistentTransient:true}),false);
 });

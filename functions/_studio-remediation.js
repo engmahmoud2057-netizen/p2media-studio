@@ -27,7 +27,7 @@ export function verseChoice(channel, item, parse) {
 }
 
 // The release claim owns the retry budget. A completed episode is never reopened.
-export const MAX_REVISIONS = 3;
+export const MAX_REVISIONS = 10;
 
 function effectiveRevisionAttempts(record) {
   return Number.isInteger(record?.revision_attempts)
