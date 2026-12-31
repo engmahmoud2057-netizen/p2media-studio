@@ -315,6 +315,7 @@ test('Architecture Fitness #7 (Institutional Governance & Employee Creative Sove
     ['.cursor/rules/01-clean-architecture-and-solid.mdc', /Onion Rule/i],
     ['.cursor/rules/02-employee-creative-sovereignty.mdc', /Yara/i],
     ['.cursor/rules/03-safety-isolation-and-delivery.mdc', /POLICY_QURAN_TTS_FORBIDDEN/],
+    ['.cursor/rules/04-context-engineering-and-agent-contracts.mdc', /responseSchema|Context Engineering/i],
   ];
   for (const [rel, pattern] of requiredRules) {
     const abs = path.join(REPO_ROOT, rel);

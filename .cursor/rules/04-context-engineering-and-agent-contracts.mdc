@@ -1,0 +1,27 @@
+---
+description: Modern Context Engineering, Typed Agent Contracts, Constrained Decoding, and Neural Semantic Memory rules (zero blind truncation)
+alwaysApply: true
+---
+
+# Context Engineering & Modern Agent Contracts
+
+Apply modern Context Engineering (Anthropic, Google ADK, LangGraph) across every agent handoff, memory read/write, and critic/QA loop:
+
+- **Zero Blind Semantic Truncation:** Never `.slice(0, N)` serialized JSON (`JSON.stringify(...).slice(...)`), multi-slot directives, or memory rules mid-sentence. Hard char caps are valid ONLY at external transport boundaries (Telegram 4096, FLUX 1900, error logs). For LLM context, use **item-level budgeted selection** (select top-K whole items by relevance + recency) or structured compaction.
+- **Typed Per-Slot Blackboard & Scoped Projection:** Store multi-slot state (`primary`, `secondary`, `claimed_world`, `style_lock`, `banned_motifs[]`) as explicit per-slot typed JSON objects in D1. Pass each agent ONLY its scoped typed slice — never concatenated raw transcripts or merged multi-slot strings.
+- **Free Thinking + Constrained JSON Outputs (`responseSchema`):** Separate reasoning from formatting: keep creative/critical deliberation free in the model's thinking channel, and enforce handoff schemas with native `responseSchema` / `json_schema` (graceful fallback to `responseMimeType: 'application/json'` + strict schema validator) instead of prose-only `"return JSON"` prompts.
+- **Real Neural Embeddings (`$0.00`) over Char N-Grams:** Do not rely solely on `char_ngram_v1` or keyword overlap for duplicate detection or memory retrieval. Prefer multilingual neural embeddings (`env.AI` `@cf/baai/bge-m3`, backup `gemini-embedding-001`, zero-I/O offline fallback `char_ngram_v1`) with cosine similarity gates to catch paraphrased duplicates across slots and 500+ episode archives.
+- **Artifact-by-Reference & Prompt Cache Hygiene:** Persist bulky transcripts/audits in D1 by `id`; pass compact typed pointers (`id`, `key_facts[]`, `banned_motifs[]`) and fetch details via tools on demand. Always place **immutable static prefixes first** (persona, craft rules, policies) and **dynamic run state last** to preserve prefix caching and prevent Lost-in-the-Middle.
+
+```javascript
+// ❌ BAD: merged multi-slot string + blind mid-sentence/mid-JSON slicing
+const guidance = String(parsed.revision_guidance_ar || '').slice(0, 260);
+const ctx = JSON.stringify(roleContext).slice(0, 1400);
+
+// ✅ GOOD: typed per-slot responseSchema + item-level scoped projection
+const slotContract = {
+  primary: { verdict: parsed.slots.primary.verdict, guidance_ar: parsed.slots.primary.guidance_ar, banned_motifs: parsed.slots.primary.banned_motifs },
+  secondary: { verdict: parsed.slots.secondary.verdict, guidance_ar: parsed.slots.secondary.guidance_ar, banned_motifs: parsed.slots.secondary.banned_motifs },
+};
+const ctx = projectScopedContext(roleContext, { maxItems: 6, dropWholeItemsOnly: true });
+```

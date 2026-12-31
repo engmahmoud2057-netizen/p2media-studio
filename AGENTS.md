@@ -41,6 +41,16 @@ P2Media's 16 autonomous employees (Kareem `AGT-01`, Marwan `AGT-02`, Salma `AGT-
 
 ---
 
+## 3.5 Context Engineering, Typed Agent Contracts & Anti-Truncation Laws (`.cursor/rules/04-context-engineering-and-agent-contracts.mdc`)
+
+- **Always Prefer Modern Context Engineering Over Blind `.slice(0, N)`:** Never slice serialized JSON (`JSON.stringify(...).slice(...)`), merge two slots' directives into one flat string, or cut agent memory/critique mid-sentence. Hard length caps apply ONLY at external transport/API ceilings (Telegram, FLUX, DB error previews); inside agent prompts, use **item-level budgeted selection** (top-K whole items by relevance + recency) or structured compaction.
+- **Typed Per-Slot Blackboard + Scoped Projection:** Persist multi-slot deliberation and checkpoints (`primary`, `secondary`, `claimed_world`, `style_lock`, `banned_motifs[]`) in typed per-slot JSON state and project ONLY the relevant slot slice to each downstream agent.
+- **Free Thinking + Constrained Structured Output (`responseSchema`):** Keep reasoning/creativity unboxed in the thinking channel, and enforce structured agent-to-agent handoffs via native `responseSchema` / `json_schema` (with graceful fallback to `responseMimeType: 'application/json'` + validator).
+- **Neural Semantic Memory & Dedup (`$0.00`):** Upgrade semantic matching beyond `char_ngram_v1` using multilingual neural embeddings (`env.AI` `@cf/baai/bge-m3`, backup `gemini-embedding-001`, offline deterministic fallback `char_ngram_v1`) to catch paraphrased duplicates and scale retrieval cleanly across 500+ episodes.
+- **Artifact-by-Reference & Prompt Cache Hygiene:** Pass compact typed pointers (`id`, `key_facts[]`, `banned_motifs[]`) instead of raw bulky dumps, and keep **static prefixes first / dynamic run state last** to preserve prefix caching and avoid Context Rot.
+
+---
+
 ## 4. Safety, Isolation, State Integrity & Zero-Spend Laws
 
 - **Hard Red Lines (Immutable):**
