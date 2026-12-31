@@ -4368,6 +4368,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "bg_hex": str(s.get("bg_hex") or bg_hex),
                 "accent_hex": str(s.get("accent_hex") or accent_hex),
                 "text_hex": str(s.get("text_hex") or palette.get("text") or ""),
+                "headline_text_hex": str(s.get("headline_text_hex") or sc.get("headline_text_hex") or ""),
+                "caption_text_hex": str(s.get("caption_text_hex") or sc.get("caption_text_hex") or ""),
                 "metrics": s.get("metrics") if isinstance(s.get("metrics"), list) else (sc.get("metrics") if isinstance(sc.get("metrics"), list) else []),
                 "steps": s.get("steps") if isinstance(s.get("steps"), list) else (sc.get("steps") if isinstance(sc.get("steps"), list) else []),
                 "nodes": s.get("nodes") if isinstance(s.get("nodes"), list) else (sc.get("nodes") if isinstance(sc.get("nodes"), list) else []),
@@ -4388,7 +4390,15 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 eng_res = run_registered_scene_engine(
                     scene_spec["custom_engine_id"],
                     scene_spec,
-                    {"channel_id": ch_id, "accent_hex": accent_hex, "bg_hex": bg_hex, "width": vid_w, "height": vid_h},
+                    {
+                        "channel_id": ch_id,
+                        "accent_hex": accent_hex,
+                        "bg_hex": bg_hex,
+                        "text_hex": str(scene_spec.get("headline_text_hex") or scene_spec.get("text_hex") or palette["text"]),
+                        "font_name": str(scene_spec.get("font_family") or ep_font_family or ""),
+                        "width": vid_w,
+                        "height": vid_h,
+                    },
                 )
                 if eng_res.get("ok"):
                     if eng_res.get("custom_scene_html"):
@@ -4534,6 +4544,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     "map_waypoints": s.get("map_waypoints") if isinstance(s.get("map_waypoints"), list) else [],
                     "bg_hex": str(scene_spec.get("bg_hex") or bg_hex),
                     "accent_hex": str(scene_spec.get("accent_hex") or accent_hex),
+                    "text_hex": str(scene_spec.get("headline_text_hex") or scene_spec.get("text_hex") or palette["text"]),
+                    "font_name": str(scene_spec.get("font_family") or ep_font_family or ""),
                 }
                 if raw_subs:
                     hydrated_subs: list[dict[str, Any]] = []
@@ -4577,9 +4589,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         "duration_sec": dur_s,
                         "audio_path": str(wav_p),
                         "output_mp4_path": str(seg_mp4),
-                        "brand_ar": str(sc.get("series_brand_ar") or ("مساحة طمأنينة" if ch_id == "tamanina_space" else "")),
+                        "brand_ar": str(sc.get("series_brand_ar") or "").strip(),
                         "bg_hex": athar_payload["bg_hex"],
                         "accent_hex": athar_payload["accent_hex"],
+                        "text_hex": athar_payload["text_hex"],
+                        "font_name": athar_payload["font_name"],
                     },
                 )
                 if ath_res.get("ok") and seg_mp4.exists() and seg_mp4.stat().st_size > 5_000:
@@ -5094,6 +5108,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     thumb_text_pos = str(sc.get("thumbnail_text_position") or "").strip().lower() or None
     thumb_text_align = str(sc.get("thumbnail_text_align") or "").strip().lower() or None
     thumb_hsize = sc.get("thumbnail_headline_size_px")
+    thumb_text_hex = str(sc.get("thumbnail_text_hex") or palette.get("text") or "#FFFFFF").strip()
     try:
         render_tamanina_viral_thumbnail_jpg(
             headline_ar=viral_headline,
@@ -5101,7 +5116,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             channel_name_ar=channel_badge_ar,
             accent_hex=accent_hex,
             bg_hex=bg_hex,
-            text_hex=str(palette.get("text") or "#FFFFFF"),
+            text_hex=thumb_text_hex,
             bg_image_path=raw_frame_jpg if raw_frame_jpg.exists() else None,
             output_jpg=thumb_jpg,
             width=thumb_w,
@@ -5275,7 +5290,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         channel_name_ar=channel_badge_ar,
                         accent_hex=accent_hex,
                         bg_hex=bg_hex,
-                        text_hex=str(palette.get("text") or "#FFFFFF"),
+                        text_hex=thumb_text_hex,
                         bg_image_path=raw_frame_jpg if raw_frame_jpg.exists() else None,
                         output_jpg=thumb_jpg,
                         width=thumb_w,
@@ -5449,7 +5464,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 channel_name_ar=channel_badge_ar,
                 accent_hex=accent_hex,
                 bg_hex=bg_hex,
-                text_hex=str(palette.get("text") or "#FFFFFF"),
+                text_hex=thumb_text_hex,
                 bg_image_path=raw_frame_jpg if raw_frame_jpg.exists() else None,
                 output_jpg=thumb_jpg,
                 width=thumb_w,

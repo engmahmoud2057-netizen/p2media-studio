@@ -268,6 +268,80 @@ class TestVisualAndVoiceFreedomContracts(unittest.TestCase):
         self.assertNotIn('("🤍 صلِّ على النبي ﷺ" if (idx == len(raw_scenes) - 1', render_src)
         self.assertNotIn("show_badge = bool(sc.get(\"thumbnail_show_badge\")) if \"thumbnail_show_badge\" in sc else (not is_modern_minimal)", render_src)
         self.assertIn("text_position=thumb_text_pos", render_src)
+        self.assertIn("text_hex=thumb_text_hex", render_src)
+
+    def test_custom_font_colors_propagate_with_zero_hardcoded_white_override(self):
+        # 1) Video overlay (_build_overlay_html_for_scene) MUST apply custom text_hex & caption_text_hex
+        ov_html = _build_overlay_html_for_scene({
+            "headline_ar": "عنوان ذهبي",
+            "body_ar": "كابشن فيروزي",
+            "text_hex": "#F4C95D",
+            "headline_text_hex": "#F4C95D",
+            "caption_text_hex": "#5EEAD4",
+            "accent_hex": "#C98A4B",
+        })
+        self.assertIn("color:#F4C95D", ov_html)
+        self.assertIn("color:#5EEAD4", ov_html)
+        self.assertNotIn("color:#FFFFFF", ov_html)
+
+        # 2) Motion board scene (_render_scene_html) MUST apply custom text_hex & caption_text_hex (never #ffffff!)
+        sc_html = _render_scene_html({
+            "mode": "arabic_kinetic_typography",
+            "duration_sec": 4.0,
+            "eyebrow_ar": "",
+            "headline_ar": "عنوان ملون",
+            "body_ar": "نص بلون عنبري",
+            "citation_ar": "",
+            "accent_hex": "#38BDF8",
+            "bg_hex": "#0B1622",
+            "text_hex": "#FDE047",
+            "caption_text_hex": "#FB923C",
+            "graphic_style": "editorial_luxury",
+        }, 1080, 1920, 0.5)
+        self.assertIn("color:#FDE047", sc_html)
+        self.assertIn("color:#FB923C", sc_html)
+        self.assertNotIn("color:#ffffff", sc_html)
+
+        # 3) Zero leftover hardcoded white text color literals in engine_c_motion_board.py & engines/registry.py!
+        import re as _re
+        for rel_path in (
+            REPO_ROOT / "studio" / "engine_c_motion_board.py",
+            REPO_ROOT / "studio" / "engines" / "registry.py",
+        ):
+            src_txt = rel_path.read_text(encoding="utf-8")
+            leftovers = _re.findall(r"color\s*:\s*#(?:fff|ffffff|f8fafc|f1f5f9|e2e8f0|cbd5e1)\b", src_txt, flags=_re.I)
+            self.assertEqual(leftovers, [], f"Found leftover hardcoded white/light font colors in {rel_path.name}: {leftovers}")
+
+        # 4) Builtin parallax engine honors Yara's headline_text_hex and 16:9 dimensions
+        from studio.engines.registry import run_registered_scene_engine
+        plx = run_registered_scene_engine(
+            "modern_parallax_canvas",
+            {"headline_ar": "لون حر", "headline_text_hex": "#38BDF8", "accent_hex": "#F59E0B", "bg_hex": "#0B1622"},
+            {"width": 1920, "height": 1080},
+        )
+        self.assertTrue(plx["ok"])
+        self.assertIn("color:#38BDF8", plx["custom_scene_html"])
+        self.assertIn("width:1920px;height:1080px", plx["custom_scene_html"])
+
+        # 5) Athar Cinema sprite renderer honors custom text_rgb (never hardcoded off-white!)
+        import struct as _struct
+        import tempfile as _tempfile
+        from studio.engines.athar_cinema_engine import write_arabic_sprite_rgba
+        with _tempfile.TemporaryDirectory() as td:
+            sp_path = Path(td) / "cyan_title.rgba"
+            write_arabic_sprite_rgba(sp_path, "سكينة", size=64, text_rgb=(56, 189, 248))
+            raw = sp_path.read_bytes()
+            sw, sh = _struct.unpack("<ii", raw[:8])
+            self.assertGreater(sw, 10)
+            self.assertGreater(sh, 10)
+            pixels = raw[8:]
+            found_cyan = False
+            for off in range(0, len(pixels), 4):
+                r, g, b, a = pixels[off], pixels[off + 1], pixels[off + 2], pixels[off + 3]
+                if a > 200 and abs(r - 56) < 25 and abs(g - 189) < 25 and abs(b - 248) < 25:
+                    found_cyan = True
+                    break
+            self.assertTrue(found_cyan, "Athar sprite must render pixels in Yara's custom text_rgb instead of hardcoded white")
 
 
 if __name__ == "__main__":

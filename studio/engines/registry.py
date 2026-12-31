@@ -175,10 +175,15 @@ def _builtin_modern_parallax_canvas(scene: dict[str, Any], ctx: dict[str, Any]) 
     Demonstrates the Plug-and-Play Engine Contract (`custom_scene_html` driven by `--p` and `--t` at 24fps)."""
     accent = str(scene.get("accent_hex") or ctx.get("accent_hex") or "#D4A373").strip()
     bg = str(scene.get("bg_hex") or ctx.get("bg_hex") or "#0B1622").strip()
+    text_hex = str(scene.get("headline_text_hex") or scene.get("text_hex") or ctx.get("text_hex") or "#F8FAFC").strip()
     if not re.match(r"^#[0-9a-fA-F]{6}$", accent):
         accent = "#D4A373"
     if not re.match(r"^#[0-9a-fA-F]{6}$", bg):
         bg = "#0B1622"
+    if not re.match(r"^#[0-9a-fA-F]{6}$", text_hex):
+        text_hex = "#F8FAFC"
+    w = int(ctx.get("width") or scene.get("width") or 1080)
+    h = int(ctx.get("height") or scene.get("height") or 1920)
     headline = html.escape(str(scene.get("on_screen_title_ar") or scene.get("headline_ar") or "").strip()[:72])
     has_bg = bool(scene.get("bg_image_data_uri") or scene.get("bg_image_path"))
     bg_layer = (
@@ -189,23 +194,23 @@ def _builtin_modern_parallax_canvas(scene: dict[str, Any], ctx: dict[str, Any]) 
         f'<div style="position:absolute;inset:0;background:radial-gradient(circle at calc(32% + var(--p) * 36%) calc(28% + var(--p) * 18%),{accent}38 0%,{bg} 68%);"></div>'
     )
     title_block = (
-        f'<div style="position:absolute;top:170px;inset-inline:84px;z-index:4;text-align:right;">'
+        f'<div style="position:absolute;top:{110 if w > h else 170}px;inset-inline:84px;z-index:4;text-align:right;">'
         f'<div style="width:calc(72px + var(--p) * 90px);height:6px;border-radius:99px;background:{accent};margin:0 0 22px auto;box-shadow:0 0 22px {accent}99;"></div>'
-        f'<div style="font-size:66px;font-weight:900;line-height:1.28;color:#FFFFFF;text-shadow:0 10px 32px rgba(0,0,0,0.88);">{headline}</div>'
+        f'<div style="font-size:66px;font-weight:900;line-height:1.28;color:{text_hex};text-shadow:0 10px 32px rgba(0,0,0,0.88);">{headline}</div>'
         f'</div>'
         if headline else ""
     )
     scene_html = (
-        f'<div style="position:relative;width:1080px;height:1920px;overflow:hidden;background:{bg};">'
+        f'<div style="position:relative;width:{w}px;height:{h}px;overflow:hidden;background:{bg};">'
         f'{bg_layer}'
         f'<div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,9,16,0.42) 0%,rgba(4,9,16,0.12) 42%,rgba(4,9,16,0.78) 84%,{bg} 100%);z-index:1;"></div>'
-        f'<svg viewBox="0 0 1080 1920" width="1080" height="1920" style="position:absolute;inset:0;z-index:2;pointer-events:none;">'
+        f'<svg viewBox="0 0 {w} {h}" width="{w}" height="{h}" style="position:absolute;inset:0;z-index:2;pointer-events:none;">'
         f'<defs><radialGradient id="plxGlow" cx="50%" cy="50%" r="50%">'
         f'<stop offset="0%" stop-color="{accent}" stop-opacity="0.28"/>'
         f'<stop offset="100%" stop-color="{accent}" stop-opacity="0"/>'
         f'</radialGradient></defs>'
-        f'<circle cx="820" cy="420" r="320" fill="url(#plxGlow)"/>'
-        f'<rect x="52" y="110" width="976" height="1700" rx="34" fill="none" stroke="{accent}" stroke-width="1.5" opacity="0.22"/>'
+        f'<circle cx="{int(w * 0.76)}" cy="{int(h * 0.22)}" r="320" fill="url(#plxGlow)"/>'
+        f'<rect x="52" y="72" width="{w - 104}" height="{h - 144}" rx="34" fill="none" stroke="{accent}" stroke-width="1.5" opacity="0.22"/>'
         f'</svg>'
         f'{title_block}'
         f'</div>'

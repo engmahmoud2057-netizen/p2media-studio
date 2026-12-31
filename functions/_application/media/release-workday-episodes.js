@@ -936,6 +936,7 @@ ${shariaRules}
     "thumbnail_style": "modern_minimal_clean | asymmetric_editorial | bold_contrast_card | split_contrast_badge | editorial_poster | cinematic_minimal_glow | curiosity_spotlight",
     "thumbnail_text_position": "top | center | bottom (طابقيه مع الفراغ في thumbnail_flux_prompt_en)",
     "thumbnail_text_align": "right | center | left",
+    "thumbnail_text_hex": "#RRGGBB (لون خط عنوان الغلاف بحرية — نوّعي بين الذهبي/العنبري/الفيروزي/الأصفر/الكريمي/الفحمي الداكن حسب الخلفية)",
     "thumbnail_hook_ar": "2 إلى 4 كلمات خاطفة للغلاف مختلفة عن العنوان الطويل",
     "thumbnail_flux_prompt_en": "dedicated ultra-modern cinematic vertical poster scene in English designed by AGT-05 Yara specifically for a viral high-CTR cover (no text/letters, bold focal subject, clean negative space, honoring proven successful YouTube cover styles)",
     "custom_thumbnail_html": "optional pure inline HTML/SVG/CSS full 1080x1920 cover authored from scratch by AGT-05 Yara using {{BG_IMAGE}} and {{HEADLINE}} (leave empty string to use thumbnail_style + thumbnail_text_position)",

@@ -286,7 +286,7 @@ export async function executeDualReasoning(db, env = {}, {
   let deepseekEscalationReason = null;
   const activeDsProviderForFirst = resolveDeepSeekProvider(env);
   async function studioFallback(dsResult) {
-    if (['production_workday_episode_release','production_workday_episode_review'].includes(capability)
+    if (['production_workday_episode_release','production_workday_episode_review','longform_mini_council_pitch','longform_mini_council_khalid_veto'].includes(capability)
         && cleanChannel==='tamanina_space'
         && (!dsResult?.provider || dsResult?.provider==='sandbase_deepseek_free')
         && dsResult?.status !== 402 && dsResult?.error_code !== 'DEEPSEEK_PAID_ROUTE_BLOCKED') {
@@ -474,7 +474,7 @@ export async function executeDualReasoning(db, env = {}, {
     && hasDsKeyForFirst
   ) {
     const dsHealthFirst = await getProviderHealth(db, 'deepseek_free');
-    const isStudioTierFirst = ['production_workday_episode_release', 'production_workday_episode_review'].includes(capability) && cleanChannel === 'tamanina_space';
+    const isStudioTierFirst = ['production_workday_episode_release', 'production_workday_episode_review', 'longform_mini_council_pitch', 'longform_mini_council_khalid_veto'].includes(capability) && cleanChannel === 'tamanina_space';
     const hasStudioReserveBackup = Boolean(
       String(env?.OPENROUTER_API_KEY || '').trim()
       || String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim()

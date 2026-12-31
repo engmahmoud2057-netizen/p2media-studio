@@ -317,6 +317,7 @@ export function buildRecentVisualVoiceAntiCloneDirective(recentEpisodeRows = [])
     const font = String(sc.font_family || '').trim() || null;
     const thumbPos = String(sc.thumbnail_text_position || sc.text_position || '').trim() || null;
     const bgHex = sc.palette && typeof sc.palette === 'object' && !Array.isArray(sc.palette) ? String(sc.palette.bg || '').trim() : '';
+    const textHex = String(sc.thumbnail_text_hex || (sc.palette && typeof sc.palette === 'object' && !Array.isArray(sc.palette) ? sc.palette.text : '') || '').trim() || null;
     const bgFamily = classifyPaletteBgFamilyAr(bgHex) || null;
     let prayerPos = null;
     if (scenes.length) {
@@ -325,10 +326,10 @@ export function buildRecentVisualVoiceAntiCloneDirective(recentEpisodeRows = [])
       else if (hitIdx > 0 && hitIdx < scenes.length - 1) prayerPos = 'middle';
       else if (hitIdx === scenes.length - 1) prayerPos = 'closing';
     }
-    parsed.push({ voice, layout, thumb, font, thumbPos, bgHex, bgFamily, prayerPos });
+    parsed.push({ voice, layout, thumb, font, thumbPos, textHex, bgHex, bgFamily, prayerPos });
   }
   if (!parsed.length) {
-    return { directive_ar: '', last_voice: null, last_layout: null, last_thumb_style: null, last_font: null, last_thumb_pos: null, last_bg_family: null, last_prayer_position: null };
+    return { directive_ar: '', last_voice: null, last_layout: null, last_thumb_style: null, last_font: null, last_thumb_pos: null, last_text_hex: null, last_bg_family: null, last_prayer_position: null };
   }
   const latest = parsed[0];
   const recentVoices = [...new Set(parsed.map((p) => p.voice).filter(Boolean))];
@@ -340,13 +341,14 @@ export function buildRecentVisualVoiceAntiCloneDirective(recentEpisodeRows = [])
   if (latest.layout) parts.push(`تخطيط الفيديو الأخير: ${latest.layout}`);
   if (latest.thumb) parts.push(`الغلاف الأخير: ${latest.thumb}`);
   if (latest.thumbPos) parts.push(`موضع نص الغلاف الأخير: ${latest.thumbPos}`);
+  if (latest.textHex) parts.push(`لون خط الغلاف الأخير: ${latest.textHex}`);
   if (latest.bgFamily) parts.push(`فصيلة الألوان الأخيرة: ${latest.bgFamily}${latest.bgHex ? ` (${latest.bgHex})` : ''}`);
   if (latest.font) parts.push(`الخط الأخير: ${latest.font}`);
   const prayerHint = latest.prayerPos === 'closing'
     ? ' كما أن الحلقة السابقة وضعت الصلاة على النبي ﷺ في الخاتمة — جرّبوا إن ناسَب السياق توظيفها طبيعياً في نقطة التحول بالمنتصف أو البداية لتنويع الإيقاع.'
     : '';
   const directive_ar = parts.length
-    ? `\nبصمة منع الاستنساخ البصري والصوتي لآخر الحلقات (بحريتكم الإبداعية الكاملة): [${parts.join(' | ')}]. لتجنب تكرار نفس الشكل أو نفس موضع النص أو نفس الخط: اختاروا لهذه الحلقة صوتاً مختلفاً عن (${recentVoices.slice(0, 2).join('، ') || 'السابق'}) وخطاً عربياً مختلفاً عن (${recentFonts.slice(0, 2).join('، ') || 'السابق'})، وغيّروا موضع عنوان الغلاف (thumbnail_text_position: top | center | bottom وthumbnail_text_align: right | center | left) وتخطيط الكابشن وأسلوب الغلاف (أو صمّمي الغلاف بالكامل في custom_thumbnail_html) وفصيلة الألوان بحرية تامة.${prayerHint}`
+    ? `\nبصمة منع الاستنساخ البصري والصوتي لآخر الحلقات (بحريتكم الإبداعية الكاملة): [${parts.join(' | ')}]. لتجنب تكرار نفس الشكل أو نفس موضع النص أو نفس الخط أو نفس اللون الأبيض للخط: اختاروا لهذه الحلقة صوتاً مختلفاً عن (${recentVoices.slice(0, 2).join('، ') || 'السابق'}) وخطاً عربياً مختلفاً عن (${recentFonts.slice(0, 2).join('، ') || 'السابق'})، وغيّروا **لون خط الغلاف والنص** في \`thumbnail_text_hex\` و\`palette.text\` (لا تكرروا الأبيض/العاجي في كل حلقة — جربوا ألوان خطوط عالية التباين تليق بالمشهد مثل الذهبي المشرق \`#F4C95D\` أو العنبري \`#FB923C\` أو الفيروزي المضيء \`#5EEAD4\` أو الأصفر الدافئ \`#FDE047\` أو الفحمي الداكن \`#111827\` على خلفية فاتحة)، وغيّروا موضع عنوان الغلاف (\`thumbnail_text_position\`: top|center|bottom و\`thumbnail_text_align\`: right|center|left) وتخطيط الكابشن وأسلوب الغلاف (أو \`custom_thumbnail_html\`) بحرية تامة.${prayerHint}`
     : '';
   return {
     directive_ar,
@@ -355,6 +357,7 @@ export function buildRecentVisualVoiceAntiCloneDirective(recentEpisodeRows = [])
     last_thumb_style: latest.thumb,
     last_font: latest.font,
     last_thumb_pos: latest.thumbPos,
+    last_text_hex: latest.textHex,
     last_bg_family: latest.bgFamily,
     last_prayer_position: latest.prayerPos,
     recent_voices: recentVoices,

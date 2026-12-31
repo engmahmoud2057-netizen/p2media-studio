@@ -109,14 +109,28 @@ def _hex_to_rgb_csv(hex_str: str, fallback: str) -> str:
     return f"{int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)}"
 
 
-def resolve_arabic_font_path(*, prefer_serif: bool = False) -> str:
+def resolve_arabic_font_path(*, prefer_serif: bool = False, font_name: str = "") -> str:
+    fonts_dir = ENGINE_DIR.parent / "fonts"
+    req_candidates: list[Path] = []
+    req_raw = str(font_name or "").strip()
+    if req_raw and fonts_dir.exists():
+        compact = re.sub(r"[^A-Za-z0-9]+", "", req_raw).lower()
+        dashed = re.sub(r"\s+", "-", req_raw).lower()
+        for p in sorted(fonts_dir.glob("*.[ot]tf")):
+            stem_low = p.stem.lower()
+            stem_compact = re.sub(r"[^a-z0-9]+", "", stem_low)
+            if compact and (stem_compact.startswith(compact) or stem_low.startswith(dashed)):
+                if "bold" in stem_low or "black" in stem_low or "extrabold" in stem_low:
+                    req_candidates.insert(0, p)
+                else:
+                    req_candidates.append(p)
     serif_first = [
         Path("/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf"),
         Path("/usr/share/fonts/opentype/hosny-amiri/Amiri-Bold.ttf"),
     ]
     display_first = [
-        ENGINE_DIR.parent / "fonts" / "Cairo-Bold.ttf",
-        ENGINE_DIR.parent / "fonts" / "Tajawal-Bold.ttf",
+        fonts_dir / "Cairo-Bold.ttf",
+        fonts_dir / "Tajawal-Bold.ttf",
         Path("/usr/share/fonts/truetype/noto/NotoKufiArabic-Bold.ttf"),
         Path("/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf"),
     ]
@@ -126,7 +140,7 @@ def resolve_arabic_font_path(*, prefer_serif: bool = False) -> str:
         Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
         Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
     ]
-    candidates = (serif_first + display_first + fallback_all) if prefer_serif else (display_first + serif_first + fallback_all)
+    candidates = req_candidates + ((serif_first + display_first + fallback_all) if prefer_serif else (display_first + serif_first + fallback_all))
     for p in candidates:
         if p.exists():
             return str(p)
@@ -143,8 +157,10 @@ def write_arabic_sprite_rgba(
     muted: bool = False,
     prefer_serif: bool = False,
     accent_rgb: tuple[int, int, int] = (255, 214, 138),
+    text_rgb: tuple[int, int, int] = (247, 243, 228),
+    font_name: str = "",
 ) -> None:
-    fpath = resolve_arabic_font_path(prefer_serif=prefer_serif)
+    fpath = resolve_arabic_font_path(prefer_serif=prefer_serif, font_name=font_name)
     clean = sanitize_arabic_glyphs(text, fpath)
     if not clean:
         dest.write_bytes(struct.pack("<ii", 0, 0))
@@ -191,7 +207,7 @@ def write_arabic_sprite_rgba(
         sh_img.putalpha(mask.filter(ImageFilter.GaussianBlur(blur_r)).point(lambda a: round(alpha_mul * a)))
         card.alpha_composite(sh_img, (0, dy))
 
-    base_col = (247, 243, 228, 255) if not muted else (accent_rgb[0], accent_rgb[1], accent_rgb[2], 245)
+    base_col = (text_rgb[0], text_rgb[1], text_rgb[2], 255) if not muted else (accent_rgb[0], accent_rgb[1], accent_rgb[2], 245)
     color_layer = Image.new("RGBA", mask.size, base_col)
     if metal:
         grad = ImageDraw.Draw(color_layer)
@@ -322,6 +338,8 @@ def render_athar_shots_to_mp4(
     brand_ar: str = "",
     bg_hex: str = "#07141A",
     accent_hex: str = "#E6C27A",
+    text_hex: str = "#F7F3E4",
+    font_name: str = "",
     clean: bool = False,
     jobs: int | None = None,
 ) -> dict[str, Any]:
@@ -337,6 +355,7 @@ def render_athar_shots_to_mp4(
     text_max_w = 1320 if is_landscape else 830
     default_y = 690 if is_landscape else 1240
     ac_tuple = tuple(int(x) for x in _hex_to_rgb_csv(accent_hex, "230,194,122").split(","))
+    txt_tuple = tuple(int(x) for x in _hex_to_rgb_csv(text_hex, "247,243,228").split(","))
 
     total_sec = round(sum(max(0.8, float(sh.get("seconds") or 4.0)) for sh in shots) * fps) / fps
     cmd: list[str] = [
@@ -458,27 +477,34 @@ def render_athar_shots_to_mp4(
                         write_arabic_sprite_rgba(shot_dir / "lbl_r.rgba", str(fr.get("right_label") or ""), size=44, max_width=440, metal=True, accent_rgb=ac_tuple)
 
                     shot_clean = bool(clean or sh.get("clean", False))
+                    sh_txt_tuple = (
+                        tuple(int(x) for x in _hex_to_rgb_csv(str(sh["text_hex"]), "247,243,228").split(","))
+                        if sh.get("text_hex") else txt_tuple
+                    )
+                    sh_font = str(sh.get("font_name") or font_name or "")
                     if not shot_clean:
                         hero_is_quran = str(sh.get("hero_style") or "").strip().lower() == "quran"
-                        write_arabic_sprite_rgba(shot_dir / "brand.rgba", brand_ar, size=26 if is_landscape else 29, max_width=320, muted=True, accent_rgb=ac_tuple)
-                        write_arabic_sprite_rgba(shot_dir / "a.rgba", str(sh.get("line") or sh.get("above") or ""), size=48 if is_landscape else 64, max_width=text_max_w, accent_rgb=ac_tuple)
+                        write_arabic_sprite_rgba(shot_dir / "brand.rgba", brand_ar, size=26 if is_landscape else 29, max_width=320, muted=True, accent_rgb=ac_tuple, text_rgb=sh_txt_tuple, font_name=sh_font)
+                        write_arabic_sprite_rgba(shot_dir / "a.rgba", str(sh.get("line") or sh.get("above") or ""), size=48 if is_landscape else 64, max_width=text_max_w, accent_rgb=ac_tuple, text_rgb=sh_txt_tuple, font_name=sh_font)
                         write_arabic_sprite_rgba(
                             shot_dir / "h.rgba",
                             str(sh.get("hero") or ""),
                             size=int(sh.get("size") or ((74 if hero_is_quran else 88) if is_landscape else (96 if hero_is_quran else 128))),
                             max_width=text_max_w,
-                            metal=not hero_is_quran,
+                            metal=(not hero_is_quran) and (not bool(sh.get("text_hex") or (text_hex and text_hex.upper() != "#F7F3E4"))),
                             prefer_serif=hero_is_quran,
                             accent_rgb=ac_tuple,
+                            text_rgb=sh_txt_tuple,
+                            font_name=sh_font,
                         )
-                        write_arabic_sprite_rgba(shot_dir / "b.rgba", str(sh.get("note") or sh.get("sub") or ""), size=36 if is_landscape else 42, max_width=text_max_w - 60, accent_rgb=ac_tuple)
-                        write_arabic_sprite_rgba(shot_dir / "s.rgba", str(sh.get("source") or ""), size=28 if is_landscape else 33, max_width=text_max_w - 80, muted=True, accent_rgb=ac_tuple)
+                        write_arabic_sprite_rgba(shot_dir / "b.rgba", str(sh.get("note") or sh.get("sub") or ""), size=36 if is_landscape else 42, max_width=text_max_w - 60, accent_rgb=ac_tuple, text_rgb=sh_txt_tuple, font_name=sh_font)
+                        write_arabic_sprite_rgba(shot_dir / "s.rgba", str(sh.get("source") or ""), size=28 if is_landscape else 33, max_width=text_max_w - 80, muted=True, accent_rgb=ac_tuple, text_rgb=sh_txt_tuple, font_name=sh_font)
 
                     waypoints = sh.get("map_waypoints") if isinstance(sh.get("map_waypoints"), list) else []
                     for w_idx in range(min(3, len(waypoints))):
                         wp_txt = str(waypoints[w_idx] or "").strip()[:28]
                         if wp_txt:
-                            write_arabic_sprite_rgba(shot_dir / f"wp{w_idx}.rgba", wp_txt, size=48, max_width=240, accent_rgb=ac_tuple)
+                            write_arabic_sprite_rgba(shot_dir / f"wp{w_idx}.rgba", wp_txt, size=48, max_width=240, accent_rgb=ac_tuple, text_rgb=sh_txt_tuple, font_name=sh_font)
 
                     shot_y = sh.get("text_y") if sh.get("text_y") is not None else (sh.get("y") if sh.get("y") is not None else default_y)
                     film_cmd = [
@@ -543,6 +569,8 @@ def run_athar_scene_plugin(scene: dict[str, Any], ctx: dict[str, Any]) -> dict[s
     audio_p = Path(str(audio_raw)) if audio_raw and Path(str(audio_raw)).exists() else None
     bg_hex = str(scene.get("bg_hex") or ctx.get("bg_hex") or "#07141A")
     accent_hex = str(scene.get("accent_hex") or ctx.get("accent_hex") or "#E6C27A")
+    text_hex = str(scene.get("headline_text_hex") or scene.get("text_hex") or ctx.get("text_hex") or "#F7F3E4")
+    font_name = str(scene.get("font_name") or ctx.get("font_name") or "")
     brand_ar = str(ctx.get("brand_ar") or scene.get("brand_ar") or "")
 
     sub_shots = scene.get("sub_shots") if isinstance(scene.get("sub_shots"), list) and scene.get("sub_shots") else None
@@ -614,4 +642,6 @@ def run_athar_scene_plugin(scene: dict[str, Any], ctx: dict[str, Any]) -> dict[s
         brand_ar=brand_ar,
         bg_hex=bg_hex,
         accent_hex=accent_hex,
+        text_hex=text_hex,
+        font_name=font_name,
     )

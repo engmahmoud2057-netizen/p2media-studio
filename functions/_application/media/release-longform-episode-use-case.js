@@ -848,6 +848,7 @@ ${podCraft.directive_ar}
     "thumbnail_style": "اختر أسلوب غلاف 16:9 بحرية",
     "thumbnail_text_position": "top | center | bottom (طابقيه مع الفراغ في thumbnail_flux_prompt_en)",
     "thumbnail_text_align": "right | center | left",
+    "thumbnail_text_hex": "#RRGGBB (لون خط عنوان الغلاف بحرية كاملة ليناسب تباين الخلفية)",
     "thumbnail_hook_ar": "2 إلى 4 كلمات للغلاف 16:9",
     "thumbnail_flux_prompt_en": "16:9 widescreen cinematic cover artwork in English (no faces/heads/animals, clean negative space, no text)",
     "recommended_publish_time_cairo": "${lfPolicy.preferred_publish_time_cairo}",
