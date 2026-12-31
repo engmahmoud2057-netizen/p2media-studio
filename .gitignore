@@ -8,3 +8,4 @@ intelligence/__pycache__/
 
 **/__pycache__/
 *.pyc
+studio/engines/athar_cpp/.cache/

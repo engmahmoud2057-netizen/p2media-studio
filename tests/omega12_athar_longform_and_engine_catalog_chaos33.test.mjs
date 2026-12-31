@@ -1,0 +1,335 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import {
+  CANONICAL_STUDIO_ENGINE_CATALOG,
+  listAvailableStudioEngines,
+} from '../functions/_domain/media/studio-engine-catalog.js';
+import { buildUnifiedVisualVoiceContractDirective } from '../functions/_domain/media/episode-pure-policies.js';
+import { resolveChannelLongformPolicy } from '../functions/_domain/channel/mission-contract-policies.js';
+import { releaseDailyLongformEpisode } from '../functions/_application/media/release-longform-episode-use-case.js';
+import { clipLongEpisodeToShorts } from '../functions/_application/media/remediation-and-analytics-use-cases.js';
+import { postJanaFirstCommentsForPublicEpisodes } from '../functions/_application/analytics/competitor-scout-use-cases.js';
+import { cairoNow } from '../functions/_creator-core.js';
+
+function makeMemoryD1() {
+  const sql = new DatabaseSync(':memory:');
+  const DB = {
+    prepare(query) {
+      const wrap = (args = []) => ({
+        async first() { return sql.prepare(query).get(...args) || null; },
+        async all() { return { results: sql.prepare(query).all(...args) }; },
+        async run() {
+          const info = sql.prepare(query).run(...args);
+          return { success: true, meta: { changes: Number(info.changes || 0) } };
+        },
+      });
+      return { ...wrap(), bind: (...args) => wrap(args) };
+    },
+    async batch(stmts) {
+      const out = [];
+      for (const s of stmts) out.push(await s.run());
+      return out;
+    },
+  };
+  return { sql, DB };
+}
+
+test('Chaos #33.1: Studio Engine Catalog stays in 1:1 parity with Python registry.py and dynamically exposes newly added $0.00 engines to employees', () => {
+  const pyRegistrySrc = fs.readFileSync(path.resolve('studio/engines/registry.py'), 'utf8');
+  for (const eng of CANONICAL_STUDIO_ENGINE_CATALOG) {
+    assert.ok(
+      pyRegistrySrc.includes(`"${eng.engine_id}"`),
+      `JS catalog engine "${eng.engine_id}" MUST be registered in studio/engines/registry.py`,
+    );
+    assert.equal(eng.cost_usd, 0);
+  }
+
+  // Simulate adding a brand-new engine dynamically on a channel without editing prompt files
+  const customBible = {
+    registered_engines: [
+      {
+        engine_id: 'interactive_physics_diagram',
+        title_ar: 'محرك محاكاة الفيزياء البصرية',
+        kind: 'procedural_html',
+        cost_usd: 0,
+        supports_tamanina: true,
+        supported_formats: ['short', 'long'],
+        best_for_ar: 'تفكر علمي وكوني مذهل',
+        scene_params_hint_ar: 'فعّله بـ "custom_engine_id": "interactive_physics_diagram"',
+      },
+      {
+        engine_id: 'paid_forbidden_engine',
+        title_ar: 'محرك مدفوع',
+        cost_usd: 5,
+      },
+    ],
+  };
+
+  const available = listAvailableStudioEngines({
+    channelId: 'tamanina_space',
+    format: 'short',
+    channelBible: customBible,
+  });
+  const ids = available.map((e) => e.engine_id);
+  assert.ok(ids.includes('athar_cinema'), 'Built-in athar_cinema must be freely available in Shorts');
+  assert.ok(ids.includes('modern_parallax_canvas'));
+  assert.ok(ids.includes('interactive_physics_diagram'), 'Newly registered $0.00 engine must be auto-discovered');
+  assert.ok(!ids.includes('paid_forbidden_engine'), 'Paid engines (cost_usd > 0) must be strictly rejected');
+
+  const contract = buildUnifiedVisualVoiceContractDirective({
+    channelId: 'tamanina_space',
+    format: 'short',
+    channelBible: customBible,
+  });
+  assert.ok(contract.directive_ar.includes('athar_cinema'));
+  assert.ok(contract.directive_ar.includes('interactive_physics_diagram'));
+});
+
+test('Chaos #33.2: Zero-Regression Isolation — Daily Long-Form policy is opt-in and performs 0 LLM calls when disabled', async () => {
+  const defaultPol = resolveChannelLongformPolicy('tamanina_space', {});
+  assert.equal(defaultPol.enabled, false);
+
+  const { sql, DB } = makeMemoryD1();
+  try {
+    const { ensureCreatorTables } = await import('../functions/_creator-core.js');
+    await ensureCreatorTables(DB);
+    sql.prepare(`UPDATE creator_channels SET auto_pilot_enabled = 1 WHERE id = 'tamanina_space'`).run();
+    let fetchCalled = 0;
+    const res = await releaseDailyLongformEpisode(
+      { DB, P2MEDIA_RUNTIME_ENV: 'production' },
+      {
+        channelId: 'tamanina_space',
+        fetchImpl: async () => { fetchCalled += 1; return new Response('{}'); },
+      },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.skipped, true);
+    assert.equal(res.status, 'LONGFORM_DISABLED_FOR_CHANNEL');
+    assert.equal(fetchCalled, 0);
+  } finally {
+    sql.close();
+  }
+});
+
+test('Chaos #33.3: End-to-End 6-Chapter 5–10m Long-Form Release (`longform_daily`) + Promo Short & Jana Cross-Link Funnel', async () => {
+  const { sql, DB } = makeMemoryD1();
+  const today = cairoNow().date;
+  const sha = 'a'.repeat(40);
+  const {
+    DEEPSEEK_SANDBASE_FREE_MODEL_ID: sbModel,
+    DEEPSEEK_SANDBASE_MODELS_URL: sbModelsUrl,
+    DEEPSEEK_SANDBASE_CHAT_URL: sbChatUrl,
+  } = await import('../functions/_omega-dual-intelligence.js');
+
+  const makeChapterText = (n) =>
+    Array.from({ length: 92 }, (_, i) => `فصل${n}_كلمة${i + 1}`).join(' ') + ' في مسار الرحلة والتأمل الهادئ.';
+
+  const origFetch = globalThis.fetch;
+  let sbCalls = 0;
+  const postedYouTubeComments = [];
+
+  const mockFetch = async (url, init) => {
+    const u = String(url);
+    if (u === sbModelsUrl) return Response.json({ data: [{ id: sbModel, context_length: 1048576 }] });
+    if (u === `${sbModelsUrl}/${sbModel}`) {
+      return Response.json({ id: sbModel, name: sbModel, enabled: true, model_card: { prompt_token_price: 0, completion_token_price: 0 } });
+    }
+    if (u.includes('/v1/account/history')) {
+      return Response.json({ items: [{ id: new URL(u).searchParams.get('request_id'), model: sbModel, status: 'completed', user_cost: 0 }] });
+    }
+    if (u.includes('suggestqueries.google.com')) return Response.json(['الهجرة النبوية', ['الهجرة النبوية غار ثور']]);
+    if (u.includes('oauth2.googleapis.com/token')) return Response.json({ access_token: 'yt-test-token' });
+    if (u.includes('youtube/v3/commentThreads')) {
+      postedYouTubeComments.push(JSON.parse(init.body));
+      return Response.json({ id: `cmt-${postedYouTubeComments.length}` });
+    }
+    if (u === sbChatUrl) {
+      sbCalls += 1;
+      const prompt = JSON.parse(init.body).messages.at(-1).content;
+      if (prompt.includes('revision_items مصفوفة') || prompt.includes('راجعي JSON الحلقة الحالية فقط')) {
+        return Response.json({
+          id: `sb-lf-rev-${sbCalls}`,
+          model: sbModel,
+          choices: [{ message: { content: JSON.stringify({ decision: 'APPROVE', revision_items: [], notes_ar: 'وثائقي رصين وموثق شرعياً وتاريخياً.' }) } }],
+          usage: { prompt_tokens: 200, completion_tokens: 60, total_tokens: 260, cost: 0, cost_usd: 0 },
+        });
+      }
+      const longDraft = {
+        format: 'long',
+        dialect: 'fusha',
+        topic_ar: 'التخطيط النبوي في خط سير الهجرة من مكة جنوباً إلى غار ثور ثم طريق الساحل',
+        release_decision: 'APPROVE',
+        title_ar: 'لماذا بدأت رحلة الشمال… بخطوةٍ نحو الجنوب؟',
+        hook_ar: 'لو كانت وجهتك شمال مكة… لماذا تسير ثلاث ليالٍ في الاتجاه المعاكس؟',
+        description_ar: 'رحلة وثائقية بالخرائط ثلاثية الأبعاد في فقه التخطيط والأخذ بالأسباب. #السيرة_النبوية #الهجرة_النبوية #shorts',
+        pinned_comment_ar: 'ما أكثر تفصيلة أدهشتك في تخطيط رحلة الهجرة؟ صلِّ على النبي ﷺ 🤍',
+        seo: {
+          youtube_tags: ['السيرة النبوية', 'الهجرة النبوية', 'غار ثور', 'مساحة طمأنينة', 'وثائقي تاريخي', 'طريق الساحل'],
+          youtube_hashtags: ['#السيرة_النبوية', '#الهجرة_النبوية', '#shorts', '#مساحة_طمأنينة'],
+        },
+        sharia_review: { passed: true, notes_ar: 'موثق بدون تجسيد وبدون موسيقى.' },
+        script: {
+          production_engine: 'engine_athar_cinema',
+          series_brand_ar: 'وثائقيات طمأنينة',
+          dialect: 'fusha',
+          voice_name: 'Orus',
+          font_family: 'Amiri',
+          palette: { bg: '#0B1622', accent: '#D9A45B', text: '#F7F3E8' },
+          thumbnail_style: 'editorial_poster',
+          thumbnail_hook_ar: 'لغز الاتجاه المعاكس',
+          thumbnail_flux_prompt_en: '16:9 widescreen cinematic desert mountain ridge under starry night sky, glowing golden trail, no humans, no animals',
+          recommended_publish_time_cairo: '21:00',
+          verse_mode: 'REFLECTION_ONLY',
+          surah_ayah_ref: null,
+          music_allowed: false,
+          illustrations_allowed: false,
+          scenes: [1, 2, 3, 4, 5, 6].map((n) => ({
+            scene_role: `chapter_${n}`,
+            chapter_title_ar: `الفصل ${n}: المحطة رقم ${n}`,
+            visual_source: 'athar_cinema',
+            custom_engine_id: 'athar_cinema',
+            voice_name: 'Orus',
+            locked_voice: 'Orus',
+            on_screen_title_ar: `الفصل ${n}`,
+            on_screen_subtitle_ar: makeChapterText(n),
+            voiceover: makeChapterText(n),
+            sub_shots: [
+              {
+                athar_fx: n === 1 ? 'relief_map_turn' : 'celestial_night',
+                line_ar: 'قراءة في الخريطة',
+                hero_ar: `المحطة ${n}`,
+                map_waypoints: ['مكّة', 'المدينة', 'غار ثور'],
+              },
+              {
+                athar_fx: 'god_rays',
+                line_ar: 'الأخذ بالأسباب',
+                hero_ar: 'بصيرة التخطيط',
+                flux_prompt_en: 'ancient stone mountain pass bathed in golden dawn sunbeams, widescreen 16:9',
+              },
+            ],
+          })),
+        },
+      };
+      return Response.json({
+        id: `sb-lf-wr-${sbCalls}`,
+        model: sbModel,
+        choices: [{ message: { content: JSON.stringify(longDraft) } }],
+        usage: { prompt_tokens: 500, completion_tokens: 600, total_tokens: 1100, cost: 0, cost_usd: 0 },
+      });
+    }
+    return Response.json({ ok: true });
+  };
+  globalThis.fetch = mockFetch;
+
+  try {
+    const { ensureCreatorTables } = await import('../functions/_creator-core.js');
+    const { ensureOmegaTables } = await import('../functions/_omega-foundation.js');
+    const { ensureLiveActivationTables, applyFounderLiveRiskDecision } = await import('../functions/_omega-live-orchestrator.js');
+    sql.exec(fs.readFileSync(path.resolve('migrations/0026_studio_integrity.sql'), 'utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
+    await ensureCreatorTables(DB);
+    await ensureOmegaTables(DB);
+    await ensureLiveActivationTables(DB);
+    sql.exec("UPDATE omega_control_state SET kill_switch_active = 0, omega_enabled = 1 WHERE id = 'global'");
+    sql.prepare(`INSERT OR REPLACE INTO omega_activation_state (id, operating_mode, p0_blockers_cleared, auto_protection_active, updated_at) VALUES ('global', 'LIVE_ADAPTIVE', 1, 0, datetime('now'))`).run();
+
+    const enabledBible = {
+      mission_contract: { core_goal_ar: 'كسب الحسنات بكل أبواب الخير والسيرة والعلم' },
+      longform_daily: {
+        enabled: true,
+        target_minutes_min: 5,
+        target_minutes_max: 10,
+        chapters_min: 6,
+        chapters_max: 9,
+        preferred_engine: 'engine_athar_cinema',
+        preferred_publish_time_cairo: '21:00',
+      },
+    };
+    sql.prepare(`UPDATE creator_channels SET auto_pilot_enabled = 1, character_bible_json = ? WHERE id = 'tamanina_space'`)
+      .run(JSON.stringify(enabledBible));
+
+    const testEnv = {
+      DB,
+      P2MEDIA_RUNTIME_ENV: 'production',
+      P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
+      P2MEDIA_GEMINI_VISION_ONLY: 'true',
+      P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+      P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+      P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
+      P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true',
+      P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
+      P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+      SANDBASE_API_KEY: 'fixture-sandbase-lf-33',
+      P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH: 'true',
+      CF_PAGES_COMMIT_SHA: sha,
+      GEMINI_API_KEY: 'gem-free-test-33',
+      P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+      TAMANINA_YOUTUBE_CLIENT_ID: 'yt-cid',
+      TAMANINA_YOUTUBE_CLIENT_SECRET: 'yt-sec',
+      TAMANINA_YOUTUBE_REFRESH_TOKEN: 'yt-ref',
+    };
+    await applyFounderLiveRiskDecision(DB, testEnv, { commitSha: sha, correlationId: 'OMG-GR-33' });
+
+    const lfRes = await releaseDailyLongformEpisode(testEnv, {
+      channelId: 'tamanina_space',
+      workdayDate: today,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(lfRes.ok, true, JSON.stringify(lfRes));
+    assert.equal(lfRes.format, 'long');
+    assert.equal(lfRes.chapters_count, 6);
+    assert.ok(lfRes.total_words >= 500);
+
+    const savedLong = sql.prepare('SELECT * FROM creator_episodes WHERE id = ?').get(lfRes.episode_id);
+    assert.equal(savedLong.format, 'long');
+    assert.equal(savedLong.publish_status, 'ypp_approved_ready_to_render');
+    assert.ok(!savedLong.description_ar.toLowerCase().includes('#shorts'), 'Long-Form description must NEVER contain #shorts');
+    const savedSeo = JSON.parse(savedLong.seo_json);
+    assert.ok(!savedSeo.youtube_hashtags.some((h) => h.toLowerCase() === '#shorts'));
+
+    // Simulate the Long-Form video becoming public on YouTube (`LONGVID9991`)
+    sql.prepare(`UPDATE creator_episodes SET publish_status = 'published_youtube_verified', youtube_video_id = 'LONGVID9991' WHERE id = ?`)
+      .run(lfRes.episode_id);
+
+    // 1) Clip a 9:16 Promotional Teaser Short (`athar_cinema`) from the Long-Form documentary ($0.00!)
+    const promoRes = await clipLongEpisodeToShorts(testEnv, {
+      channelId: 'tamanina_space',
+      episodeId: lfRes.episode_id,
+      maxClips: 1,
+    });
+    assert.equal(promoRes.clipped_count, 1);
+    const promoShortId = promoRes.shorts[0].id;
+    const promoRow = sql.prepare('SELECT * FROM creator_episodes WHERE id = ?').get(promoShortId);
+    assert.equal(promoRow.format, 'short');
+    assert.match(promoRow.description_ar, /https:\/\/youtu\.be\/LONGVID9991/);
+    const promoScript = JSON.parse(promoRow.script_json);
+    assert.equal(promoScript.production_engine, 'engine_athar_cinema');
+    assert.equal(promoScript.use_lip_sync, false);
+
+    // 2) When the Short becomes public, Jana (AGT-09) automatically cross-links the Long-Form video in its first comment!
+    sql.prepare(`UPDATE creator_episodes SET publish_status = 'published_youtube_verified', youtube_video_id = 'SHORTVID111', created_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`)
+      .run(promoShortId);
+    sql.prepare(`UPDATE creator_episodes SET created_at = datetime('now'), updated_at = datetime('now', '-1 minute') WHERE id = ?`)
+      .run(lfRes.episode_id);
+
+    const janaRes = await postJanaFirstCommentsForPublicEpisodes(DB, testEnv, {
+      channelId: 'tamanina_space',
+      fetchImpl: mockFetch,
+      limit: 5,
+    });
+    assert.equal(janaRes.ok, true);
+    const shortComment = postedYouTubeComments.find((c) => c?.snippet?.videoId === 'SHORTVID111');
+    assert.ok(shortComment, 'Expected Jana to post first comment on public Short');
+    assert.match(
+      shortComment.snippet.topLevelComment.snippet.textOriginal,
+      /https:\/\/youtu\.be\/LONGVID9991/,
+      'Short first comment MUST cross-link to the published Long-Form documentary!',
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    sql.close();
+  }
+});

@@ -572,6 +572,9 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
       marwanBrief: marwanEvBrief,
       salmaBriefAr: salmaSelfEvBrief?.brief_ar || '',
       recentStyleRows: recentEvStyleRes?.results || [],
+      channelId,
+      format: 'short',
+      channelBible: chRow,
     });
     const evPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
 أنت نور الكاتبة (AGT-04) + يارا المصممة (AGT-05) + فارس الصوت (AGT-06) + مالك المخرج (AGT-15) + آدم التسويق والـ Growth Hacking SEO (AGT-08) لقناة «${chRow.name}» (${chRow.handle}).

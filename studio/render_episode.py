@@ -2243,9 +2243,15 @@ def youtube_payload(episode, status_block):
         tags.append(t)
         tags_chars += len(t) + 1
     desc = str(episode.get("description_ar") or "").strip()
+    is_long_fmt = str(episode.get("format") or "short").strip().lower() == "long"
+    yt_chapters = str(episode.get("computed_youtube_chapters_ar") or "").strip()
+    if is_long_fmt and yt_chapters and "00:00" not in desc:
+        desc = f"{desc}\n\nالفصول:\n{yt_chapters}".strip()
     missing_hashes = [
         str(h).strip() for h in (seo.get("youtube_hashtags") or [])[:5]
-        if str(h).strip().startswith("#") and str(h).strip().lower() not in desc.lower()
+        if str(h).strip().startswith("#")
+        and (not is_long_fmt or str(h).strip().lower() != "#shorts")
+        and str(h).strip().lower() not in desc.lower()
     ]
     if missing_hashes:
         desc = f"{desc}\n{' '.join(missing_hashes)}".strip()
@@ -3298,6 +3304,8 @@ CINEMA_VISUAL_MODE_MAP: dict[str, tuple[str, str]] = {
     "multi_mode": ("hybrid", "engine_d_hybrid"),
     "mode_d": ("hybrid", "engine_d_hybrid"),
     "engine_d_hybrid": ("hybrid", "engine_d_hybrid"),
+    "athar_cinema": ("athar_cinema", "engine_athar_cinema"),
+    "engine_athar_cinema": ("athar_cinema", "engine_athar_cinema"),
 }
 
 CINEMA_VISION_REPAIR_STRATEGIES: tuple[str, ...] = (
@@ -3379,6 +3387,8 @@ def resolve_episode_visual_mode(episode: dict[str, Any]) -> dict[str, Any]:
             return {"visual_mode": "pure_flux", "production_engine": "flux_ai_scenic", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
         if only_src in ("ai_video_gen", "ai_video", "flux_video", "wan_video", "image_to_video"):
             return {"visual_mode": "pure_flux", "production_engine": "ai_video_gen", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
+        if only_src in ("athar_cinema", "engine_athar_cinema"):
+            return {"visual_mode": "athar_cinema", "production_engine": "engine_athar_cinema", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
         if only_src in ("motion_board", "motion", "motion_graphics", "motion_animation", "svg_animation", "graphics", "typography_canvas", "infographic", "infographics", "timeline", "timelines", "diagram", "animated_diagrams", "whiteboard", "whiteboard_animation"):
             return {"visual_mode": "pure_typography_canvas", "production_engine": "engine_c_motion_board", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
 
@@ -3677,21 +3687,25 @@ def mix_halal_ambience_under_voice_wav(
     return None
 
 
-def _video_camera_crop_filter(camera_motion: str, dur_s: float) -> str:
-    """Smooth zero-jitter FFmpeg camera pan/tilt/drift filter for 9:16 video clips (Stock 4K & AI Video Gen)."""
+def _video_camera_crop_filter(camera_motion: str, dur_s: float, width: int = 1080, height: int = 1920) -> str:
+    """Smooth zero-jitter FFmpeg camera pan/tilt/drift filter for 9:16 Shorts and 16:9 Long-Form video clips."""
     cam = str(camera_motion or "").strip().lower().replace("-", "_")
     d = max(1.0, round(float(dur_s), 2))
+    ow, oh = int(round(width * 1.111)), int(round(height * 1.111))
+    dw, dh = int(round(width * 1.078)), int(round(height * 1.078))
     if cam == "pan_right":
-        return f"scale=1200:2134:force_original_aspect_ratio=increase,crop=1080:1920:x='min(iw-1080,max(0,(iw-1080)*t/{d}))':y='(ih-1920)/2',fps=24"
+        return f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={width}:{height}:x='min(iw-{width},max(0,(iw-{width})*t/{d}))':y='(ih-{height})/2',fps=24"
     if cam == "pan_left":
-        return f"scale=1200:2134:force_original_aspect_ratio=increase,crop=1080:1920:x='min(iw-1080,max(0,(iw-1080)*(1-t/{d})))':y='(ih-1920)/2',fps=24"
+        return f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={width}:{height}:x='min(iw-{width},max(0,(iw-{width})*(1-t/{d})))':y='(ih-{height})/2',fps=24"
     if cam == "tilt_up":
-        return f"scale=1200:2134:force_original_aspect_ratio=increase,crop=1080:1920:x='(iw-1080)/2':y='min(ih-1920,max(0,(ih-1920)*(1-t/{d})))',fps=24"
+        return f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={width}:{height}:x='(iw-{width})/2':y='min(ih-{height},max(0,(ih-{height})*(1-t/{d})))',fps=24"
     if cam == "tilt_down":
-        return f"scale=1200:2134:force_original_aspect_ratio=increase,crop=1080:1920:x='(iw-1080)/2':y='min(ih-1920,max(0,(ih-1920)*t/{d}))',fps=24"
+        return f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={width}:{height}:x='(iw-{width})/2':y='min(ih-{height},max(0,(ih-{height})*t/{d}))',fps=24"
     if cam == "dramatic_drift":
-        return f"scale=1164:2070:force_original_aspect_ratio=increase,crop=1080:1920:x='min(iw-1080,max(0,(iw-1080)*(0.5+0.42*sin(0.7*t))))':y='min(ih-1920,max(0,(ih-1920)*(0.75-0.55*t/{d})))',fps=24"
-    return "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24"
+        return f"scale={dw}:{dh}:force_original_aspect_ratio=increase,crop={width}:{height}:x='min(iw-{width},max(0,(iw-{width})*(0.5+0.42*sin(0.7*t))))':y='min(ih-{height},max(0,(ih-{height})*(0.75-0.55*t/{d})))',fps=24"
+    if width == 1080 and height == 1920:
+        return "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24"
+    return f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps=24"
 
 
 def _composite_stock_with_timed_captions(
@@ -3704,6 +3718,8 @@ def _composite_stock_with_timed_captions(
     *,
     lut_eq: str,
     is_quran: bool = False,
+    width: int = 1080,
+    height: int = 1920,
 ) -> None:
     """Composites muted (-an) stock video with voice-synced timed RTL phrase overlays (reusing precomputed
     Whisper/speech-span caption_phrases) or a single static card for Quran/short-line scenes."""
@@ -3723,9 +3739,9 @@ def _composite_stock_with_timed_captions(
     cap_phrases = [] if is_quran else (
         pre_phrases or split_arabic_caption_phrases(str(scene_spec.get("spoken_caption_ar") or scene_spec.get("body_ar") or ""), dur_s, max_words=6)
     )
-    vid_scale_crop = _video_camera_crop_filter(str(scene_spec.get("camera_motion") or ""), dur_s)
+    vid_scale_crop = _video_camera_crop_filter(str(scene_spec.get("camera_motion") or ""), dur_s, width=width, height=height)
     if len(cap_phrases) > 1:
-        ov_items = render_timed_caption_overlays_batch(scene_spec, cap_phrases, cap_dir, width=1080, height=1920, rtl=True)
+        ov_items = render_timed_caption_overlays_batch(scene_spec, cap_phrases, cap_dir, width=width, height=height, rtl=True)
         ff_cmd = ["ffmpeg", "-y", "-an", "-stream_loop", "-1", "-i", str(stock_path)]
         for ov_p, _, _ in ov_items:
             ff_cmd += ["-i", str(ov_p)]
@@ -3750,7 +3766,7 @@ def _composite_stock_with_timed_captions(
     else:
         cap_dir.mkdir(parents=True, exist_ok=True)
         overlay_png = cap_dir / "overlay_static.png"
-        render_transparent_arabic_overlay_png(scene_spec, overlay_png, width=1080, height=1920, rtl=True)
+        render_transparent_arabic_overlay_png(scene_spec, overlay_png, width=width, height=height, rtl=True)
         run_cmd([
             "ffmpeg", "-y",
             "-an", "-stream_loop", "-1", "-i", str(stock_path),
@@ -4068,6 +4084,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     ep_visual_mode = visual_mode_plan["visual_mode"]
     ep_engine = visual_mode_plan["production_engine"]
     ep_stock_query = str(sc.get("stock_nature_query") or "").strip()
+    is_long_ep = str(episode.get("format") or "short").strip().lower() == "long"
+    vid_w, vid_h = (1920, 1080) if is_long_ep else (1080, 1920)
+    flux_w, flux_h = (1024, 576) if is_long_ep else (576, 1024)
+    thumb_w, thumb_h = (1280, 720) if is_long_ep else (1080, 1920)
 
     has_quran_scene = episode_uses_recitation(ch_id, sc)
     verified_ayah: dict[str, Any] = {}
@@ -4349,23 +4369,37 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "is_quran_recitation": False,
             }
             # Plug-and-Play Scene Engine Registry (studio/engines/ — isolated try/except sandbox for employee/FORGE engines!)
-            if scene_spec["custom_engine_id"] and not scene_spec["custom_scene_html"]:
+            # Note: video-producing engines (`athar_cinema`, `engine_athar_cinema`, or any future `python_video` plugin)
+            # execute right below once `seg_mp4` and FLUX plates are ready; HTML/SVG plugins populate `scene_spec` here.
+            if (
+                scene_spec["custom_engine_id"]
+                and scene_spec["custom_engine_id"] not in ("athar_cinema", "engine_athar_cinema")
+                and not scene_spec["custom_scene_html"]
+            ):
                 eng_res = run_registered_scene_engine(
                     scene_spec["custom_engine_id"],
                     scene_spec,
-                    {"channel_id": ch_id, "accent_hex": accent_hex, "bg_hex": bg_hex},
+                    {"channel_id": ch_id, "accent_hex": accent_hex, "bg_hex": bg_hex, "width": vid_w, "height": vid_h},
                 )
                 if eng_res.get("ok"):
                     if eng_res.get("custom_scene_html"):
                         scene_spec["custom_scene_html"] = str(eng_res["custom_scene_html"])
                     elif eng_res.get("custom_svg_art"):
                         scene_spec["custom_svg_art"] = str(eng_res["custom_svg_art"])
+                    elif eng_res.get("video_path"):
+                        scene_spec["_prebuilt_plugin_video_path"] = str(eng_res["video_path"])
                     print(f"[SCENE ENGINE PLUGIN] scene={idx+1} engine={scene_spec['custom_engine_id']} ok ({eng_res.get('elapsed_ms')}ms)")
                 else:
                     print(f"[WARN] Scene engine plugin fallback on scene={idx+1} ({scene_spec['custom_engine_id']}): {eng_res.get('error')}")
 
         # Decide this scene's visual source 100% freely from AGT-15/AGT-05's visual_mode + per-scene script (NEVER force hybrid over custom motion graphics!)
         explicit_src = str(s.get("visual_source") or "").strip().lower()
+        want_athar = (
+            explicit_src in ("athar_cinema", "engine_athar_cinema")
+            or str(s.get("custom_engine_id") or sc.get("custom_engine_id") or "").strip().lower() in ("athar_cinema", "engine_athar_cinema")
+            or (not explicit_src and ep_engine == "engine_athar_cinema")
+            or (isinstance(s.get("sub_shots"), list) and len(s["sub_shots"]) > 0)
+        )
         has_explicit_motion_payload = bool(
             str(s.get("custom_svg_art") or "").strip()
             or str(s.get("custom_scene_html") or "").strip()
@@ -4404,6 +4438,128 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         seg_mp4 = work / f"seg_{idx:02d}.mp4"
         rendered_stock = False
         used_stock_video_path: Path | None = None
+
+        # Prebuilt video artifact from any registered `python_video` plugin engine
+        prebuilt_vid = str(scene_spec.get("_prebuilt_plugin_video_path") or "").strip()
+        if prebuilt_vid and Path(prebuilt_vid).exists() and is_valid_video_file(Path(prebuilt_vid), min_bytes=5_000):
+            shutil.copy2(prebuilt_vid, seg_mp4)
+            rendered_stock = True
+            scene_engines_used.append(f"plugin_video:{scene_spec.get('custom_engine_id')}")
+
+        # Athar C++17 Multi-Aspect Software Cinema Engine (`athar_cinema` — works in BOTH 9:16 Shorts & 16:9 Long-Form at $0.00, 0s GPU!)
+        if not rendered_stock and want_athar:
+            try:
+                base_url_ath = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
+                bridge_key_ath = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
+
+                def _fetch_athar_plate(prompt_text: str, plate_file: Path) -> Path | None:
+                    p_raw = str(prompt_text or "").strip()
+                    if not (base_url_ath and bridge_key_ath and p_raw):
+                        return None
+                    try:
+                        try:
+                            from studio.ai_visual_policy_router import route_ai_visual_prompt_smart
+                        except ImportError:
+                            from ai_visual_policy_router import route_ai_visual_prompt_smart
+                        rt = route_ai_visual_prompt_smart(
+                            p_raw,
+                            channel_id=ch_id,
+                            purpose="ai_video_gen",
+                            allow_stock_reroute=False,
+                            episode_script=sc,
+                            mood_hint=str(sc.get("directing_style_ar") or ""),
+                        )
+                        safe_p = str(rt.get("prompt_en") or assert_tamanina_modesty_prompt_safe(p_raw, channel_id=ch_id))
+                        req_f = urllib.request.Request(
+                            f"{base_url_ath}/api/scene-image",
+                            data=json.dumps({
+                                "channel_id": ch_id,
+                                "scene_image_prompt_en": safe_p,
+                                "director_shot": safe_p,
+                                "width": flux_w,
+                                "height": flux_h,
+                                "character_id": "scenic_backdrop",
+                                "allow_scenic_only": True,
+                            }, ensure_ascii=False).encode("utf-8"),
+                            headers={"Content-Type": "application/json", "Authorization": f"Bearer {bridge_key_ath}", "User-Agent": CREATOR_UA},
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(req_f, timeout=45) as fr_ath:
+                            fd_ath = json.loads(fr_ath.read().decode("utf-8"))
+                        b64_ath = str(fd_ath.get("image_base64") or "").strip()
+                        if b64_ath and is_valid_image_base64(b64_ath, min_bytes=1024):
+                            plate_file.write_bytes(base64.b64decode(b64_ath))
+                            if plate_file.stat().st_size > 2000:
+                                return plate_file
+                    except Exception as _pe:
+                        print(f"[WARN] Athar FLUX plate fetch skipped on scene {idx+1}: {_pe}")
+                    return None
+
+                raw_subs = s.get("sub_shots") if isinstance(s.get("sub_shots"), list) and s.get("sub_shots") else None
+                athar_payload: dict[str, Any] = {
+                    "title_ar": str(s.get("chapter_title_ar") or s.get("on_screen_title_ar") or scene_spec.get("headline_ar") or ""),
+                    "subtitle_ar": str(s.get("on_screen_subtitle_ar") or s.get("voiceover") or scene_spec.get("spoken_caption_ar") or ""),
+                    "citation_ar": str(scene_spec.get("citation_ar") or s.get("athar_note_ar") or ""),
+                    "athar_fx": str(s.get("athar_fx") or sc.get("athar_fx") or "god_rays"),
+                    "athar_line_ar": str(s.get("athar_line_ar") or ""),
+                    "athar_source_ar": str(s.get("athar_source_ar") or ""),
+                    "map_waypoints": s.get("map_waypoints") if isinstance(s.get("map_waypoints"), list) else [],
+                    "bg_hex": str(scene_spec.get("bg_hex") or bg_hex),
+                    "accent_hex": str(scene_spec.get("accent_hex") or accent_hex),
+                }
+                if raw_subs:
+                    hydrated_subs: list[dict[str, Any]] = []
+                    for s_i, sub_item in enumerate(raw_subs[:6]):
+                        sd = dict(sub_item) if isinstance(sub_item, dict) else {}
+                        fx_k = str(sd.get("athar_fx") or athar_payload["athar_fx"]).strip().lower()
+                        if fx_k not in ("celestial_night", "starry_night", "relief_map", "relief_map_north", "relief_map_turn", "relief_map_route", "relief_map_coast"):
+                            p_file = _fetch_athar_plate(
+                                str(sd.get("flux_prompt_en") or s.get("flux_prompt_en") or ""),
+                                work / f"athar_plate_{idx:02d}_{s_i:02d}.jpg",
+                            )
+                            if p_file:
+                                sd["image_path"] = str(p_file)
+                                if idx not in clean_hero_frames:
+                                    clean_hero_frames[idx] = p_file
+                        hydrated_subs.append(sd)
+                    athar_payload["sub_shots"] = hydrated_subs
+                else:
+                    fx_single = athar_payload["athar_fx"].strip().lower()
+                    if fx_single not in ("celestial_night", "starry_night", "relief_map", "relief_map_north", "relief_map_turn", "relief_map_route", "relief_map_coast"):
+                        p_single = _fetch_athar_plate(
+                            str(s.get("flux_prompt_en") or s.get("stock_query_en") or ""),
+                            work / f"athar_plate_{idx:02d}_00.jpg",
+                        )
+                        if p_single:
+                            athar_payload["image_path"] = str(p_single)
+                            clean_hero_frames[idx] = p_single
+
+                ath_res = run_registered_scene_engine(
+                    "athar_cinema",
+                    athar_payload,
+                    {
+                        "channel_id": ch_id,
+                        "width": vid_w,
+                        "height": vid_h,
+                        "fps": 24,
+                        "duration_sec": dur_s,
+                        "audio_path": str(wav_p),
+                        "output_mp4_path": str(seg_mp4),
+                        "brand_ar": str(sc.get("series_brand_ar") or ("مساحة طمأنينة" if ch_id == "tamanina_space" else "")),
+                        "bg_hex": athar_payload["bg_hex"],
+                        "accent_hex": athar_payload["accent_hex"],
+                    },
+                )
+                if ath_res.get("ok") and seg_mp4.exists() and seg_mp4.stat().st_size > 5_000:
+                    rendered_stock = True
+                    want_flux_scenic = False
+                    want_stock = False
+                    scene_engines_used.append(f"engine_athar_cinema:{'16x9' if is_long_ep else '9x16'}")
+                    print(f"[ATHAR C++17 CINEMA] Scene {idx+1}: rendered {vid_w}x{vid_h} ({dur_s:.1f}s, {ath_res.get('elapsed_ms')}ms, $0.00)")
+                else:
+                    print(f"[WARN] Athar engine fallback on scene {idx+1}: {ath_res.get('error')}")
+            except Exception as ath_exc:
+                print(f"[WARN] Athar engine exception fallback on scene {idx+1}: {ath_exc}")
 
         # Optional 100% Free Cloudflare FLUX.2 Klein 4B Scenic Backdrop + Optional Wan 2.2 ZeroGPU Image-to-Video ($0.00, 0s paid GPU!)
         if want_flux_scenic:
@@ -4457,8 +4613,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             "channel_id": ch_id,
                             "scene_image_prompt_en": safe_flux_prompt,
                             "director_shot": safe_flux_prompt,
-                            "width": 576,
-                            "height": 1024,
+                            "width": flux_w,
+                            "height": flux_h,
                             "character_id": "scenic_backdrop",
                             "allow_scenic_only": True,
                         }, ensure_ascii=False).encode("utf-8"),
@@ -4544,7 +4700,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                                 if wan_provider_used:
                                     _composite_stock_with_timed_captions(
                                         wan_mp4, scene_spec, wav_p, dur_s, seg_mp4, work / f"seg_{idx:02d}_ai_caps",
-                                        lut_eq=warm_lut_eq, is_quran=False,
+                                        lut_eq=warm_lut_eq, is_quran=False, width=vid_w, height=vid_h,
                                     )
                                     if seg_mp4.exists() and seg_mp4.stat().st_size > 20_000:
                                         rendered_stock = True
@@ -4580,8 +4736,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             mb_flux = render_motion_board_mp4(
                                 {
                                     "title_ar": str(episode.get("title_ar") or ch_id),
-                                    "width": 1080,
-                                    "height": 1920,
+                                    "width": vid_w,
+                                    "height": vid_h,
                                     "fps": 24,
                                     "music_allowed": music_allowed,
                                     "illustrations_allowed": illustrations_allowed,
@@ -4643,7 +4799,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     if best_clip.media_type == "video" and is_valid_video_file(dl_path, min_bytes=20_000):
                         _composite_stock_with_timed_captions(
                             dl_path, scene_spec, wav_p, dur_s, seg_mp4, work / f"seg_{idx:02d}_caps",
-                            lut_eq=warm_lut_eq, is_quran=is_quran,
+                            lut_eq=warm_lut_eq, is_quran=is_quran, width=vid_w, height=vid_h,
                         )
                         if seg_mp4.exists() and seg_mp4.stat().st_size > 20_000:
                             rendered_stock = True
@@ -4657,8 +4813,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         mb_single = render_motion_board_mp4(
                             {
                                 "title_ar": str(episode.get("title_ar") or "مساحة طمأنينة"),
-                                "width": 1080,
-                                "height": 1920,
+                                "width": vid_w,
+                                "height": vid_h,
                                 "fps": 24,
                                 "music_allowed": False,
                                 "illustrations_allowed": False,
@@ -4688,7 +4844,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             used_stock_urls.add(str(c_stock["url"]))
                         _composite_stock_with_timed_captions(
                             cinema_raw, scene_spec, wav_p, dur_s, seg_mp4, work / f"seg_{idx:02d}_cin_caps",
-                            lut_eq=warm_lut_eq, is_quran=is_quran,
+                            lut_eq=warm_lut_eq, is_quran=is_quran, width=vid_w, height=vid_h,
                         )
                         if seg_mp4.exists() and seg_mp4.stat().st_size > 20_000:
                             rendered_stock = True
@@ -4721,8 +4877,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             mb_res = render_motion_board_mp4(
                 {
                     "title_ar": str(episode.get("title_ar") or "مساحة طمأنينة"),
-                    "width": 1080,
-                    "height": 1920,
+                    "width": vid_w,
+                    "height": vid_h,
                     "fps": 24,
                     "music_allowed": False,
                     "illustrations_allowed": False,
@@ -4770,6 +4926,25 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     ep_clean = re.sub(r"[^a-zA-Z0-9_-]", "", str(episode.get("id") or "TAM-EP")) or "TAM-EP"
     out_mp4 = OUT_DIR / f"{ep_clean}_tamanina_1080p.mp4"
     total_dur = _concat_segments(scene_segments, out_mp4)
+
+    # Auto-compute exact YouTube Chapters (`00:00` timestamps) from measured chapter audio durations on Long-Form episodes!
+    if is_long_ep and len(rendered_scene_records) >= 3:
+        chap_lines: list[str] = []
+        cum_t = 0.0
+        for c_idx, rec in enumerate(rendered_scene_records):
+            raw_sc_obj = raw_scenes[rec["idx"]] if rec["idx"] < len(raw_scenes) and isinstance(raw_scenes[rec["idx"]], dict) else {}
+            ch_title = str(
+                raw_sc_obj.get("chapter_title_ar")
+                or raw_sc_obj.get("on_screen_title_ar")
+                or (rec.get("scene_spec") or {}).get("headline_ar")
+                or f"الفصل {c_idx + 1}"
+            ).strip()[:64]
+            mm = int(cum_t) // 60
+            ss_rem = int(cum_t) % 60
+            stamp = "00:00" if c_idx == 0 else f"{mm:02d}:{ss_rem:02d}"
+            chap_lines.append(f"{stamp} {ch_title}")
+            cum_t += float(rec.get("dur_s") or 0.0)
+        episode["computed_youtube_chapters_ar"] = "\n".join(chap_lines)
 
     raw_frame_jpg = work / f"{ep_clean}_hero_frame.jpg"
     # Dedicated AI Thumbnail Poster (AGT-05 Yara `thumbnail_flux_prompt_en`) — `$0.00` via Cloudflare FLUX!
@@ -4836,8 +5011,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             "channel_id": ch_id,
                             "scene_image_prompt_en": f"{safe_thumb_prompt}, no text, no letters, no watermark, ultra clean modern poster composition",
                             "director_shot": f"{safe_thumb_prompt}, no text, no letters, no watermark, ultra clean modern poster composition",
-                            "width": 576,
-                            "height": 1024,
+                            "width": flux_w,
+                            "height": flux_h,
                             "character_id": "thumbnail_poster",
                             "allow_scenic_only": True,
                         }, ensure_ascii=False).encode("utf-8"),
@@ -4895,6 +5070,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             text_hex=str(palette.get("text") or "#FFFFFF"),
             bg_image_path=raw_frame_jpg if raw_frame_jpg.exists() else None,
             output_jpg=thumb_jpg,
+            width=thumb_w,
+            height=thumb_h,
             thumbnail_style=modern_style,
             highlight_keywords_ar=ep_highlight_keywords,
             cta_badge_ar=thumb_cta_ar,

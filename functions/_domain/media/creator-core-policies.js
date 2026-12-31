@@ -660,12 +660,21 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [], r
   const isDuplicateTitle = recentTitles.some((t) => t && t.trim() === title.trim());
   const uniqueCharacters = new Set(scenes.map((s) => s.character).filter(Boolean));
   const distinctSceneQueries = new Set(
-    scenes.map((s) => (
-      s.video_query
-      || s.stock_query_en
-      || s.flux_prompt_en
-      || (s.visual_source === 'motion_board' ? `motion:${s.motion_mode || ''}:${s.surah_ayah_ref || s.on_screen_title_ar || ''}` : '')
-    )).filter(Boolean)
+    scenes.map((s) => {
+      const subSig = Array.isArray(s?.sub_shots) && s.sub_shots.length
+        ? s.sub_shots.map((sh) => `${sh?.athar_fx || ''}:${sh?.flux_prompt_en || sh?.hero_ar || ''}`).join('|')
+        : '';
+      return (
+        s.video_query
+        || s.stock_query_en
+        || s.flux_prompt_en
+        || subSig
+        || (s.custom_engine_id ? `engine:${s.custom_engine_id}:${s.athar_fx || ''}:${s.chapter_title_ar || s.on_screen_title_ar || ''}` : '')
+        || (s.custom_scene_html ? `html:${String(s.custom_scene_html).slice(0, 64)}` : '')
+        || (s.custom_svg_art ? `svg:${String(s.custom_svg_art).slice(0, 64)}` : '')
+        || (s.visual_source === 'motion_board' ? `motion:${s.motion_mode || ''}:${s.surah_ayah_ref || s.on_screen_title_ar || ''}` : '')
+      );
+    }).filter(Boolean)
   );
   const originalityOk = !isDuplicateTitle && scenes.length >= 3 && distinctSceneQueries.size >= Math.min(3, scenes.length);
   if (!originalityOk) score -= 30;

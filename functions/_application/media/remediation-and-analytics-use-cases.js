@@ -702,26 +702,54 @@ export async function clipLongEpisodeToShorts(env, { channelId = 'zozo_crew', ep
   const scenes = Array.isArray(longScript.scenes) ? longScript.scenes : [];
   if (scenes.length < 3) return { channel_id: channelId, source_episode_id: longRow.id, clipped_count: 0, shorts: [] };
 
-  const clipCount = Math.max(1, Math.min(3, Number(maxClips) || 3));
+  const isZozoChannel = channelId === 'zozo_crew';
+  const clipCount = Math.max(1, Math.min(3, Number(maxClips) || (isZozoChannel ? 3 : 1)));
   const windows = [];
   for (let c = 0; c < clipCount; c++) {
     const startIdx = Math.min(Math.max(0, scenes.length - 3), c * Math.max(1, Math.floor((scenes.length - 2) / clipCount)));
-    const slice = scenes.slice(startIdx, startIdx + 3).map((s) => ({ ...s, use_lip_sync: true }));
+    const slice = scenes.slice(startIdx, startIdx + (isZozoChannel ? 3 : 2)).map((s) => (
+      isZozoChannel
+        ? { ...s, use_lip_sync: true }
+        : {
+            ...s,
+            use_lip_sync: false,
+            visual_source: s.visual_source || 'athar_cinema',
+            custom_engine_id: s.custom_engine_id || 'athar_cinema',
+            sub_shots: Array.isArray(s.sub_shots) ? s.sub_shots.slice(0, 2) : undefined,
+          }
+    ));
     if (slice.length >= 2) windows.push({ clip_no: c + 1, startIdx, slice });
   }
 
   const createdShorts = [];
   for (const win of windows) {
     const firstLine = String(win.slice[0]?.voiceover || '').trim();
-    const shortTitle = `${truncateOnWordBoundary(longRow.title_ar, 44)} (مقطع ${win.clip_no}) 🎙️😹`;
-    const shortScript = {
-      ...longScript,
-      directing_style_ar: `مقطع فيروسي سريع من بودكاست «${longRow.title_ar}»`,
-      visual_engine: longScript.visual_engine === 'podcast_lip_sync' ? 'podcast_lip_sync' : 'cinematic_ai_scenes',
-      use_lip_sync: true,
-      clipped_from_episode_id: longRow.id,
-      scenes: win.slice,
-    };
+    const shortTitle = isZozoChannel
+      ? `${truncateOnWordBoundary(longRow.title_ar, 44)} (مقطع ${win.clip_no}) 🎙️😹`
+      : `${truncateOnWordBoundary(longRow.title_ar, 52)} — القصة التي لم تسمعها`;
+    const longWatchLink = longRow.youtube_video_id ? `\n🎬 الحلقة الوثائقية الكاملة هنا: https://youtu.be/${longRow.youtube_video_id}` : '';
+    const shortScript = isZozoChannel
+      ? {
+          ...longScript,
+          directing_style_ar: `مقطع فيروسي سريع من بودكاست «${longRow.title_ar}»`,
+          visual_engine: longScript.visual_engine === 'podcast_lip_sync' ? 'podcast_lip_sync' : 'cinematic_ai_scenes',
+          use_lip_sync: true,
+          clipped_from_episode_id: longRow.id,
+          scenes: win.slice,
+        }
+      : {
+          ...longScript,
+          production_engine: 'engine_athar_cinema',
+          visual_engine: 'engine_athar_cinema',
+          directing_style_ar: `شورت ترويجي سينمائي 9:16 بمحرك أثر يفتح الفضول للحلقة الوثائقية «${longRow.title_ar}»`,
+          use_lip_sync: false,
+          requires_gpu: false,
+          music_allowed: false,
+          illustrations_allowed: false,
+          clipped_from_episode_id: longRow.id,
+          pinned_comment_ar: `إيه رأيك في البداية دي؟${longWatchLink} وصلِّ على النبي ﷺ 🤍`,
+          scenes: win.slice,
+        };
     const seo = await researchLiveTagsAndHashtags(env, {
       topicAr: longRow.title_ar,
       titleAr: shortTitle,
@@ -732,25 +760,41 @@ export async function clipLongEpisodeToShorts(env, { channelId = 'zozo_crew', ep
       skipAiSeo: true,
     });
     finishDraft(shortScript, 'short');
+    const shortDesc = `${shortTitle}${longWatchLink}\n\n${seo.youtube_hashtags.join(' ')}`;
     const ypp = runYppMonetizationAudit({
       channel: chRow,
-      episode: { title_ar: shortTitle, hook_ar: firstLine, description_ar: `${shortTitle}\n\n${seo.youtube_hashtags.join(' ')}`, format: 'short', seo, script: shortScript },
+      episode: { title_ar: shortTitle, hook_ar: firstLine, description_ar: shortDesc, format: 'short', seo, script: shortScript },
       recentTitles: [],
     });
     const shortId = uid('EP');
     const pubStatus = ypp.can_auto_publish ? 'ypp_approved_ready_to_render' : 'needs_ypp_fix';
-    await db.prepare(
-      `INSERT INTO creator_episodes (
-        id, channel_id, meeting_id, format, dialect, title_ar, hook_ar, description_ar,
-        script_json, seo_json, ypp_score, ypp_verdict, ypp_report_json, publish_status,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'egyptian', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      shortId, channelId, longRow.meeting_id || '', shortTitle, firstLine,
-      `${shortTitle}\n\n${seo.youtube_hashtags.join(' ')}`,
-      JSON.stringify(shortScript), JSON.stringify(seo), ypp.score, ypp.verdict,
-      JSON.stringify(ypp), pubStatus, cairo.iso, cairo.iso
-    ).run();
+    if (isZozoChannel) {
+      await db.prepare(
+        `INSERT INTO creator_episodes (
+          id, channel_id, meeting_id, format, dialect, title_ar, hook_ar, description_ar,
+          script_json, seo_json, ypp_score, ypp_verdict, ypp_report_json, publish_status,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'egyptian', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        shortId, channelId, longRow.meeting_id || '', shortTitle, firstLine,
+        shortDesc,
+        JSON.stringify(shortScript), JSON.stringify(seo), ypp.score, ypp.verdict,
+        JSON.stringify(ypp), pubStatus, cairo.iso, cairo.iso
+      ).run();
+    } else {
+      await db.prepare(
+        `INSERT INTO creator_episodes (
+          id, channel_id, meeting_id, format, dialect, title_ar, hook_ar, description_ar,
+          script_json, seo_json, ypp_score, ypp_verdict, ypp_report_json, publish_status,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, 'short', 'egyptian', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        shortId, channelId, longRow.meeting_id || '', shortTitle, firstLine,
+        shortDesc,
+        JSON.stringify(shortScript), JSON.stringify(seo), ypp.score, ypp.verdict,
+        JSON.stringify(ypp), pubStatus, cairo.iso, cairo.iso
+      ).run();
+    }
     createdShorts.push({ id: shortId, title_ar: shortTitle, scenes_count: win.slice.length, ypp_score: ypp.score, publish_status: pubStatus });
   }
 

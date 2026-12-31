@@ -232,3 +232,49 @@ export function buildChannelMissionDirective(missionContract = null) {
     trapsHint,
   ].filter(Boolean).join('\n');
 }
+
+/**
+ * Pure domain resolver for a channel's autonomous Daily 5–10m Long-Form Documentary slot (`longform_daily`).
+ * Strictly opt-in (`bible.longform_daily.enabled === true`) so all existing channels and tests remain 100%
+ * untouched unless explicitly enabled on the channel's `character_bible_json`.
+ */
+export function resolveChannelLongformPolicy(channelId = '', channelRowOrBible = null) {
+  const cid = String(channelId || '').trim().toLowerCase();
+  const bible = channelRowOrBible?.character_bible_json
+    ? safeParseJson(channelRowOrBible.character_bible_json)
+    : safeParseJson(channelRowOrBible);
+  const cfg = (bible?.longform_daily && typeof bible.longform_daily === 'object') ? bible.longform_daily : null;
+  if (!cfg || cfg.enabled !== true) {
+    return Object.freeze({
+      enabled: false,
+      channel_id: cid,
+      slot_id: 'longform_daily',
+      target_minutes_min: 5,
+      target_minutes_max: 10,
+      chapters_min: 6,
+      chapters_max: 9,
+      preferred_engine: 'engine_athar_cinema',
+      preferred_publish_time_cairo: '21:00',
+      promo_short_crosslink_enabled: false,
+    });
+  }
+  const minM = Math.max(5, Math.min(12, Number(cfg.target_minutes_min) || 5));
+  const maxM = Math.max(minM, Math.min(15, Number(cfg.target_minutes_max) || 10));
+  const cMin = Math.max(5, Math.min(10, Number(cfg.chapters_min) || 6));
+  const cMax = Math.max(cMin, Math.min(12, Number(cfg.chapters_max) || 9));
+  const prefTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(cfg.preferred_publish_time_cairo || '').trim())
+    ? String(cfg.preferred_publish_time_cairo).trim()
+    : '21:00';
+  return Object.freeze({
+    enabled: true,
+    channel_id: cid,
+    slot_id: 'longform_daily',
+    target_minutes_min: minM,
+    target_minutes_max: maxM,
+    chapters_min: cMin,
+    chapters_max: cMax,
+    preferred_engine: String(cfg.preferred_engine || 'engine_athar_cinema').trim() || 'engine_athar_cinema',
+    preferred_publish_time_cairo: prefTime,
+    promo_short_crosslink_enabled: cfg.promo_short_crosslink_enabled !== false,
+  });
+}

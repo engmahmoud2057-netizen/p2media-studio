@@ -602,6 +602,8 @@ export function buildCompetitorAcousticMenu(marwanBrief = null, salmaBriefAr = '
   ].join('\n');
 }
 
+import { buildDynamicEngineMenuDirective } from './studio-engine-catalog.js';
+
 /**
  * Single Source of Truth Visual + Cover + Voice Contract shared across Council Release,
  * Fast-Track, and Evergreen Reserve so ZERO pipeline drift occurs.
@@ -611,6 +613,9 @@ export function buildUnifiedVisualVoiceContractDirective({
   salmaBriefAr = '',
   recentStyleRows = [],
   includePluginEngines = true,
+  channelId = 'tamanina_space',
+  format = 'short',
+  channelBible = null,
 } = {}) {
   const antiClone = buildRecentVisualVoiceAntiCloneDirective(recentStyleRows || []);
   const acousticMenu = buildCompetitorAcousticMenu(marwanBrief, salmaBriefAr);
@@ -619,7 +624,9 @@ export function buildUnifiedVisualVoiceContractDirective({
     '• **عقد الغلاف والرسومات الحرة (`{{BG_IMAGE}}` + `custom_svg_art` + `custom_scene_html`):**',
     '  1) **الغلاف حر 100%:** لو طلبت صورة في `thumbnail_flux_prompt_en` وكتبت `custom_thumbnail_html`، حط `{{BG_IMAGE}}` جوه الـ HTML (مثل `<img src="{{BG_IMAGE}}" .../>`) عشان صورتك تبان بوضوح؛ ولو قاصد عمداً غلاف جرافيك/تايبوجرافي بدون صورة اترك `thumbnail_flux_prompt_en: ""` واكتب `"thumbnail_bg_mode": "graphic_only"` بتباين عالٍ وغنى بصري.',
     '  2) **الرسم الحر مودرن:** في `custom_svg_art` استخدم `viewBox="0 0 1080 1920"` بتدرجات لونية وظلال وعمق بصري (بدون رسوم بدائية فاضية)، واترك الثلث السفلي (`y >= 68%`) نظيفاً للترجمة. وفي `custom_scene_html` استخدم CSS الحي (`var(--p)`, `var(--t)`, `{{BG_IMAGE}}`, `{{HEADLINE}}`, `{{CAPTION}}`) بدون `<script>` وبدون روابط إنترنت خارجية.',
-    ...(includePluginEngines ? ['  3) **محركات سجل الاستوديو (`custom_engine_id`):** يمكنك اختيارياً تفعيل `"custom_engine_id": "modern_parallax_canvas"` (أو أي محرك معتمد في `studio/engines/`) لمشاهد الكاميرا 2.5D.'] : []),
+    ...(includePluginEngines
+      ? [buildDynamicEngineMenuDirective({ channelId, format, channelBible })]
+      : []),
     '  4) **صيغة الألوان (`palette`):** اكتب `palette` ككائن JSON صريح `{"bg":"#RRGGBB","accent":"#RRGGBB","text":"#RRGGBB"}`.',
     acousticMenu,
   ].filter(Boolean);

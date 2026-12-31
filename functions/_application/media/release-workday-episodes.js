@@ -814,6 +814,9 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       marwanBrief: marwanPodBrief,
       salmaBriefAr: salmaSelfPodBrief?.brief_ar || '',
       recentStyleRows: mergedRecentStyleRows,
+      channelId,
+      format: 'short',
+      channelBible: chRow,
     });
     const artDirectionDirectiveAr = [
       agt05ArtSpec

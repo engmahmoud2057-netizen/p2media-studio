@@ -1369,22 +1369,34 @@ export async function postJanaFirstCommentsForPublicEpisodes(db, env, {
   if (!creds?.clientId || !creds?.clientSecret || !creds?.refreshToken) {
     return { ok: false, skipped: true, posted: 0, reason: 'OAUTH_UNAVAILABLE' };
   }
-  const rowsRes = await db.prepare(
-    `SELECT e.id, e.youtube_video_id, json_extract(e.script_json, '$.pinned_comment_ar') AS pinned_comment_ar
-       FROM creator_episodes e
-      WHERE e.channel_id = ?
-        AND e.publish_status = 'published_youtube_verified'
-        AND COALESCE(TRIM(e.youtube_video_id), '') <> ''
-        AND json_valid(e.script_json)
-        AND COALESCE(TRIM(json_extract(e.script_json, '$.pinned_comment_ar')), '') <> ''
-        AND datetime(e.created_at) >= datetime('now', '-4 days')
-        AND NOT EXISTS (
-          SELECT 1 FROM omega_idempotency_keys k
-           WHERE k.idempotency_key = 'first-comment-posted:' || e.channel_id || ':' || e.id
-             AND k.status = 'COMPLETED'
-        )
-      ORDER BY e.updated_at DESC LIMIT ?`
-  ).bind(channelId, limit).all().catch(() => ({ results: [] }));
+  const [rowsRes, latestLongRow] = await Promise.all([
+    db.prepare(
+      `SELECT e.id, e.youtube_video_id, json_extract(e.script_json, '$.pinned_comment_ar') AS pinned_comment_ar
+         FROM creator_episodes e
+        WHERE e.channel_id = ?
+          AND e.publish_status = 'published_youtube_verified'
+          AND COALESCE(TRIM(e.youtube_video_id), '') <> ''
+          AND json_valid(e.script_json)
+          AND COALESCE(TRIM(json_extract(e.script_json, '$.pinned_comment_ar')), '') <> ''
+          AND datetime(e.created_at) >= datetime('now', '-4 days')
+          AND NOT EXISTS (
+            SELECT 1 FROM omega_idempotency_keys k
+             WHERE k.idempotency_key = 'first-comment-posted:' || e.channel_id || ':' || e.id
+               AND k.status = 'COMPLETED'
+          )
+        ORDER BY e.updated_at DESC LIMIT ?`
+    ).bind(channelId, limit).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, title_ar, youtube_video_id
+         FROM creator_episodes
+        WHERE channel_id = ?
+          AND format = 'long'
+          AND publish_status = 'published_youtube_verified'
+          AND COALESCE(TRIM(youtube_video_id), '') <> ''
+          AND datetime(created_at) >= datetime('now', '-4 days')
+        ORDER BY created_at DESC LIMIT 1`
+    ).bind(channelId).first().catch(() => null),
+  ]);
   const candidates = rowsRes?.results || [];
   if (!candidates.length) return { ok: true, skipped: true, posted: 0, reason: 'NO_PENDING_PUBLIC_COMMENTS' };
 
@@ -1408,7 +1420,21 @@ export async function postJanaFirstCommentsForPublicEpisodes(db, env, {
 
   const postedIds = [];
   for (const ep of candidates) {
-    const commentText = String(ep.pinned_comment_ar || '').trim().slice(0, 500);
+    let baseComment = String(ep.pinned_comment_ar || '').trim();
+    if (
+      baseComment
+      && latestLongRow?.youtube_video_id
+      && latestLongRow.id !== ep.id
+      && !baseComment.includes(latestLongRow.youtube_video_id)
+    ) {
+      const epFmtRow = await db.prepare('SELECT format FROM creator_episodes WHERE id = ? AND channel_id = ?')
+        .bind(ep.id, channelId).first().catch(() => null);
+      if (String(epFmtRow?.format || 'short').toLowerCase() === 'short') {
+        const longUrl = `https://youtu.be/${latestLongRow.youtube_video_id}`;
+        baseComment = `${baseComment}\n\n🎬 شوف الحلقة الوثائقية الكاملة («${String(latestLongRow.title_ar || '').slice(0, 58)}»): ${longUrl}`;
+      }
+    }
+    const commentText = baseComment.slice(0, 500);
     if (!commentText) continue;
     const idemKey = `first-comment-posted:${channelId}:${ep.id}`;
     const corr = uid('OMG-CMT');

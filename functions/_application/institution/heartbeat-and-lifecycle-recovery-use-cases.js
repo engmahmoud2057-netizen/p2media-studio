@@ -4,6 +4,7 @@
  */
 
 import { eligibleStudioRevision, PERSISTENT_TRANSIENT_MAX_ATTEMPTS } from "../../_studio-remediation.js";
+import { releaseDailyLongformEpisode } from "../media/release-longform-episode-use-case.js";
 import { cairoNow, extractJsonSafe, uid } from "../../_creator-core.js";
 import { hydrateEnvConfig } from "../../_omega-env-config.js";
 import {
@@ -256,6 +257,8 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         }
       }
       if (slots.length) studioRelease = await releaseWorkdayFn(env, { channelId, slots, missingOnly: recoveryOnly, workdayDate: effectiveDate }).catch(() => null);
+      // Isolated Daily 5–10m Long-Form Documentary slot (`longform_daily` — strictly opt-in via channel bible, never blocks Shorts!)
+      await releaseDailyLongformEpisode(env, { channelId, workdayDate: effectiveDate, fetchImpl }).catch(() => null);
     }
 
     // Bounded autonomous hold-remediation: when Layla (#14) or Hajar (AGT-07) holds a slot,
@@ -818,7 +821,7 @@ export async function maybeDispatchLateStudioRender(env, {
 
   const tomorrowCairoDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' })
     .format(new Date(Date.parse(`${cairo.date}T12:00:00+02:00`) + 86400000));
-  const [readyEp, activeLock, todayDoneRow] = await Promise.all([
+  const [readyEp, activeLock, baseTodayDoneRow] = await Promise.all([
     db.prepare(`SELECT id, publish_status FROM creator_episodes
       WHERE channel_id = ?
         AND publish_status IN ('rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
@@ -838,6 +841,18 @@ export async function maybeDispatchLateStudioRender(env, {
         AND substr(created_at, 1, 10) = ?`).bind(channelId, cairo.date).first().catch(() => ({ cnt: 0 })),
   ]);
   if (!readyEp?.id) return { dispatched: false, reason: 'NO_READY_EPISODE' };
+  const readyFmtRow = await db.prepare('SELECT format FROM creator_episodes WHERE id = ? AND channel_id = ?')
+    .bind(readyEp.id, channelId).first().catch(() => null);
+  const readyFormat = String(readyFmtRow?.format || 'short').trim().toLowerCase() === 'long' ? 'long' : 'short';
+  const formatScopedDoneRow = await db.prepare(`SELECT COUNT(*) AS cnt FROM creator_episodes
+      WHERE channel_id = ?
+        AND COALESCE(format, 'short') = ?
+        AND publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
+        AND COALESCE(TRIM(youtube_video_id), '') <> ''
+        AND substr(created_at, 1, 10) = ?`).bind(channelId, readyFormat, cairo.date).first().catch(() => null);
+  const todayDoneRow = (formatScopedDoneRow && typeof formatScopedDoneRow.cnt !== 'undefined')
+    ? formatScopedDoneRow
+    : baseTodayDoneRow;
   let lockRunId = '';
   if (activeLock?.idempotency_key) {
     const lockMetaRow = await db.prepare(`SELECT response_json FROM omega_idempotency_keys WHERE idempotency_key = ? LIMIT 1`)
@@ -847,7 +862,7 @@ export async function maybeDispatchLateStudioRender(env, {
       return { dispatched: false, reason: 'ACTIVE_STUDIO_LOCK', lock: activeLock.idempotency_key };
     }
   }
-  const dailyTarget = 2;
+  const dailyTarget = readyFormat === 'long' ? 1 : 2;
   const doneToday = Number(todayDoneRow?.cnt || 0);
   // Pillar 4 — Rolling T+1 Buffer: once today's 2 episodes are done and it is >= 13:00 Cairo,
   // allow 1 extra pre-scheduled T+1 buffer upload onto YouTube (`Private` + tomorrow `publishAt`)
@@ -931,7 +946,7 @@ export async function maybeDispatchLateStudioRender(env, {
         ref: String(env?.GITHUB_WORKFLOW_REF || 'main').trim() || 'main',
         inputs: {
           channel_id: channelId,
-          format: 'short',
+          format: readyFormat,
           dialect: 'egyptian',
           tts_engine: 'gemini',
           publish_youtube: 'true',

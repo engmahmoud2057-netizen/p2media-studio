@@ -229,3 +229,25 @@ register_scene_engine(
     ),
     _builtin_modern_parallax_canvas,
 )
+
+try:
+    from studio.engines.athar_cinema_engine import run_athar_scene_plugin as _athar_plugin
+except ImportError:
+    from athar_cinema_engine import run_athar_scene_plugin as _athar_plugin
+
+for _athar_id in ("athar_cinema", "engine_athar_cinema"):
+    register_scene_engine(
+        SceneEngineMeta(
+            engine_id=_athar_id,
+            title_ar="محرك «أثَر» السينمائي C++17 (2.5D + خرائط تضاريس 3D + أشعة وسماء نجوم — 9:16 و 16:9)",
+            kind="python_video",
+            cost_usd=0.0,
+            supports_tamanina=True,
+            requires_gpu=False,
+            description_ar=(
+                "محرك سينمائي C++17 متعدد الخيوط بتكلفة $0 وبدون GPU: عمق 2.5D حقيقي بشبكة مثلثات، "
+                "أشعة حجمية، سماء نجوم دوّارة، خرائط تضاريس 3D بمسارات وبوصلة متحركة، وتايبوجرافي عربي بلمعة معدنية للشورتس 9:16 والفيديو الطويل 16:9."
+            ),
+        ),
+        _athar_plugin,
+    )

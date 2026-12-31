@@ -10,12 +10,13 @@ on:
         required: false
         default: 'tamanina_space'
       format:
-        description: 'نوع الحلقة (Shorts-Only افتراضياً لكوتا ZeroGPU + Gemini 3.8 المجانية)'
+        description: 'نوع الحلقة (short رأسي 9:16 أو long وثائقي أفقي 16:9 بمحرك أثر)'
         required: false
         default: 'short'
         type: choice
         options:
           - short
+          - long
       dialect:
         description: 'اللهجة (مصرية قاهرية 100%)'
         required: false
@@ -57,7 +58,7 @@ jobs:
   render-and-publish-episode:
     name: Render 4K Multi-Voice Episode & Auto-Upload (0 EGP)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -85,7 +86,7 @@ jobs:
           TARGET_CHANNEL_ID: ${{ github.event.inputs.channel_id || 'tamanina_space' }}
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri unzip curl
+          sudo apt-get install -y -qq ffmpeg g++ fonts-noto-core fonts-hosny-amiri unzip curl
 
           # Rhubarb Lip-Sync (needed for Zozo cartoon lip-sync; retry & non-fatal for CPU Motion/Stock channels)
           if curl -fsSL --retry 3 --retry-delay 2 "https://github.com/DanielSWolf/rhubarb-lip-sync/releases/download/v1.14.0/Rhubarb-Lip-Sync-1.14.0-Linux.zip" -o /tmp/rhubarb.zip; then
@@ -144,7 +145,7 @@ jobs:
       - name: Install Python Studio Dependencies (CPU-only + Cloud GPU Gradio Client)
         run: |
           python -m pip install --upgrade pip --quiet
-          pip install --quiet pillow playwright opencv-python-headless numpy scipy onnxruntime faster-whisper huggingface_hub gradio_client kaggle six
+          pip install --quiet pillow playwright opencv-python-headless numpy scipy onnxruntime faster-whisper huggingface_hub gradio_client kaggle six arabic-reshaper python-bidi
           which google-chrome || playwright install chromium
 
       - name: Autonomous Pre-Studio Freshness, Workday Recovery, QA Remediation & Publication Readback
@@ -216,7 +217,7 @@ jobs:
           CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
           CREATOR_CHANNEL_ID: ${{ github.event.inputs.channel_id || 'tamanina_space' }}
-          EPISODE_FORMAT: 'short'
+          EPISODE_FORMAT: ${{ github.event.inputs.format || 'short' }}
           # Institutional Decision Sovereignty: cron windows are execution opportunities, not mandatory quotas.
           SHORTS_STRATEGY_MODE: 'autonomous_council_sovereign'
           DAILY_SHORTS_TARGET: ''
