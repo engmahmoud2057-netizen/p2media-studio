@@ -28,7 +28,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
 
 ENGINE_DIR = Path(__file__).resolve().parent
 CPP_DIR = ENGINE_DIR / "athar_cpp"
-CACHE_DIR = CPP_DIR / ".cache"
+CACHE_DIR = Path(os.environ.get("ATHAR_CACHE_DIR") or (Path(tempfile.gettempdir()) / "p2media_athar_cpp_cache"))
 FILM_BIN = CACHE_DIR / "film"
 
 ATHAR_FX_TO_SCENE_ID: dict[str, int] = {
@@ -45,13 +45,60 @@ ATHAR_FX_TO_SCENE_ID: dict[str, int] = {
     "desert_dust": 7,
     "celestial_night": 8,
     "starry_night": 8,
+    "symbols": 8,
     "clean_parallax": 9,
+    "cinema_plate": 9,
     "relief_map": 10,
     "relief_map_north": 10,
     "relief_map_turn": 11,
     "relief_map_route": 12,
     "relief_map_coast": 13,
+    "map_duel": 15,
+    "force_ratio": 20,
 }
+
+ATHAR_CAM_MAP: dict[str, int] = {
+    "push": 0, "zoom_in": 0,
+    "pull": 1, "zoom_out": 1,
+    "pan_left": 2,
+    "pan_right": 3,
+    "tilt_up": 4,
+    "tilt_down": 5,
+    "orbit": 6, "drift": 6,
+}
+
+ATHAR_SHADER_FX_MAP: dict[str, int] = {
+    "none": 0, "clean": 0,
+    "rays": 1, "god_rays": 1, "volumetric_rays": 1,
+    "lanterns": 2, "lantern_glow": 2,
+    "stars": 3, "starry": 3,
+    "embers": 4, "dust": 4,
+    "rain": 5, "storm": 5,
+    "descent": 6, "light_waves": 6,
+    "sea_caustics": 7, "ocean_caustics": 7,
+}
+
+ATHAR_SYMBOL_SHAPE_MAP: dict[str, int] = {
+    "star": 0, "ornament": 0,
+    "crescent": 1, "moon": 1,
+    "shield": 2,
+    "drop": 3, "raindrop": 3,
+}
+
+
+def sanitize_arabic_glyphs(text: str, font_path: str = "") -> str:
+    """Prevents tofu boxes on fonts (e.g. NotoKufiArabic) that lack bullet/em-dash/colon glyphs."""
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not clean:
+        return ""
+    fp_low = str(font_path or "").lower()
+    if "ﷺ" in clean and "noto" not in fp_low and "amiri" not in fp_low:
+        clean = clean.replace("ﷺ", "صلى الله عليه وسلم")
+    if "kufi" in fp_low or "notosansarabic" in fp_low:
+        clean = clean.replace(" • ", " ، ").replace("•", "،")
+        clean = clean.replace(" — ", "، ").replace("—", "،")
+        clean = clean.replace(" · ", " ، ").replace("·", "،")
+    return clean.strip()
 
 
 def _hex_to_rgb_csv(hex_str: str, fallback: str) -> str:
@@ -62,18 +109,24 @@ def _hex_to_rgb_csv(hex_str: str, fallback: str) -> str:
     return f"{int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)}"
 
 
-def resolve_arabic_font_path() -> str:
-    candidates = [
+def resolve_arabic_font_path(*, prefer_serif: bool = False) -> str:
+    serif_first = [
+        Path("/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf"),
+        Path("/usr/share/fonts/opentype/hosny-amiri/Amiri-Bold.ttf"),
+    ]
+    display_first = [
         ENGINE_DIR.parent / "fonts" / "Cairo-Bold.ttf",
         ENGINE_DIR.parent / "fonts" / "Tajawal-Bold.ttf",
-        Path("/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf"),
+        Path("/usr/share/fonts/truetype/noto/NotoKufiArabic-Bold.ttf"),
         Path("/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf"),
-        Path("/usr/share/fonts/opentype/hosny-amiri/Amiri-Bold.ttf"),
+    ]
+    fallback_all = [
         Path("/System/Library/Fonts/Supplemental/Geeza Pro Bold.ttf"),
         Path("/System/Library/Fonts/GeezaPro.ttc"),
         Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
         Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
     ]
+    candidates = (serif_first + display_first + fallback_all) if prefer_serif else (display_first + serif_first + fallback_all)
     for p in candidates:
         if p.exists():
             return str(p)
@@ -88,12 +141,11 @@ def write_arabic_sprite_rgba(
     max_width: int = 840,
     metal: bool = False,
     muted: bool = False,
+    prefer_serif: bool = False,
     accent_rgb: tuple[int, int, int] = (255, 214, 138),
 ) -> None:
-    clean = re.sub(r"\s+", " ", str(text or "")).strip()
-    fpath = resolve_arabic_font_path()
-    if "ﷺ" in clean and "Noto" not in fpath and "Amiri" not in fpath:
-        clean = clean.replace("ﷺ", "صلى الله عليه وسلم")
+    fpath = resolve_arabic_font_path(prefer_serif=prefer_serif)
+    clean = sanitize_arabic_glyphs(text, fpath)
     if not clean:
         dest.write_bytes(struct.pack("<ii", 0, 0))
         return
@@ -194,16 +246,12 @@ def ensure_athar_binary_compiled() -> Path:
             check=True,
         )
     for key, label in {
-        "makkah": "البداية",
-        "madina": "الوجهة",
-        "thawr": "المحطة",
         "north": "شمال",
         "south": "جنوب",
     }.items():
         sp = CACHE_DIR / f"{key}.rgba"
         if not sp.exists():
-            is_cardinal = key in ("north", "south")
-            write_arabic_sprite_rgba(sp, label, size=42 if is_cardinal else 54, max_width=220, muted=is_cardinal)
+            write_arabic_sprite_rgba(sp, label, size=42, max_width=220, muted=True)
     return FILM_BIN
 
 
@@ -242,14 +290,25 @@ def create_fallback_gradient_plate(folder: Path, *, width: int, height: int, bg_
     return "plate"
 
 
-def resolve_athar_fx_scene_id(fx_name: str, *, has_plate: bool) -> int:
+def resolve_athar_fx_scene_id(fx_name: str, *, has_plate: bool, shot_type: str = "", has_cam_or_fx: bool = False) -> int:
+    st = str(shot_type or "").strip().lower()
+    if st in ("force_ratio",):
+        return 20
+    if st in ("map_duel",):
+        return 15
+    if st in ("symbols",):
+        return 8
+    if st in ("cinema_plate",):
+        return 9
     key = str(fx_name or "").strip().lower()
+    if has_cam_or_fx and key not in ("relief_map", "relief_map_north", "relief_map_turn", "relief_map_route", "relief_map_coast", "map_duel", "force_ratio", "symbols"):
+        return 9
     if key in ATHAR_FX_TO_SCENE_ID:
         sid = ATHAR_FX_TO_SCENE_ID[key]
-        if sid not in (8, 10, 11, 12, 13) and not has_plate:
+        if sid not in (8, 10, 11, 12, 13, 15, 20) and not has_plate:
             return 8
         return sid
-    return 1 if has_plate else 8
+    return 9 if (has_plate and has_cam_or_fx) else (1 if has_plate else 8)
 
 
 def render_athar_shots_to_mp4(
@@ -332,9 +391,23 @@ def render_athar_shots_to_mp4(
 
                     img_raw = sh.get("image_path")
                     img_p = Path(img_raw) if img_raw and Path(str(img_raw)).exists() else None
-                    scene_id = resolve_athar_fx_scene_id(str(sh.get("athar_fx") or ""), has_plate=img_p is not None)
+                    st_raw = str(sh.get("shot_type") or sh.get("type") or "").strip().lower()
+                    if not st_raw:
+                        if isinstance(sh.get("force_ratio"), dict):
+                            st_raw = "force_ratio"
+                        elif isinstance(sh.get("map_duel"), dict) or isinstance(sh.get("map"), dict):
+                            st_raw = "map_duel"
+                    cam_raw = str(sh.get("cam") or "").strip().lower()
+                    fx_raw = str(sh.get("fx") or "").strip().lower()
+                    has_omni_cam_fx = bool(cam_raw in ATHAR_CAM_MAP or fx_raw in ATHAR_SHADER_FX_MAP)
+                    scene_id = resolve_athar_fx_scene_id(
+                        str(sh.get("athar_fx") or ""),
+                        has_plate=img_p is not None,
+                        shot_type=st_raw,
+                        has_cam_or_fx=has_omni_cam_fx,
+                    )
                     plate_slot = "plate"
-                    if scene_id not in (8, 10, 11, 12, 13):
+                    if scene_id not in (8, 10, 11, 12, 13, 15, 20):
                         if img_p is not None:
                             plate_slot = decode_image_to_rgb_plate(img_p, shot_dir, "plate")
                         else:
@@ -342,11 +415,63 @@ def render_athar_shots_to_mp4(
                                 shot_dir, width=width, height=height, bg_hex=bg_hex, accent_hex=accent_hex
                             )
 
-                    if not clean:
+                    shot_env = dict(run_env)
+                    if scene_id == 8:
+                        sym_cnt = sh.get("symbol_count") if sh.get("symbol_count") is not None else sh.get("count")
+                        if sym_cnt is not None:
+                            shot_env["ATHAR_SYM_COUNT"] = str(max(0, min(12, int(sym_cnt))))
+                        shp_key = str(sh.get("shape") or "star").strip().lower()
+                        shot_env["ATHAR_SYM_SHAPE"] = str(ATHAR_SYMBOL_SHAPE_MAP.get(shp_key, 0))
+                    elif scene_id == 9:
+                        shot_env["ATHAR_CAM_MODE"] = str(ATHAR_CAM_MAP.get(cam_raw, 0))
+                        fx_lookup = fx_raw or str(sh.get("athar_fx") or "none").strip().lower()
+                        shot_env["ATHAR_FX_MODE"] = str(ATHAR_SHADER_FX_MAP.get(fx_lookup, 0))
+                        if sh.get("light_x") is not None or sh.get("light_y") is not None:
+                            lx_v = max(0.0, min(1.0, float(sh.get("light_x") if sh.get("light_x") is not None else 0.50)))
+                            ly_v = max(0.0, min(1.0, float(sh.get("light_y") if sh.get("light_y") is not None else 0.22)))
+                            shot_env["ATHAR_LIGHT_XY"] = f"{lx_v:.3f},{ly_v:.3f}"
+                    elif scene_id == 15:
+                        mp = sh.get("map_duel") if isinstance(sh.get("map_duel"), dict) else (sh.get("map") if isinstance(sh.get("map"), dict) else {})
+                        pa = mp.get("point_a") if isinstance(mp.get("point_a"), (list, tuple)) and len(mp.get("point_a")) >= 2 else [0.56, 0.25]
+                        pb = mp.get("point_b") if isinstance(mp.get("point_b"), (list, tuple)) and len(mp.get("point_b")) >= 2 else [0.52, 0.78]
+                        pm = mp.get("meet") if isinstance(mp.get("meet"), (list, tuple)) and len(mp.get("meet")) >= 2 else [0.43, 0.48]
+                        cdeg = float(mp.get("compass_deg") if mp.get("compass_deg") is not None else 205.0)
+                        z0 = float(mp.get("zoom_start") if mp.get("zoom_start") is not None else 1.04)
+                        z1 = float(mp.get("zoom_end") if mp.get("zoom_end") is not None else 1.38)
+                        shot_env["ATHAR_MAP_DUEL"] = f"{float(pa[0]):.3f},{float(pa[1]):.3f},{float(pb[0]):.3f},{float(pb[1]):.3f},{float(pm[0]):.3f},{float(pm[1]):.3f},{cdeg:.2f},{z0:.3f},{z1:.3f}"
+                        if mp.get("secondary_hex"):
+                            shot_env["ATHAR_SECONDARY_RGB"] = _hex_to_rgb_csv(str(mp["secondary_hex"]), "235,76,62")
+                        write_arabic_sprite_rgba(shot_dir / "map_a.rgba", str(mp.get("label_a") or ""), size=40, max_width=340, accent_rgb=ac_tuple)
+                        write_arabic_sprite_rgba(shot_dir / "map_b.rgba", str(mp.get("label_b") or ""), size=40, max_width=340, accent_rgb=(255, 168, 146))
+                        write_arabic_sprite_rgba(shot_dir / "map_meet.rgba", str(mp.get("label_meet") or ""), size=46, max_width=380, metal=True, accent_rgb=ac_tuple)
+                        write_arabic_sprite_rgba(shot_dir / "map_dir.rgba", str(mp.get("label_dir") or ""), size=32, max_width=420, muted=True, accent_rgb=ac_tuple)
+                    elif scene_id == 20:
+                        fr = sh.get("force_ratio") if isinstance(sh.get("force_ratio"), dict) else {}
+                        lc = max(1, min(5000, int(fr.get("left_count") or 100)))
+                        rc = max(1, min(5000, int(fr.get("right_count") or 30)))
+                        shot_env["ATHAR_FORCE_COUNTS"] = f"{lc},{rc}"
+                        if fr.get("left_hex"):
+                            shot_env["ATHAR_FORCE_LEFT_RGB"] = _hex_to_rgb_csv(str(fr["left_hex"]), "235,76,62")
+                        if fr.get("right_hex"):
+                            shot_env["ATHAR_FORCE_RIGHT_RGB"] = _hex_to_rgb_csv(str(fr["right_hex"]), _hex_to_rgb_csv(accent_hex, "255,191,92"))
+                        write_arabic_sprite_rgba(shot_dir / "lbl_l.rgba", str(fr.get("left_label") or ""), size=44, max_width=440, accent_rgb=(255, 168, 146))
+                        write_arabic_sprite_rgba(shot_dir / "lbl_r.rgba", str(fr.get("right_label") or ""), size=44, max_width=440, metal=True, accent_rgb=ac_tuple)
+
+                    shot_clean = bool(clean or sh.get("clean", False))
+                    if not shot_clean:
+                        hero_is_quran = str(sh.get("hero_style") or "").strip().lower() == "quran"
                         write_arabic_sprite_rgba(shot_dir / "brand.rgba", brand_ar, size=26 if is_landscape else 29, max_width=320, muted=True, accent_rgb=ac_tuple)
-                        write_arabic_sprite_rgba(shot_dir / "a.rgba", str(sh.get("line") or ""), size=48 if is_landscape else 64, max_width=text_max_w, accent_rgb=ac_tuple)
-                        write_arabic_sprite_rgba(shot_dir / "h.rgba", str(sh.get("hero") or ""), size=int(sh.get("size") or (88 if is_landscape else 128)), max_width=text_max_w, metal=True, accent_rgb=ac_tuple)
-                        write_arabic_sprite_rgba(shot_dir / "b.rgba", str(sh.get("note") or ""), size=36 if is_landscape else 42, max_width=text_max_w - 60, accent_rgb=ac_tuple)
+                        write_arabic_sprite_rgba(shot_dir / "a.rgba", str(sh.get("line") or sh.get("above") or ""), size=48 if is_landscape else 64, max_width=text_max_w, accent_rgb=ac_tuple)
+                        write_arabic_sprite_rgba(
+                            shot_dir / "h.rgba",
+                            str(sh.get("hero") or ""),
+                            size=int(sh.get("size") or ((74 if hero_is_quran else 88) if is_landscape else (96 if hero_is_quran else 128))),
+                            max_width=text_max_w,
+                            metal=not hero_is_quran,
+                            prefer_serif=hero_is_quran,
+                            accent_rgb=ac_tuple,
+                        )
+                        write_arabic_sprite_rgba(shot_dir / "b.rgba", str(sh.get("note") or sh.get("sub") or ""), size=36 if is_landscape else 42, max_width=text_max_w - 60, accent_rgb=ac_tuple)
                         write_arabic_sprite_rgba(shot_dir / "s.rgba", str(sh.get("source") or ""), size=28 if is_landscape else 33, max_width=text_max_w - 80, muted=True, accent_rgb=ac_tuple)
 
                     waypoints = sh.get("map_waypoints") if isinstance(sh.get("map_waypoints"), list) else []
@@ -355,6 +480,7 @@ def render_athar_shots_to_mp4(
                         if wp_txt:
                             write_arabic_sprite_rgba(shot_dir / f"wp{w_idx}.rgba", wp_txt, size=48, max_width=240, accent_rgb=ac_tuple)
 
+                    shot_y = sh.get("text_y") if sh.get("text_y") is not None else (sh.get("y") if sh.get("y") is not None else default_y)
                     film_cmd = [
                         str(bin_path),
                         str(width),
@@ -362,9 +488,9 @@ def render_athar_shots_to_mp4(
                         str(scene_id),
                         f"{f_start / fps:.4f}",
                         f"{frame_count / fps:.4f}",
-                        str(sh.get("y") or default_y),
+                        str(shot_y),
                         str(sh.get("motion") if sh.get("motion") is not None else 1.0),
-                        "1" if clean else "0",
+                        "1" if shot_clean else "0",
                         "0",
                         str(frame_count),
                         str(fps),
@@ -373,7 +499,7 @@ def render_athar_shots_to_mp4(
                         str(CACHE_DIR),
                         plate_slot,
                     ]
-                    subprocess.run(film_cmd, stdout=ff_proc.stdin, env=run_env, check=True)
+                    subprocess.run(film_cmd, stdout=ff_proc.stdin, env=shot_env, check=True)
             finally:
                 if ff_proc.stdin:
                     ff_proc.stdin.close()
@@ -428,15 +554,26 @@ def run_athar_scene_plugin(scene: dict[str, Any], ctx: dict[str, Any]) -> dict[s
             norm_shots.append({
                 "seconds": float(s_dict.get("seconds") or per_shot),
                 "image_path": s_dict.get("image_path") or scene.get("image_path"),
+                "shot_type": s_dict.get("shot_type") or s_dict.get("athar_type") or s_dict.get("type") or "",
                 "athar_fx": s_dict.get("athar_fx") or scene.get("athar_fx") or "god_rays",
-                "line": s_dict.get("line_ar") or s_dict.get("line") or (scene.get("subtitle_ar", "")[:68] if idx > 0 else ""),
+                "cam": s_dict.get("cam") or scene.get("cam") or "",
+                "fx": s_dict.get("fx") or scene.get("fx") or "",
+                "light_x": s_dict.get("light_x") if s_dict.get("light_x") is not None else scene.get("light_x"),
+                "light_y": s_dict.get("light_y") if s_dict.get("light_y") is not None else scene.get("light_y"),
+                "shape": s_dict.get("shape") or scene.get("shape") or "",
+                "symbol_count": s_dict.get("symbol_count") if s_dict.get("symbol_count") is not None else s_dict.get("count"),
+                "hero_style": s_dict.get("hero_style") or scene.get("hero_style") or "default",
+                "text_y": s_dict.get("text_y") if s_dict.get("text_y") is not None else scene.get("text_y"),
+                "clean": bool(s_dict.get("clean", scene.get("clean", False))),
+                "force_ratio": s_dict.get("force_ratio") if isinstance(s_dict.get("force_ratio"), dict) else None,
+                "map": s_dict.get("map_duel") if isinstance(s_dict.get("map_duel"), dict) else (s_dict.get("map") if isinstance(s_dict.get("map"), dict) else None),
+                "line": s_dict.get("line_ar") or s_dict.get("above") or s_dict.get("line") or (scene.get("subtitle_ar", "")[:68] if idx > 0 else ""),
                 "hero": s_dict.get("hero_ar") or s_dict.get("hero") or (scene.get("title_ar") or ""),
-                "note": s_dict.get("note_ar") or s_dict.get("note") or (scene.get("citation_ar") or ""),
+                "note": s_dict.get("note_ar") or s_dict.get("sub") or s_dict.get("note") or (scene.get("citation_ar") or ""),
                 "source": s_dict.get("source_ar") or s_dict.get("source") or "",
                 "map_waypoints": s_dict.get("map_waypoints") or scene.get("map_waypoints") or [],
                 "motion": s_dict.get("motion", 1.0),
             })
-        # Re-normalize exact total duration to match chapter narration WAV
         raw_sum = sum(max(0.8, x["seconds"]) for x in norm_shots)
         for x in norm_shots:
             x["seconds"] = max(0.8, x["seconds"] * (dur_s / max(0.8, raw_sum)))
@@ -446,13 +583,25 @@ def run_athar_scene_plugin(scene: dict[str, Any], ctx: dict[str, Any]) -> dict[s
         norm_shots = [{
             "seconds": dur_s,
             "image_path": scene.get("image_path") or ctx.get("image_path"),
+            "shot_type": scene.get("shot_type") or scene.get("athar_type") or scene.get("type") or "",
             "athar_fx": scene.get("athar_fx") or ctx.get("athar_fx") or "god_rays",
-            "line": str(scene.get("athar_line_ar") or short_line)[:72],
-            "hero": str(scene.get("title_ar") or scene.get("on_screen_title_ar") or "")[:64],
-            "note": str(scene.get("citation_ar") or scene.get("athar_note_ar") or "")[:64],
-            "source": str(scene.get("athar_source_ar") or "")[:64],
+            "cam": scene.get("cam") or "",
+            "fx": scene.get("fx") or "",
+            "light_x": scene.get("light_x"),
+            "light_y": scene.get("light_y"),
+            "shape": scene.get("shape") or "",
+            "symbol_count": scene.get("symbol_count") if scene.get("symbol_count") is not None else scene.get("count"),
+            "hero_style": scene.get("hero_style") or "default",
+            "text_y": scene.get("text_y"),
+            "clean": bool(scene.get("clean", False)),
+            "force_ratio": scene.get("force_ratio") if isinstance(scene.get("force_ratio"), dict) else None,
+            "map": scene.get("map_duel") if isinstance(scene.get("map_duel"), dict) else (scene.get("map") if isinstance(scene.get("map"), dict) else None),
+            "line": str(scene.get("athar_line_ar") or scene.get("above") or short_line)[:72],
+            "hero": str(scene.get("title_ar") or scene.get("on_screen_title_ar") or scene.get("hero") or "")[:64],
+            "note": str(scene.get("citation_ar") or scene.get("athar_note_ar") or scene.get("sub") or "")[:64],
+            "source": str(scene.get("athar_source_ar") or scene.get("source") or "")[:64],
             "map_waypoints": scene.get("map_waypoints") if isinstance(scene.get("map_waypoints"), list) else [],
-            "motion": 1.0,
+            "motion": scene.get("motion", 1.0),
         }]
 
     return render_athar_shots_to_mp4(

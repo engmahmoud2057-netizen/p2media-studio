@@ -662,14 +662,16 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [], r
   const distinctSceneQueries = new Set(
     scenes.map((s) => {
       const subSig = Array.isArray(s?.sub_shots) && s.sub_shots.length
-        ? s.sub_shots.map((sh) => `${sh?.athar_fx || ''}:${sh?.flux_prompt_en || sh?.hero_ar || ''}`).join('|')
+        ? s.sub_shots.map((sh) => `${sh?.shot_type || sh?.type || sh?.athar_fx || ''}:${sh?.cam || ''}:${sh?.fx || ''}:${sh?.shape || ''}:${sh?.flux_prompt_en || sh?.hero_ar || sh?.force_ratio?.left_label || sh?.map?.label_meet || ''}`).join('|')
         : '';
       return (
         s.video_query
         || s.stock_query_en
         || s.flux_prompt_en
         || subSig
-        || (s.custom_engine_id ? `engine:${s.custom_engine_id}:${s.athar_fx || ''}:${s.chapter_title_ar || s.on_screen_title_ar || ''}` : '')
+        || (s.force_ratio ? `force_ratio:${s.force_ratio.left_count || ''}:${s.force_ratio.right_count || ''}:${s.force_ratio.left_label || ''}` : '')
+        || (s.map_duel || s.map ? `map_duel:${(s.map_duel || s.map).label_a || ''}:${(s.map_duel || s.map).label_meet || ''}` : '')
+        || (s.custom_engine_id ? `engine:${s.custom_engine_id}:${s.shot_type || s.type || s.athar_fx || ''}:${s.shape || ''}:${s.chapter_title_ar || s.on_screen_title_ar || ''}` : '')
         || (s.custom_scene_html ? `html:${String(s.custom_scene_html).slice(0, 64)}` : '')
         || (s.custom_svg_art ? `svg:${String(s.custom_svg_art).slice(0, 64)}` : '')
         || (s.visual_source === 'motion_board' ? `motion:${s.motion_mode || ''}:${s.surah_ayah_ref || s.on_screen_title_ar || ''}` : '')

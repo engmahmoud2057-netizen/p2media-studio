@@ -17,16 +17,16 @@ export const CANONICAL_STUDIO_ENGINE_CATALOG = Object.freeze([
   Object.freeze({
     engine_id: 'athar_cinema',
     aliases: Object.freeze(['engine_athar_cinema']),
-    title_ar: 'محرك «أثَر» السينمائي C++17 (عمق 2.5D + خرائط تضاريس 3D + أشعة وسماء نجوم)',
+    title_ar: 'محرك «أثَر-أومني V3» السينمائي C++17 (مكوّنات قابلة للتركيب بحرية: لوحات 2.5D + خرائط ثنائية/أحادية 3D + مقارنات جزيئية + رموز + 7 كاميرات + 7 مؤثرات جوية)',
     kind: 'python_video',
     cost_usd: 0,
     requires_gpu: false,
     supports_tamanina: true,
     supported_formats: Object.freeze(['short', 'long']),
     scene_params_hint_ar:
-      'فعّله على المشهد أو الحلقة بـ `"visual_source": "athar_cinema"` أو `"custom_engine_id": "athar_cinema"` مع `"athar_fx"` (`god_rays | lantern_city | celestial_night | sanctuary_glow | sea_caustics | relief_map_turn | relief_map_route | clean_parallax`)، وللخرائط الجغرافية/التاريخية مرّر `"map_waypoints": ["نقطة1", "نقطة2", "نقطة3"]`، وفي الفيديوهات الطويلة مرّر `"sub_shots": [...]` لتعدد اللقطات فوق صوت الفصل الواحد.',
+      'اختيار حر بالكامل بدون قوالب ثابتة: فعّله بـ `"visual_source": "athar_cinema"` أو `"custom_engine_id": "athar_cinema"` واختر في كل مشهد/لقطة أي مكوّن (`shot_type`): (1) `"cinema_plate"` مع كاميرا `cam` (`push|pull|pan_left|pan_right|tilt_up|tilt_down|orbit`) ومؤثر `fx` (`none|rays|lanterns|stars|embers|rain|descent|sea_caustics`) ومصدر ضوء `light_x/light_y`، (2) `"map_duel"` خريطة تضاريس 3D بمسارين متلاقيين وبوصلة (`map: {point_a, point_b, meet, label_a, label_b, label_meet, label_dir, compass_deg, zoom_start, zoom_end}`) أو `"relief_map_turn|relief_map_route"` مع `map_waypoints`، (3) `"force_ratio"` إنفوجرافيك جزيئي متحرك لمقارنة أي رقمين (`force_ratio: {left_count, right_count, left_label, right_label, left_hex, right_hex}`)، (4) `"symbols"` رموز هندسية مضيئة (`shape`: `star|crescent|shield|drop` و`symbol_count`: `0..12`)، مع `hero_style` (`default|quran`) و`sub_shots` لتعدد اللقطات في الفيديو الطويل.',
     best_for_ar:
-      'السيرة والتاريخ والخرائط المتحركة 3D، القصص الوثائقية العميقة 5–10 دقائق (16:9)، والشورتس السينمائية الفخمة ذات العمق 2.5D والتايبوجرافي الذهبي اللامع.',
+      'السيرة والتاريخ والخرائط المتحركة 3D (مسار واحد أو مسارين متلاقيين)، المقارنات العددية والإحصائية البصرية (`force_ratio`)، القصص الوثائقية 5–10 دقائق (16:9)، والشورتس السينمائية (9:16) بحرية كاملة في الكاميرا والطقس والرموز.',
   }),
   Object.freeze({
     engine_id: 'modern_parallax_canvas',

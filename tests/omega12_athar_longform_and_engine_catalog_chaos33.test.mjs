@@ -99,6 +99,10 @@ test('Chaos #33.1: Studio Engine Catalog stays in 1:1 parity with Python registr
     channelBible: customBible,
   });
   assert.ok(contract.directive_ar.includes('athar_cinema'));
+  assert.ok(contract.directive_ar.includes('force_ratio'), 'Catalog must expose Omni V3 force_ratio primitive');
+  assert.ok(contract.directive_ar.includes('map_duel'), 'Catalog must expose Omni V3 map_duel primitive');
+  assert.ok(contract.directive_ar.includes('crescent|shield|drop'), 'Catalog must expose Omni V3 dynamic symbols');
+  assert.ok(contract.directive_ar.includes('rain|descent'), 'Catalog must expose Omni V3 weather/light shaders');
   assert.ok(contract.directive_ar.includes('interactive_physics_diagram'));
 });
 

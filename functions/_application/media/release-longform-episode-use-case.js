@@ -220,7 +220,7 @@ ${siblingBlock}${notesBlock}
 المطلوب: اقتراح **3 أفكار وثائقية طويلة ومختلفة جذرياً عن بعضها** (كل فكرة مصممة لفيديو **${lfPolicy.target_minutes_min}–${lfPolicy.target_minutes_max} دقائق** من **${lfPolicy.chapters_min}–${lfPolicy.chapters_max} فصول** لرفع ساعات المشاهدة و\`Suggested Videos\` على يوتيوب).
 شروط إلزامية لكل فكرة:
 1) **ممنوع تماماً «الشورت الممطوط» أو الوعظ الإنشائي الجاف:** كل فكرة لازم يكون فيها لغز حقيقي، أو رحلة تاريخية/جغرافية/علمية/إنسانية متعددة المراحل، أو سؤال عميق يتكشف فصل بعد فصل.
-2) استغل قدرات محرك **«أثَر» C++17** (خرائط تضاريس 3D، رحلات ومسارات، مشاهد ليل ونجوم وأشعة نور وعمق 2.5D) أو أي محرك حر من السجل — بشرط الحشمة التامة (صفر وجوه/رؤوس/حيوانات/موسيقى).
+2) اختر بحرية تامة المحرك البصري الأنسب لكل فكرة من سجل المحركات الحرة أعلاه (سواء **«أثَر-أومني V3»** بمكوناته القابلة للتركيب: \`cinema_plate\` بـ 7 كاميرات و7 مؤثرات جوية + \`map_duel\` خرائط بمسارين متلاقيين + \`force_ratio\` مقارنات جزيئية للأرقام + \`symbols\` رموز مضيئة \`star|crescent|shield|drop\`، أو \`engine_d_hybrid\`، أو \`stock\` 4K، أو \`flux_ai_scenic\`، أو \`modern_parallax_canvas\`، أو أي محرك مضاف للقناة — **لا يوجد محرك إجباري**، كل شيء بقراركم الحر بشرط الحشمة التامة: صفر وجوه/رؤوس/حيوانات/موسيقى).
 3) كل فكرة من الـ 3 تكون في **عالم مختلف تماماً** (مثلاً: واحدة سيرة/تاريخ بالخرائط، واحدة تفكر علمي/كوني أو نفسي عميق، واحدة قصة إنسانية/حضارية موثقة).
 
 أرجع JSON صالح فقط:
@@ -643,11 +643,15 @@ ${unifiedContract.directive_ar}
 ${getEmployeeCraftBrief('AGT-04', { maxChars: 300 })?.brief_ar || ''}
 عناوين سابقة ممنوع تكرارها: ${recentTitles.slice(0, 12).join(' | ') || 'لا يوجد'}${siblingBlock}${priorNotesBlock}
 
-المطلوب: تنفيذ وكتابة **الحلقة الوثائقية الطويلة المعتمدة أعلاه من المجلس المصغّر وخالد (format: "long"، أبعاد 16:9 أفقية 1920x1080، مدتها ${lfPolicy.target_minutes_min} إلى ${lfPolicy.target_minutes_max} دقائق)** باستخدام محرك **«أثَر» السينمائي C++17 (\`production_engine: "${winningPitch.recommended_engine || lfPolicy.preferred_engine}"\`)** (أو مزجه بحرية مع أي محرك آخر من سجل المحركات).
+المطلوب: تنفيذ وكتابة **الحلقة الوثائقية الطويلة المعتمدة أعلاه من المجلس المصغّر وخالد (format: "long"، أبعاد 16:9 أفقية 1920x1080، مدتها ${lfPolicy.target_minutes_min} إلى ${lfPolicy.target_minutes_max} دقائق)** بالمحرك البصري الحر الذي يختاره المخرج مالك (AGT-15) ويارا (AGT-05) من سجل المحركات (سواء \`engine_athar_cinema\` بمكونات Omni V3 القابلة للتركيب، أو \`engine_d_hybrid\`، أو \`stock\`، أو \`flux_ai_scenic\`، أو \`modern_parallax_canvas\`، أو المزج بينها بحرية فصل بفصل — بدون أي فرض ثابت).
 قواعد الهندسة الوثائقية للحلقة الطويلة (5–10 دقائق بصفر تكلفة):
 1) التزم بفكرة وقوس الفصول المعتمد من خالد، وقسّم الحلقة إلى **${lfPolicy.chapters_min} إلى ${lfPolicy.chapters_max} فصول سردية عميقة (\`scenes\`)**؛ كل فصل يمثّل دقيقة تقريباً (**90 إلى 155 كلمة عربية غنية ومشوّقة في \`voiceover\`**، بإجمالي **620 إلى 1150 كلمة للحلقة كاملة** لتحقيق مدة 5–10 دقائق حقيقية!).
-2) لكل فصل ضع \`"chapter_title_ar"\` جذاب (2–5 كلمات لبناء فصول يوتيوب \`00:00\` تلقائياً)، و\`"sub_shots"\` مكونة من **2 إلى 3 لوحات بصرية متتابعة** فوق صوت الفصل، بحيث تتغير اللوحة وحركة الكاميرا 2.5D كل 18–25 ثانية:
-   - في كل عنصر داخل \`sub_shots\` ضع: \`"athar_fx"\` (\`god_rays | lantern_city | celestial_night | sanctuary_glow | sea_caustics | relief_map_turn | relief_map_route | clean_parallax\`)، و\`"line_ar"\` (سطر تمهيدي قصير ≤7 كلمات)، و\`"hero_ar"\` (عبارة ذهبية مركزة ≤5 كلمات)، و\`"flux_prompt_en"\` (وصف سينمائي عريض 16:9 بالإنجليزية للأشياء/المعمار/الطبيعة/الأيادي المحتشمة بدون وجوه أو رؤوس أو أشخاص كاملين أو حيوانات)، وعند استخدام خريطة \`relief_map_*\` ضع \`"map_waypoints": ["محطة1", "محطة2", "محطة3"]\`.
+2) لكل فصل ضع \`"chapter_title_ar"\` جذاب (2–5 كلمات لبناء فصول يوتيوب \`00:00\` تلقائياً)، و\`"sub_shots"\` مكونة من **2 إلى 3 لقطات بصرية متتابعة** فوق صوت الفصل، بحيث تتغير اللوحة البصرية وحركة الكاميرا كل 18–25 ثانية. وعند اختيار محرك **«أثَر-أومني V3»** لأي لقطة، حرّكها بالكامل بتوجيهك بدون أي شيء ثابت:
+   - \`"shot_type": "cinema_plate"\` مع \`"cam"\` (\`push|pull|pan_left|pan_right|tilt_up|tilt_down|orbit\`) + \`"fx"\` (\`none|rays|lanterns|stars|embers|rain|descent|sea_caustics\`) + \`"light_x"\`/\`"light_y"\` + \`"flux_prompt_en"\` (وصف سينمائي عريض 16:9 بالإنجليزية للأشياء/المعمار/الطبيعة/الأيادي المحتشمة بدون وجوه أو رؤوس أو حيوانات).
+   - أو \`"shot_type": "map_duel"\` (خريطة 3D لمسارين متلاقيين مع \`"map": {"point_a":[x,y],"point_b":[x,y],"meet":[x,y],"label_a":"...","label_b":"...","label_meet":"...","label_dir":"...","compass_deg":...}\`) أو \`"athar_fx": "relief_map_turn|relief_map_route"\` مع \`"map_waypoints"\`.
+   - أو \`"shot_type": "force_ratio"\` لمقارنة أي رقمين إحصائيين/تاريخيين (\`"force_ratio": {"left_count":...,"right_count":...,"left_label":"...","right_label":"..."}\`).
+   - أو \`"shot_type": "symbols"\` مع \`"shape": "star|crescent|shield|drop"\` و\`"symbol_count": 1..12\`.
+   - وضع لكل لقطة \`"line_ar"\` (تمهيد قصير ≤7 كلمات) و\`"hero_ar"\` (عبارة ذهبية مركزة ≤5 كلمات) و\`"hero_style": "default|quran"\`.
 3) التزم بضوابط الشرع: صفر موسيقى (\`music_allowed: false\`)، صفر أحاديث ضعيفة أو غير موثقة، وفي \`REFLECTION_ONLY\` اترك \`surah_ayah_ref: null\` بدون كتابة آيات في \`voiceover\` (أو في \`AYAH_ANCHORED\` اجعل فصل الآية \`is_quran_recitation: true, voiceover: "", reciter_edition: "ar.alafasy"\` برقم \`سورة:آية\` دقيق).
 4) غلاف يوتيوب عريض 16:9 (\`1280x720\`) عالي الـ CTR في \`thumbnail_flux_prompt_en\` + \`thumbnail_hook_ar\` (2–4 كلمات خاطفة) + هاشتاجات بحثية قوية **بدون \`#shorts\`**.
 

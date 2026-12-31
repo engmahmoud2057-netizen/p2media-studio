@@ -4397,8 +4397,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         # Decide this scene's visual source 100% freely from AGT-15/AGT-05's visual_mode + per-scene script (NEVER force hybrid over custom motion graphics!)
         explicit_src = str(s.get("visual_source") or "").strip().lower()
         want_athar = (
-            explicit_src in ("athar_cinema", "engine_athar_cinema")
+            explicit_src in ("athar_cinema", "engine_athar_cinema", "force_ratio", "map_duel", "symbols", "cinema_plate")
             or str(s.get("custom_engine_id") or sc.get("custom_engine_id") or "").strip().lower() in ("athar_cinema", "engine_athar_cinema")
+            or str(s.get("shot_type") or s.get("athar_type") or "").strip().lower() in ("force_ratio", "map_duel", "symbols", "cinema_plate")
+            or isinstance(s.get("force_ratio"), dict)
+            or isinstance(s.get("map_duel"), dict)
             or (not explicit_src and ep_engine == "engine_athar_cinema")
             or (isinstance(s.get("sub_shots"), list) and len(s["sub_shots"]) > 0)
         )
@@ -4498,13 +4501,29 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     return None
 
                 raw_subs = s.get("sub_shots") if isinstance(s.get("sub_shots"), list) and s.get("sub_shots") else None
+                _ATHAR_PROCEDURAL_ONLY = {
+                    "celestial_night", "starry_night", "symbols", "force_ratio", "map_duel",
+                    "relief_map", "relief_map_north", "relief_map_turn", "relief_map_route", "relief_map_coast",
+                }
                 athar_payload: dict[str, Any] = {
                     "title_ar": str(s.get("chapter_title_ar") or s.get("on_screen_title_ar") or scene_spec.get("headline_ar") or ""),
                     "subtitle_ar": str(s.get("on_screen_subtitle_ar") or s.get("voiceover") or scene_spec.get("spoken_caption_ar") or ""),
-                    "citation_ar": str(scene_spec.get("citation_ar") or s.get("athar_note_ar") or ""),
+                    "citation_ar": str(scene_spec.get("citation_ar") or s.get("athar_note_ar") or s.get("sub") or ""),
+                    "shot_type": str(s.get("shot_type") or s.get("athar_type") or s.get("type") or "").strip().lower(),
                     "athar_fx": str(s.get("athar_fx") or sc.get("athar_fx") or "god_rays"),
-                    "athar_line_ar": str(s.get("athar_line_ar") or ""),
-                    "athar_source_ar": str(s.get("athar_source_ar") or ""),
+                    "cam": str(s.get("cam") or s.get("camera_motion") or "").strip().lower(),
+                    "fx": str(s.get("fx") or "").strip().lower(),
+                    "light_x": s.get("light_x"),
+                    "light_y": s.get("light_y"),
+                    "shape": str(s.get("shape") or "").strip().lower(),
+                    "symbol_count": s.get("symbol_count") if s.get("symbol_count") is not None else s.get("count"),
+                    "hero_style": str(s.get("hero_style") or ("quran" if s.get("is_quran_recitation") else "default")).strip().lower(),
+                    "text_y": s.get("text_y"),
+                    "clean": bool(s.get("clean", False)),
+                    "force_ratio": s.get("force_ratio") if isinstance(s.get("force_ratio"), dict) else None,
+                    "map": s.get("map_duel") if isinstance(s.get("map_duel"), dict) else (s.get("map") if isinstance(s.get("map"), dict) else None),
+                    "athar_line_ar": str(s.get("athar_line_ar") or s.get("above") or ""),
+                    "athar_source_ar": str(s.get("athar_source_ar") or s.get("source") or ""),
                     "map_waypoints": s.get("map_waypoints") if isinstance(s.get("map_waypoints"), list) else [],
                     "bg_hex": str(scene_spec.get("bg_hex") or bg_hex),
                     "accent_hex": str(scene_spec.get("accent_hex") or accent_hex),
@@ -4513,8 +4532,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     hydrated_subs: list[dict[str, Any]] = []
                     for s_i, sub_item in enumerate(raw_subs[:6]):
                         sd = dict(sub_item) if isinstance(sub_item, dict) else {}
+                        st_k = str(sd.get("shot_type") or sd.get("athar_type") or sd.get("type") or "").strip().lower()
                         fx_k = str(sd.get("athar_fx") or athar_payload["athar_fx"]).strip().lower()
-                        if fx_k not in ("celestial_night", "starry_night", "relief_map", "relief_map_north", "relief_map_turn", "relief_map_route", "relief_map_coast"):
+                        is_proc = (st_k in _ATHAR_PROCEDURAL_ONLY) or (not st_k and fx_k in _ATHAR_PROCEDURAL_ONLY) or isinstance(sd.get("force_ratio"), dict) or isinstance(sd.get("map_duel") or sd.get("map"), dict)
+                        if not is_proc:
                             p_file = _fetch_athar_plate(
                                 str(sd.get("flux_prompt_en") or s.get("flux_prompt_en") or ""),
                                 work / f"athar_plate_{idx:02d}_{s_i:02d}.jpg",
@@ -4526,8 +4547,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         hydrated_subs.append(sd)
                     athar_payload["sub_shots"] = hydrated_subs
                 else:
+                    st_single = athar_payload["shot_type"]
                     fx_single = athar_payload["athar_fx"].strip().lower()
-                    if fx_single not in ("celestial_night", "starry_night", "relief_map", "relief_map_north", "relief_map_turn", "relief_map_route", "relief_map_coast"):
+                    is_proc_single = (st_single in _ATHAR_PROCEDURAL_ONLY) or (not st_single and fx_single in _ATHAR_PROCEDURAL_ONLY) or bool(athar_payload["force_ratio"]) or bool(athar_payload["map"])
+                    if not is_proc_single:
                         p_single = _fetch_athar_plate(
                             str(s.get("flux_prompt_en") or s.get("stock_query_en") or ""),
                             work / f"athar_plate_{idx:02d}_00.jpg",
