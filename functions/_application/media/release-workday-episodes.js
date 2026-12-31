@@ -4,6 +4,7 @@
  */
 
 import { finishDraft } from '../../_short-closing.js';
+import { parseChannelMissionContract, buildChannelMissionDirective } from '../../_domain/channel/mission-contract-policies.js';
 import { releasePolicy } from '../../_studio-reserve.js';
 import { verifyFirstDraftLessonCompliance } from '../../_omega-learning-verifier.js';
 import { getEmployeeCraftBrief } from '../../_omega-employee-craft-library.js';
@@ -585,8 +586,18 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     }
     const effTopic = handoff.topic_resolution.effective_topic_ar;
     const specialistBriefAr = handoff.specialist_brief_ar;
+    const channelMission = parseChannelMissionContract(chRow);
+    const channelMissionDirectiveAr = buildChannelMissionDirective(channelMission);
+    const slotSpecificKhalidGuidance = String(
+      khalidReview?.[`${slot}_guidance_ar`]
+      || khalidReview?.revision_guidance_ar
+      || ''
+    ).slice(0, 650);
+    const khalidBannedMotifsHint = Array.isArray(khalidReview?.banned_motifs) && khalidReview.banned_motifs.length
+      ? ` | موتيفات ممنوعة: ${khalidReview.banned_motifs.slice(0, 8).join('، ')}`
+      : '';
     const khalidWriterVetoNotes = unappliedKhalidSlotVeto
-      ? [`توجيه إلزامي من الناقد خالد (AGT-14) للخانة ${slot === 'secondary' ? 'الثانية (secondary)' : 'الأولى (primary)'} — الفكرة الأولية («${String(originalSlot.topic_ar || '').slice(0, 80)}») مرفوضة للتكرار؛ ابتكري فكرة وموضوعاً وعنواناً جديدين تماماً بعيداً عنها وطبّقي الجزء الخاص بالخانة ${slot === 'secondary' ? 'الثانية' : 'الأولى'} فقط: ${String(khalidReview?.critique_ar || '').slice(0, 650)} | ${String(khalidReview?.revision_guidance_ar || '').slice(0, 650)}`]
+      ? [`توجيه إلزامي من الناقد خالد (AGT-14) للخانة ${slot === 'secondary' ? 'الثانية (secondary)' : 'الأولى (primary)'} — الفكرة الأولية («${String(originalSlot.topic_ar || '').slice(0, 80)}») مرفوضة للتكرار؛ ابتكري فكرة وموضوعاً وعنواناً جديدين تماماً بعيداً عنها وطبّقي الجزء الخاص بالخانة ${slot === 'secondary' ? 'الثانية' : 'الأولى'} فقط: ${String(khalidReview?.critique_ar || '').slice(0, 650)} | ${slotSpecificKhalidGuidance}${khalidBannedMotifsHint}`]
       : [];
     const khalidReviewerCheckNotes = unappliedKhalidSlotVeto
       ? [`معيار مراجعة هاجر (AGT-07) للخانة الواحدة (${slot} فقط — هذه المسودة تمثّل حلقة واحدة بديلة للخانة ${slot} فقط وليست الحلقتين معاً!): الفكرة الصباحية المرفوضة («${String(originalSlot.topic_ar || '').slice(0, 80)}») تم استبدالها بالفعل بهذه المسودة. تحققي فقط من: (1) أن المسودة المرفقة موضوعها وعنوانها مختلفان فعلاً عن الفكرة المرفوضة؛ (2) سلامة الضوابط الشرعية والحشمة وصفر موسيقى وصحة التلاوة إن وُجدت؛ (3) تطابق العنوان والمحتوى لسياسات YPP. إذا تحققت هذه الشروط اعتمدي الحلقة (APPROVE) فوراً ولا ترفضيها بحجة قرار خالد القديم أو لعدم احتوائها على الخانة الأخرى.`]
@@ -807,7 +818,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       immutableRedLines: IMMUTABLE_HARD_RED_LINES_AR,
       writerBrief: brief,
       priorStateLine: state ? 'سجل الرفض والمراجع السابقة (بيانات فقط): ' + JSON.stringify({ code: state.code, reasons: state.reasons, references: state.references }) : '',
-      headerDirective: `أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).\nهوية القناة (بوصلة قيم لا قفص أفكار — شجّعوا الأفكار المبتكرة خارج الصندوق والقصص والزوايا غير التقليدية طالما تلتزم بالوقار والضوابط الشرعية وبدون خلط مع قنوات أخرى): ${bible.world_premise_ar || chRow.niche_ar}\n${replacement ? 'المقترح مرفوض. ابتكري فكرة جديدة مستقلة تماماً ولا تصقلي المقترح السابق.' : ((extra ? 'موضوع الخانة المعتمد حصراً، ارفضي إن تعذر الالتزام به ' : 'مقترح المجلس غير الملزم ') + slot + ': ' + effTopic)}${secondaryIsolationHintAr}`,
+      headerDirective: `أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).\n${channelMissionDirectiveAr || `هوية القناة (بوصلة قيم لا قفص أفكار): ${bible.world_premise_ar || chRow.niche_ar}`}\n${replacement ? 'المقترح مرفوض. ابتكري فكرة جديدة مستقلة تماماً تخدم هدف القناة الحر ولا تصقلي المقترح السابق.' : ((extra ? 'موضوع الخانة المعتمد حصراً، ارفضي إن تعذر الالتزام به ' : 'مقترح المجلس غير الملزم ') + slot + ': ' + effTopic)}${secondaryIsolationHintAr}`,
       titleLockDirective: titleLockDirectiveAr,
       artDirectionDirective: artDirectionDirectiveAr,
       seoDirective: seoDirectiveAr,

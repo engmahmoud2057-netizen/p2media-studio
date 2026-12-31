@@ -1,7 +1,12 @@
 import {outbound as fetch} from './_studio-transport.js';
 import { classifyWorkdayVerdictSignal } from './_r003-handoff-bridge.js';
+import { resolveDynamicVersePolicy } from './_domain/channel/mission-contract-policies.js';
 const CHANNEL_CONFIG = new Map([['tamanina_space', {verse_policy:'OPTIONAL'}]]);
-export const versePolicy = channel => CHANNEL_CONFIG.get(channel)?.verse_policy ?? 'DISABLED';
+export const versePolicy = (channel, channelRowOrBible = null) => (
+  channelRowOrBible
+    ? resolveDynamicVersePolicy(channel, channelRowOrBible)
+    : (CHANNEL_CONFIG.get(channel)?.verse_policy ?? 'DISABLED')
+);
 export const choicePrompt = 'Choose verse_mode independently per item based on channel identity and audience: REFLECTION_ONLY (no quotation or recitation, omit surah_ayah_ref or set null) or AYAH_ANCHORED (valid unused surah_ayah_ref as digits:digits only). Neither is preferred.';
 
 export function verseChoice(channel, item, parse) {

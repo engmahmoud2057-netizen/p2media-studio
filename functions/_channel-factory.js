@@ -238,6 +238,12 @@ function buildDeterministicBlueprint({ ideaAr, youtubeParsed, modeInfo }) {
 export async function createChannelOnboardingProject(env, {
   onboardingMode = 'new_channel_project',
   ideaAr = '',
+  coreGoalAr = '',
+  language = '',
+  region = '',
+  dialect = '',
+  versePolicy: requestedVersePolicy = '',
+  scheduleHourCairo = null,
   youtubeUrl = '',
   skipLlm = false,
 } = {}) {
@@ -245,7 +251,8 @@ export async function createChannelOnboardingProject(env, {
   if (!db) throw new Error('D1 database required');
   await ensureChannelFactoryTables(db);
 
-  const cleanIdea = String(ideaAr || '').trim();
+  const cleanIdea = String(ideaAr || coreGoalAr || '').trim();
+  const cleanGoal = String(coreGoalAr || ideaAr || '').trim();
   if (cleanIdea.length < 4) {
     throw new Error('IDEA_REQUIRED: اكتب فكرة القناة أولاً (4 أحرف على الأقل).');
   }
@@ -255,8 +262,27 @@ export async function createChannelOnboardingProject(env, {
     throw new Error('YOUTUBE_URL_REQUIRED: مطلوب رابط قناة يوتيوب القائمة عند اختيار ربط قناة قائمة.');
   }
 
+  const inferredLang = String(language || '').trim().toLowerCase()
+    || ((cleanGoal.match(/[A-Za-z]/g) || []).length >= 12 && (cleanGoal.match(/[\u0600-\u06FF]/g) || []).length < 4 ? 'en' : 'ar');
+  const inferredRegion = String(region || '').trim().toUpperCase() || (inferredLang.startsWith('en') ? 'US' : 'EG');
+  const inferredDialect = String(dialect || '').trim().toLowerCase() || (inferredLang.startsWith('en') ? 'english' : 'egyptian');
+  const normalizedVersePolicy = ['OPTIONAL', 'DISABLED'].includes(String(requestedVersePolicy || '').trim().toUpperCase())
+    ? String(requestedVersePolicy).trim().toUpperCase()
+    : (/قرآن|آية|إيمان|حسنات|ديني|إسلامي|quran|islamic/i.test(cleanGoal) ? 'OPTIONAL' : 'DISABLED');
+
   const modeInfo = classifyProductionModeFromIdea(cleanIdea);
   let blueprint = buildDeterministicBlueprint({ ideaAr: cleanIdea, youtubeParsed: ytParsed, modeInfo });
+  blueprint.mission_contract = {
+    core_goal_ar: cleanGoal.slice(0, 420),
+    language: inferredLang,
+    region: inferredRegion,
+    dialect: inferredDialect,
+    verse_policy: normalizedVersePolicy,
+    strict_creed_guard: normalizedVersePolicy === 'OPTIONAL',
+    open_exploration_pillars: [],
+    scout_seed_queries: [],
+    schedule_hour_cairo: Number.isInteger(Number(scheduleHourCairo)) ? Number(scheduleHourCairo) : null,
+  };
 
   // Optional live AI enrichment by existing 15 employees (never leaks secrets, strictly falls back deterministically!)
   if (!skipLlm && (env?.GEMINI_API_KEY || env?.GROQ_API_KEY)) {
@@ -297,29 +323,35 @@ export async function createChannelOnboardingProject(env, {
   await db.prepare(
     `INSERT INTO creator_channels (
       id, name, handle, youtube_channel_id, niche_ar, country_code, default_dialect, audience_mode,
-      ypp_status, auto_pilot_enabled, character_bible_json, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, 'EG', 'egyptian', 'NOT_MADE_FOR_KIDS', 'inactive_onboarding', 0, ?, ?, ?)`
+      ypp_status, auto_pilot_enabled, character_bible_json, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'NOT_MADE_FOR_KIDS', 'inactive_onboarding', 0, ?, ?)`
   ).bind(
     channelId,
     blueprint.channel_name_and_handle.name_ar,
     blueprint.channel_name_and_handle.handle,
     ytParsed.channel_id || '',
-    blueprint.market_research.niche_summary_ar.slice(0, 180),
+    cleanGoal.slice(0, 260) || blueprint.market_research.niche_summary_ar.slice(0, 180),
+    inferredRegion,
+    inferredDialect,
     JSON.stringify({
       channel_slug: channelId,
+      world_premise_ar: cleanGoal.slice(0, 420),
+      mission_contract: blueprint.mission_contract,
       production_mode: modeInfo.production_mode,
       master_style_ar: blueprint.visual_identity.visual_style_ar,
+      ...(normalizedVersePolicy === 'OPTIONAL'
+        ? { religious_policy: { verified_quran_api_only: true, quran_tts_forbidden: true, verified_reciters: ['ar.alafasy', 'ar.husary', 'ar.minshawi'], music_allowed: false, illustrations_allowed: false, specialist_review_on_disputed_fiqh: true } }
+        : {}),
       characters: [
         {
           id: 'narrator',
-          name_ar: 'الراوي الرئيسي',
+          name_ar: inferredLang.startsWith('en') ? 'Lead Narrator' : 'الراوي الرئيسي',
           role_ar: blueprint.voice_style.delivery_style_ar,
-          locked_voice: blueprint.voice_style.locked_voice,
+          locked_voice: null,
           locked_appearance_en: blueprint.logo_and_banner.logo_prompt_en,
         },
       ],
     }),
-    cairo.iso,
     cairo.iso,
   ).run();
 

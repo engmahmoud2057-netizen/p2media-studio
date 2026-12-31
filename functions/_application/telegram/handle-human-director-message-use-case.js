@@ -4,6 +4,7 @@
  */
 
 import { readTelegramShift } from "../../_omega-telegram-shift.js";
+import { projectScopedContext, trimLeafTextCleanly } from "../../_domain/context/scoped-context-projector.js";
 import { inferenceDeadline, inferenceSignal } from "../../_omega-inference-window.js";
 import { ARCHITECTURE_KNOWLEDGE_ID, buildCompactArchitectureDigest } from "../../_omega-architecture-registry.js";
 import {
@@ -836,7 +837,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         .filter((id, idx, arr) => Boolean(id) && arr.indexOf(id) === idx)
         .slice(0, 8);
       prompt = buildGroundedTelegramSystemPrompt({
-        ch, cairo, charsList, agentMemory: { formatted_ar: agentMemory?.formatted_ar?.slice(0, 1400) },
+        ch, cairo, charsList, agentMemory: { formatted_ar: trimLeafTextCleanly(agentMemory?.formatted_ar || '', 1400) },
         epsList, latestMtg, ghRunsSummary, chatContext: chatContext.slice(-2200),
         executedAction, actionSummary, executionState, userText, specialist,
       }) + (execAuthorized
@@ -891,7 +892,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         try {
           const { buildRoleSpecificEmployeeContext } = await import("../../_omega-autonomous-institution.js");
           const rCtx = await buildRoleSpecificEmployeeContext(db, env, { channelId, employeeId: targetEmployeeId });
-          roleCtxSummary = JSON.stringify(rCtx || {}).slice(0, 1400);
+          roleCtxSummary = projectScopedContext(rCtx || {}, { maxChars: 1600, maxArrayItems: 4, maxLeafChars: 220 });
         } catch (_) {}
         const modeInstructionAr = mode === 'critique'
           ? 'دورك الآن هو النقد المستقل (Adversarial Critique): افحص المقترح أو التحليل الممرّر بعيون ناقدة، اكشف الثغرات والافتراضات غير الموثّقة والمخاطر، وحدّد هل توافق أم تعترض وما التعديل المطلوب.'

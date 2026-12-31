@@ -4,6 +4,7 @@
  */
 
 import { normalizeRef, choicePrompt, verseChoice, versePolicy } from "../../_studio-remediation.js";
+import { parseChannelMissionContract, buildChannelMissionDirective } from "../../_domain/channel/mission-contract-policies.js";
 import { requestContext } from "../../_studio-transport.js";
 import { validateCouncilField } from "../../_r003-validation-contracts.js";
 import { councilInputs, readMinutes, draftWarnings } from "../../_council-minutes.js";
@@ -245,10 +246,11 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       .bind(id, channelId).first();
     if (prior) return alreadySavedCouncil(prior);
     const [scope, control] = await Promise.all([
-      db.prepare('SELECT youtube_channel_id FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1').bind(channelId).first(),
+      db.prepare('SELECT id, name, niche_ar, default_dialect, country_code, youtube_channel_id, character_bible_json FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1').bind(channelId).first(),
       db.prepare("SELECT kill_switch_active, kill_epoch FROM omega_control_state WHERE id = 'global'").first(),
     ]);
     if (!scope || control?.kill_switch_active !== 0) return blocked('COUNCIL_PUBLIC_PROTECTION_UNVERIFIED');
+    const publicMission = parseChannelMissionContract(scope);
     const source = await fetchPublicAudienceCountsDetailed(env, channelId, scope.youtube_channel_id);
     if (!source.counts) return blocked('COUNCIL_PUBLIC_SOURCE_UNVERIFIED');
     if (cairoNow().date !== cairo.date) return blocked('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED');
@@ -267,8 +269,9 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
           env?.P2MEDIA_RUNTIME_ENV === 'production'
             ? Promise.race([
                 researchLiveTagsAndHashtags(env, {
-                  topicAr: 'خواطر إنسانية طمأنينة راحة نفسية قصة قصيرة',
-                  channel: { id: channelId, name: channelId === 'tamanina_space' ? 'مساحة طمأنينة' : channelId },
+                  topicAr: publicMission.core_goal_ar || scope.niche_ar || 'محتوى هادف مبتكر',
+                  channel: { id: channelId, name: scope.name || (channelId === 'tamanina_space' ? 'مساحة طمأنينة' : channelId) },
+                  dialect: publicMission.dialect || 'egyptian',
                   format: 'short',
                   skipAiSeo: true,
                 }).catch(() => null),
@@ -340,6 +343,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       salmaSelfAuditSignalIds: salmaSelfBrief?.signal_ids || [],
       khalidRetroBrief: khalidRetroBrief?.brief_ar || '',
       khalidRetroSignalIds: khalidRetroBrief?.signal_ids || [],
+      channelMissionDirective: buildChannelMissionDirective(publicMission),
     };
     let result = await executePublicCouncilDecision(db, env, { councilDate: cairo.date, ...source.counts, recoveryReceiptId,
       founderFollowup, resumeScheduledCouncil: meetingSlot === '10:15_morning_briefing', antiRepetitionContext });
@@ -682,10 +686,13 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const omegaPromptBlock = omegaEnrichment?.prompt_injection_block_ar
     ? `\n${omegaEnrichment.prompt_injection_block_ar}\n`
     : '';
+  const activeChannelMission = parseChannelMissionContract(chRow);
+  const activeMissionDirective = buildChannelMissionDirective(activeChannelMission);
   if (env?.GEMINI_API_KEY) {
     const prompt = isTamanina
       ? `أنت مجلس الخبراء التنفيذي المستقل (16 موظفاً في P2Media) لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
 هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
+${activeMissionDirective}
 مبدأ القيادة والحرية المطلقة للموظفين (توجيه المؤسس الصريح — عقلية الانتشار الفيروسي وأعلى Modern Graphic):
 - لكم **مطلق الحرية الإبداعية الكاملة 100%** في الكتابة (حرية كاملة في عدد المشاهد والمدة واختيار الموضوع والأسلوب والإيقاع) والإخراج (فيديوهات طبيعة/عمارة/كون/مشاهد سينمائية هادئة مرخّصة من Pixabay/Pexels/Wikimedia، أو لوحات أصلية بـ Cloudflare FLUX مع الالتزام بضابط الحشمة الشرعية، أو موشن جرافيك/تايبوجرافي/وايت بورد/إنفوجرافيك، وتصميم الكادر بحرية بدون أي قوالب مكررة!).
 - **معيار الانتشار الفيروسي والإبداع البصري (عقلية خبير نمو ومصمم Modern Graphic — مروان AGT-02 + يارا AGT-05 + مالك AGT-15):**

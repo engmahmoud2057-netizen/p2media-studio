@@ -1,0 +1,234 @@
+/**
+ * P2Media Clean Architecture — Channel Mission & Goal Sovereignty Policies (Pure Domain, Zero-I/O)
+ * =================================================================================================
+ * Single authoritative owner for parsing a channel's free-form Mission Contract (`mission_contract`),
+ * deriving mission-aligned multi-language competitor search queries, building KV-cache-friendly
+ * static mission directives, and resolving per-channel theological/verse policies dynamically.
+ *
+ * ZERO I/O: Never imports D1, fetch, _application/*, _infrastructure/*, or api/*.
+ */
+
+export const DEFAULT_TAMANINA_OPEN_HASANAT_PILLARS = Object.freeze([
+  'مواقف من السيرة النبوية والصحابة بأسلوب قصصي عصري #shorts',
+  'الأمانة وجبر الخواطر وحسن الخلق في التعامل اليومي #shorts',
+  'بر الوالدين وصلة الرحم وإصلاح البيوت #shorts',
+  'تفكر علمي وكوني مذهل سبحان الله #shorts',
+  'سنن نبوية مهجورة وذكر خفيف وأجر عظيم #shorts',
+  'الوعي النفسي الإيماني وتصفية القلب من الحسد والمقارنة #shorts',
+  'إمساك اللسان ورد الغيبة والصدقة الخفية #shorts',
+  'قصص أثر طيب وعلماء المسلمين وتاريخ ملهم #shorts',
+  'حكاية إنسانية حقيقية مصرية فيها عبرة وأجر #shorts',
+]);
+
+export const DEFAULT_ENGLISH_GENERAL_SCOUT_POOL = Object.freeze([
+  'mind blowing science fact explained in 30 seconds #shorts',
+  'counterintuitive physics phenomenon visual explanation #shorts',
+  'surprising real story lesson learned #shorts',
+  'everyday mystery explained simply #shorts',
+  'hidden detail nobody notices explained #shorts',
+  'how this actually works visual breakdown #shorts',
+]);
+
+function safeParseJson(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object') return raw;
+  try {
+    const p = JSON.parse(String(raw));
+    return p && typeof p === 'object' ? p : {};
+  } catch {
+    return {};
+  }
+}
+
+function cleanText(v, maxLen = 400) {
+  const s = String(v || '').replace(/\s+/g, ' ').trim();
+  if (!s || s.length <= maxLen) return s;
+  const cut = s.slice(0, maxLen);
+  const lastSpace = cut.lastIndexOf(' ');
+  return (lastSpace > Math.floor(maxLen * 0.6) ? cut.slice(0, lastSpace) : cut).trim();
+}
+
+function inferLanguageFromChannel(channelRow = {}, bible = {}) {
+  const explicit = String(bible?.mission_contract?.language || '').trim().toLowerCase();
+  if (explicit) return explicit.slice(0, 5);
+  const dialect = String(channelRow?.default_dialect || bible?.default_dialect || '').trim().toLowerCase();
+  if (dialect === 'english' || dialect.startsWith('en')) return 'en';
+  const cid = String(channelRow?.id || bible?.channel_slug || '').trim().toLowerCase();
+  if (/^en(?:$|[_-])|english|physics_en|global_en/.test(cid)) return 'en';
+  const textSample = `${channelRow?.name || ''} ${channelRow?.niche_ar || ''} ${bible?.mission_contract?.core_goal_ar || ''}`;
+  const arabicCount = (textSample.match(/[\u0600-\u06FF]/g) || []).length;
+  const latinCount = (textSample.match(/[A-Za-z]/g) || []).length;
+  if (latinCount >= 12 && arabicCount < 4) return 'en';
+  return 'ar';
+}
+
+function inferRegionFromChannel(channelRow = {}, bible = {}, language = 'ar') {
+  const explicit = String(bible?.mission_contract?.region || channelRow?.country_code || '').trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(explicit)) return explicit;
+  return language.startsWith('en') ? 'US' : 'EG';
+}
+
+/**
+ * Resolve verse policy dynamically from channel config / bible / mission_contract,
+ * preserving 100% backward compatibility for `tamanina_space` and legacy callers.
+ */
+export function resolveDynamicVersePolicy(channelId = '', channelRowOrBible = null) {
+  const cid = String(channelId || '').trim().toLowerCase();
+  const bible = channelRowOrBible?.character_bible_json
+    ? safeParseJson(channelRowOrBible.character_bible_json)
+    : safeParseJson(channelRowOrBible);
+  const explicit = String(bible?.mission_contract?.verse_policy || '').trim().toUpperCase();
+  if (explicit === 'OPTIONAL' || explicit === 'DISABLED') return explicit;
+  if (bible?.religious_policy?.verified_quran_api_only === true) return 'OPTIONAL';
+  if (cid === 'tamanina_space') return 'OPTIONAL';
+  return 'DISABLED';
+}
+
+/**
+ * Parse a channel's canonical Mission Contract from `creator_channels` row + `character_bible_json`.
+ * Works seamlessly for existing channels (`tamanina_space`, `zozo_crew`, `p2tech_yt`) AND any new channel.
+ */
+export function parseChannelMissionContract(channelRow = {}) {
+  const row = channelRow && typeof channelRow === 'object' ? channelRow : {};
+  const bible = safeParseJson(row.character_bible_json);
+  const rawMission = bible?.mission_contract && typeof bible.mission_contract === 'object'
+    ? bible.mission_contract
+    : {};
+  const channelId = String(row.id || bible.channel_slug || 'tamanina_space').trim() || 'tamanina_space';
+  const language = inferLanguageFromChannel(row, bible);
+  const region = inferRegionFromChannel(row, bible, language);
+  const dialect = String(rawMission.dialect || row.default_dialect || (language.startsWith('en') ? 'english' : 'egyptian')).trim();
+  const versePolicy = resolveDynamicVersePolicy(channelId, bible);
+  const isTamanina = channelId === 'tamanina_space';
+
+  const coreGoal = cleanText(
+    rawMission.core_goal_ar
+    || rawMission.core_goal
+    || bible.world_premise_ar
+    || row.niche_ar
+    || (isTamanina
+      ? 'كسب الحسنات والأجر الجاري بكل أبواب الخير والحياة والعلم والسيرة والأخلاق بأسلوب عصري صادق دون التقيّد بموضوع ضيق واحد'
+      : row.name || channelId),
+    420,
+  );
+
+  const openPillars = Array.isArray(rawMission.open_exploration_pillars) && rawMission.open_exploration_pillars.length
+    ? rawMission.open_exploration_pillars.map((p) => cleanText(p, 120)).filter(Boolean)
+    : (isTamanina ? [...DEFAULT_TAMANINA_OPEN_HASANAT_PILLARS] : []);
+
+  const scoutSeeds = Array.isArray(rawMission.scout_seed_queries) && rawMission.scout_seed_queries.length
+    ? rawMission.scout_seed_queries.map((q) => cleanText(q, 80)).filter(Boolean)
+    : [];
+
+  const forbiddenNarrowTraps = Array.isArray(rawMission.forbidden_narrow_traps) && rawMission.forbidden_narrow_traps.length
+    ? rawMission.forbidden_narrow_traps.map((t) => cleanText(t, 120)).filter(Boolean)
+    : (isTamanina
+      ? ['حصر القناة في موضوع الرزق أو الصبر أو قلق بكرة وحده', 'الوعظ المباشر التقليدي الممل بلا قصة أو زاوية بصرية عصرية']
+      : []);
+
+  const strictCreedGuard = typeof rawMission.strict_creed_guard === 'boolean'
+    ? rawMission.strict_creed_guard
+    : (isTamanina || versePolicy === 'OPTIONAL');
+
+  const scheduleHourRaw = Number(rawMission.schedule_hour_cairo);
+  const scheduleHourCairo = Number.isInteger(scheduleHourRaw) && scheduleHourRaw >= 0 && scheduleHourRaw <= 23
+    ? scheduleHourRaw
+    : (isTamanina ? 2 : null);
+
+  return Object.freeze({
+    channel_id: channelId,
+    channel_name: cleanText(row.name || channelId, 80),
+    core_goal_ar: coreGoal,
+    language,
+    region,
+    dialect,
+    verse_policy: versePolicy,
+    strict_creed_guard: strictCreedGuard,
+    open_exploration_pillars: Object.freeze(openPillars),
+    scout_seed_queries: Object.freeze(scoutSeeds),
+    forbidden_narrow_traps: Object.freeze(forbiddenNarrowTraps),
+    schedule_hour_cairo: scheduleHourCairo,
+    has_explicit_mission: Boolean(rawMission.core_goal_ar || rawMission.core_goal),
+  });
+}
+
+/**
+ * Derive 3 fresh daily YouTube Shorts competitor search queries aligned with the channel's Mission Contract.
+ * Zero I/O, deterministic day rotation, strictly scoped to channel language & goal (never leaks Arabic/Rizq
+ * queries into English or unrelated channels).
+ */
+export function buildMissionScoutQueries({
+  missionContract = null,
+  dateStr = '2026-12-31',
+  trendQueries = [],
+  fallbackPool = [],
+} = {}) {
+  const mc = missionContract && typeof missionContract === 'object' ? missionContract : null;
+  const dayNum = Number(String(dateStr || '').replace(/\D/g, '').slice(-4)) || 1;
+  const lang = String(mc?.language || 'ar').toLowerCase();
+  const isArabic = lang.startsWith('ar');
+
+  const derivedFromGoal = [];
+  if (mc) {
+    for (const q of (mc.scout_seed_queries || [])) derivedFromGoal.push(q.includes('#shorts') ? q : `${q} #shorts`);
+    for (const p of (mc.open_exploration_pillars || [])) derivedFromGoal.push(p.includes('#shorts') ? p : `${p} #shorts`);
+    if (!derivedFromGoal.length && mc.core_goal_ar) {
+      const compactGoal = cleanText(mc.core_goal_ar.replace(/[«»"'()]/g, ' '), 46);
+      if (compactGoal.length >= 4) {
+        derivedFromGoal.push(`${compactGoal} #shorts`);
+        if (isArabic) {
+          derivedFromGoal.push(`أفضل قصة ${compactGoal} #shorts`);
+          derivedFromGoal.push(`حقيقة مذهلة ${compactGoal} #shorts`);
+        } else {
+          derivedFromGoal.push(`${compactGoal} explained #shorts`);
+          derivedFromGoal.push(`surprising ${compactGoal} #shorts`);
+        }
+      }
+    }
+  }
+
+  const pool = derivedFromGoal.length >= 3
+    ? [...new Set(derivedFromGoal)]
+    : [
+        ...new Set([
+          ...derivedFromGoal,
+          ...(Array.isArray(fallbackPool) && fallbackPool.length
+            ? fallbackPool
+            : (isArabic ? DEFAULT_TAMANINA_OPEN_HASANAT_PILLARS : DEFAULT_ENGLISH_GENERAL_SCOUT_POOL)),
+        ]),
+      ];
+
+  const picks = [];
+  for (let i = 0; i < Math.min(3, pool.length); i += 1) {
+    picks.push(pool[(dayNum * 3 + i) % pool.length]);
+  }
+
+  const cleanTrend = (Array.isArray(trendQueries) ? trendQueries : [])
+    .map((q) => cleanText(q, 42))
+    .find((q) => q.length >= 4 && (isArabic ? /[\u0600-\u06FF]/.test(q) : /[A-Za-z]{3,}/.test(q)));
+  if (cleanTrend && picks.length >= 3) {
+    picks[2] = cleanTrend.includes('#shorts') ? cleanTrend : `${cleanTrend} #shorts`;
+  }
+  return [...new Set(picks)].slice(0, 3);
+}
+
+/**
+ * Build a static, KV-cache-friendly channel mission directive (zero dynamic timestamps or live counts!)
+ * that empowers agents to explore freely across every angle serving `core_goal_ar`.
+ */
+export function buildChannelMissionDirective(missionContract = null) {
+  if (!missionContract || !missionContract.core_goal_ar) return '';
+  const pillarsHint = (missionContract.open_exploration_pillars || []).length
+    ? `\n- أبواب استكشاف مفتوحة تخدم الهدف (أمثلة إلهام وليست قفصاً — ابتكروا خارجها بحرية تامة): ${missionContract.open_exploration_pillars.slice(0, 6).map((p) => p.replace(/\s*#shorts/gi, '')).join(' | ')}`
+    : '';
+  const trapsHint = (missionContract.forbidden_narrow_traps || []).length
+    ? `\n- فخاخ التقييد الضيق الممنوعة: ${missionContract.forbidden_narrow_traps.join(' | ')}`
+    : '';
+  return [
+    `دستور هدف القناة الحر (Mission Sovereignty — «${missionContract.channel_name}»):`,
+    `- الهدف الأساسي الوحيد للقناة: ${missionContract.core_goal_ar}`,
+    '- قاعدة الحرية الكاملة: لا تتقيدوا بقالب موضوعي ضيق واحد؛ أي فكرة مبتكرة تخدم هذا الهدف بصدق وتلتزم بضوابط القناة والجمهور مرحّب بها ومطلوبة لتجديد المحتوى ومنع التكرار.',
+    pillarsHint,
+    trapsHint,
+  ].filter(Boolean).join('\n');
+}

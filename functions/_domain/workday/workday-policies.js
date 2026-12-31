@@ -48,7 +48,7 @@ export function classifyWorkdayArtifactFailure({
 }
 
 
-export const stageKey=(date,live=false)=>live ? `founder-live-workday:tamanina_space:${date}` : `founder-public-workday:tamanina_space:${date}`;
+export const stageKey=(date,live=false,channelId='tamanina_space')=>live ? `founder-live-workday:${channelId}:${date}` : `founder-public-workday:${channelId}:${date}`;
 export const savedOnce = row => row?.success === true && Number(row.meta?.changes) === 1;
 
 

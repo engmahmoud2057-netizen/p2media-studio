@@ -1,27 +1,26 @@
 ---
-description: Modern Context Engineering, Typed Agent Contracts, Constrained Decoding, and Neural Semantic Memory rules (zero blind truncation)
+description: Modern Context Engineering (Manus, Anthropic, Mem0, Zep, Letta), Mission-Driven Channel Sovereignty, Constrained Schemas, and Hybrid Neural Memory
 alwaysApply: true
 ---
 
-# Context Engineering & Modern Agent Contracts
+# Context Engineering, Agent Contracts & Mission Sovereignty
 
-Apply modern Context Engineering (Anthropic, Google ADK, LangGraph) across every agent handoff, memory read/write, and critic/QA loop:
+Apply 100x-grilled 2026 Context Engineering across every agent handoff, critic loop, scout query, and memory store:
 
-- **Zero Blind Semantic Truncation:** Never `.slice(0, N)` serialized JSON (`JSON.stringify(...).slice(...)`), multi-slot directives, or memory rules mid-sentence. Hard char caps are valid ONLY at external transport boundaries (Telegram 4096, FLUX 1900, error logs). For LLM context, use **item-level budgeted selection** (select top-K whole items by relevance + recency) or structured compaction.
-- **Typed Per-Slot Blackboard & Scoped Projection:** Store multi-slot state (`primary`, `secondary`, `claimed_world`, `style_lock`, `banned_motifs[]`) as explicit per-slot typed JSON objects in D1. Pass each agent ONLY its scoped typed slice — never concatenated raw transcripts or merged multi-slot strings.
-- **Free Thinking + Constrained JSON Outputs (`responseSchema`):** Separate reasoning from formatting: keep creative/critical deliberation free in the model's thinking channel, and enforce handoff schemas with native `responseSchema` / `json_schema` (graceful fallback to `responseMimeType: 'application/json'` + strict schema validator) instead of prose-only `"return JSON"` prompts.
-- **Real Neural Embeddings (`$0.00`) over Char N-Grams:** Do not rely solely on `char_ngram_v1` or keyword overlap for duplicate detection or memory retrieval. Prefer multilingual neural embeddings (`env.AI` `@cf/baai/bge-m3`, backup `gemini-embedding-001`, zero-I/O offline fallback `char_ngram_v1`) with cosine similarity gates to catch paraphrased duplicates across slots and 500+ episode archives.
-- **Artifact-by-Reference & Prompt Cache Hygiene:** Persist bulky transcripts/audits in D1 by `id`; pass compact typed pointers (`id`, `key_facts[]`, `banned_motifs[]`) and fetch details via tools on demand. Always place **immutable static prefixes first** (persona, craft rules, policies) and **dynamic run state last** to preserve prefix caching and prevent Lost-in-the-Middle.
+- **Zero Blind Semantic Truncation:** Never run `JSON.stringify(...).slice(...)` or merge two slots' directives into one sliced string. Hard char caps apply ONLY at external transport boundaries (Telegram 4096, FLUX 1900, error logs). For LLM context, use `projectScopedContext()` / `trimLeafTextCleanly()` from `functions/_domain/context/scoped-context-projector.js`.
+- **Provider-Negotiated Structured Outputs + Free Thinking:** Keep creative/critical deliberation free in the thinking channel. Enforce native `responseSchema` ONLY on Gemini API (with automatic HTTP 400 fallback to `responseMimeType: 'application/json'`); on OpenRouter `:free` / SandBase use `json_object` + pure domain schema validation.
+- **Typed Per-Slot Blackboard & Scoped Projection:** Persist separate per-slot fields (`primary_guidance_ar`, `secondary_guidance_ar`, `banned_motifs[]`, `sibling_claim`, `style_lock`) so slot 2 never loses guidance or duplicates slot 1.
+- **Hybrid Narrative-Fingerprint + Quantized `bge-m3` (`$0.00`):** Never auto-reject solely on raw title vector cosine (same-niche false positives). Extract atomic 4-field Narrative Fingerprints (`buildNarrativeFingerprint`), compress vectors write-once to 256-dim Int8 Base64 (`~340B`, `~0.1` neuron via `env.AI` `@cf/baai/bge-m3`, offline fail-open), and fuse Lexical + Vector via RRF (`computeHybridRrfRank`) to surface Top-3 suspects to the critic.
+- **Manus KV-Cache Hygiene & Bi-Temporal Core Memory:** Place immutable static prefixes first (mission, persona, policies) and dynamic state + tail recitation last. Filter out `superseded_by` / `contradicts_id` / expired rules via `filterActiveBiTemporalLessons` (max 8 clean Core rules).
+- **Mission-Contract Driven Multi-Channel Sovereignty:** Never hardcode channel topics (like «رزق»), languages (`EG/ar`), or `tamanina_space` into shared scouts or workdays. Always read `parseChannelMissionContract(channelRow)` from `functions/_domain/channel/mission-contract-policies.js`.
 
 ```javascript
-// ❌ BAD: merged multi-slot string + blind mid-sentence/mid-JSON slicing
+// ❌ BAD: broken JSON slice + merged 260-char critic string + hardcoded channel topic
+const ctx = JSON.stringify(rCtx).slice(0, 1400);
 const guidance = String(parsed.revision_guidance_ar || '').slice(0, 260);
-const ctx = JSON.stringify(roleContext).slice(0, 1400);
 
-// ✅ GOOD: typed per-slot responseSchema + item-level scoped projection
-const slotContract = {
-  primary: { verdict: parsed.slots.primary.verdict, guidance_ar: parsed.slots.primary.guidance_ar, banned_motifs: parsed.slots.primary.banned_motifs },
-  secondary: { verdict: parsed.slots.secondary.verdict, guidance_ar: parsed.slots.secondary.guidance_ar, banned_motifs: parsed.slots.secondary.banned_motifs },
-};
-const ctx = projectScopedContext(roleContext, { maxItems: 6, dropWholeItemsOnly: true });
+// ✅ GOOD: valid projected JSON + per-slot responseSchema + Mission Contract
+const ctx = projectScopedContext(rCtx, { maxChars: 1600, maxArrayItems: 4 });
+const mission = parseChannelMissionContract(channelRow);
+const slotGuidance = khalidReview?.[`${slot}_guidance_ar`] || khalidReview?.revision_guidance_ar;
 ```

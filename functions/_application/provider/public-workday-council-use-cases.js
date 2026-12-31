@@ -29,6 +29,7 @@ import {
   NON_RETRYABLE_WORKDAY_PLANNING_SQL_LIST,
 } from "../../_domain/workday/workday-policies.js";
 import { buildTypedWorkdayEnvelopeInstruction } from "../../_domain/workday/typed-handoff-envelope.js";
+import { projectScopedContext, trimLeafTextCleanly } from "../../_domain/context/scoped-context-projector.js";
 import {
   publicAlternates,
   alternateModel,
@@ -454,8 +455,9 @@ async function executePublicNumericTask(db, env = {}, {
         if (Array.isArray(roleContext.recent_creative_proposals) && roleContext.recent_creative_proposals.length) {
           payload.creative_proposals = roleContext.recent_creative_proposals.slice(0, 2);
         }
-        const sanitized = sanitizeScopedReasoningContext(JSON.stringify(payload), { channelId });
-        const txt = String(sanitized.text || '').replace(/https?:\/\/\S+/gi, '').slice(0, 4200);
+        const projectedJson = projectScopedContext(payload, { maxChars: 4200, maxArrayItems: 4, maxLeafChars: 420 });
+        const sanitized = sanitizeScopedReasoningContext(projectedJson, { channelId });
+        const txt = String(sanitized.text || '').replace(/https?:\/\/\S+/gi, '');
         return txt ? `Institutional role context (internal verified cross-layer data, cite IDs if relevant, never invent): ${txt}` : '';
       } catch {
         return '';
@@ -564,8 +566,19 @@ async function executePublicNumericTask(db, env = {}, {
           lines.push(cleanKhalidRetro);
         }
       }
+      if (typeof antiRepetitionContext.channelMissionDirective === 'string' && antiRepetitionContext.channelMissionDirective.trim()) {
+        const cleanMission = trimLeafTextCleanly(
+          String(antiRepetitionContext.channelMissionDirective)
+            .replace(/https?:\/\/\S+/gi, '')
+            .replace(/\b(?:tamanina_space|zozo_crew|p2tech_yt)\b/gi, ''),
+          780,
+        );
+        if (cleanMission && !containsCredentialPattern(cleanMission)) {
+          lines.unshift(cleanMission);
+        }
+      }
       if (typeof antiRepetitionContext.khalidCriticFeedback === 'string' && antiRepetitionContext.khalidCriticFeedback.trim()) {
-        const cleanCritic = String(antiRepetitionContext.khalidCriticFeedback).replace(/https?:\/\/\S+/gi, '').slice(0, 420);
+        const cleanCritic = trimLeafTextCleanly(String(antiRepetitionContext.khalidCriticFeedback).replace(/https?:\/\/\S+/gi, ''), 900);
         if (cleanCritic && !containsCredentialPattern(cleanCritic)) {
           lines.push(`CRITICAL REVISION FROM AGT-14 KHALID (must fix editorial repetition or weak hook): ${cleanCritic}`);
         }

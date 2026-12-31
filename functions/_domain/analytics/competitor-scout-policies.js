@@ -5,6 +5,7 @@
 
 import { cairoNow } from "../media/creator-core-policies.js";
 import { containsCredentialPattern } from "../security/credential-policy.js";
+import { buildMissionScoutQueries } from "../channel/mission-contract-policies.js";
 
 export const DYNAMIC_ARABIC_SCOUT_QUERY_POOL = Object.freeze([
   'قصة قصيرة مؤثرة #shorts',
@@ -18,7 +19,15 @@ export const DYNAMIC_ARABIC_SCOUT_QUERY_POOL = Object.freeze([
   'حكايات من الشارع المصري #shorts',
 ]);
 
-export function selectDailyScoutQueries(dateStr = cairoNow().date, trendQueries = []) {
+export function selectDailyScoutQueries(dateStr = cairoNow().date, trendQueries = [], { missionContract = null } = {}) {
+  if (missionContract && typeof missionContract === 'object') {
+    return buildMissionScoutQueries({
+      missionContract,
+      dateStr,
+      trendQueries,
+      fallbackPool: missionContract.language?.startsWith('en') ? undefined : DYNAMIC_ARABIC_SCOUT_QUERY_POOL,
+    });
+  }
   const dayNum = Number(String(dateStr || '').replace(/\D/g, '').slice(-4)) || 1;
   const picks = [];
   for (let i = 0; i < 3; i += 1) {
@@ -41,7 +50,7 @@ const NON_ARABIC_FOREIGN_SCRIPT_RE = /[\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u
  * Arabic reflective channels like `tamanina_space`, while preserving native English scouting
  * for future English channels.
  */
-export function isCompetitorVideoEligibleForChannel(video, { channelId = 'tamanina_space', language = '' } = {}) {
+export function isCompetitorVideoEligibleForChannel(video, { channelId = 'tamanina_space', language = '', strictCreedGuard = null } = {}) {
   if (!video || typeof video !== 'object') return { eligible: false, reason: 'EMPTY_VIDEO' };
   const title = String(video.title || '').trim();
   const channelTitle = String(video.channel_title || '').trim();
@@ -52,8 +61,9 @@ export function isCompetitorVideoEligibleForChannel(video, { channelId = 'tamani
   const isArabicChannel = langNorm
     ? langNorm.startsWith('ar')
     : !/^en(?:$|[_-])|english|physics_en|global_en/.test(cid);
+  const applyCreedGuard = typeof strictCreedGuard === 'boolean' ? strictCreedGuard : (cid === 'tamanina_space');
 
-  if (cid === 'tamanina_space' && INCOMPATIBLE_CREED_OR_OFFNICHE_RE.test(blob)) {
+  if (applyCreedGuard && INCOMPATIBLE_CREED_OR_OFFNICHE_RE.test(blob)) {
     return { eligible: false, reason: 'INCOMPATIBLE_CREED_OR_OFFNICHE' };
   }
   if (NON_ARABIC_FOREIGN_SCRIPT_RE.test(`${title} ${channelTitle}`)) {
