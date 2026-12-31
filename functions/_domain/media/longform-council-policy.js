@@ -55,7 +55,7 @@ export function normalizeMiniLongformPitches(raw) {
       why_longform_not_stretched_short_ar: why_longform_ar,
       chapter_outline_ar,
       visual_angle_ar: String(item.visual_angle_ar || '').trim().slice(0, 220),
-      recommended_engine: String(item.recommended_engine || 'engine_athar_cinema').trim().slice(0, 48),
+      recommended_engine: String(item.recommended_engine || '').trim().slice(0, 48),
       inspired_by_longform_signal: String(item.inspired_by_longform_signal || '').trim().slice(0, 80),
       estimated_watch_hours_appeal_ar: String(item.estimated_watch_hours_appeal_ar || '').trim().slice(0, 180),
     });

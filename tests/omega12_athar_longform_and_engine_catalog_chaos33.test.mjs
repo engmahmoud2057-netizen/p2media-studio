@@ -175,7 +175,7 @@ test('Chaos #33.3: End-to-End 6-Chapter 5–10m Long-Form Release (`longform_dai
           usage: { prompt_tokens: 200, completion_tokens: 60, total_tokens: 260, cost: 0, cost_usd: 0 },
         });
       }
-      if (prompt.includes('المجلس المصغّر للتخطيط الوثائقي')) {
+      if (prompt.includes('المجلس المصغّر للتخطيط')) {
         return Response.json({
           id: `sb-lf-pitch-${sbCalls}`,
           model: sbModel,

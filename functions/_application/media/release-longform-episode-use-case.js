@@ -207,9 +207,9 @@ export async function runMiniLongformCouncil(env, {
     ? `\nملاحظات سابقة ملزمة من خالد/المراجعة:\n- ${priorNotes.slice(-3).join('\n- ')}`
     : '';
 
-  // Stage 1A — 3 Distinct High-Watch-Hours Documentary Pitches (Kareem + Marwan + Salma)
+  // Stage 1A — 3 Distinct High-Watch-Hours Long-Form Pitches (Kareem + Marwan + Salma — 100% Creative Freedom!)
   const pitchPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
-أنت المجلس المصغّر للتخطيط الوثائقي لقناة «${chRow?.name || channelId}»: كريم المخرج التنفيذي (AGT-01) + مروان رادار الفيديوهات الطويلة (AGT-02) + سلمى عالمة الاحتفاظ وساعات المشاهدة (AGT-03).
+أنت المجلس المصغّر للتخطيط الإبداعي للحلقات الطويلة لقناة «${chRow?.name || channelId}»: كريم المخرج التنفيذي (AGT-01) + مروان رادار الفيديوهات الطويلة (AGT-02) + سلمى عالمة الاحتفاظ وساعات المشاهدة (AGT-03).
 ${missionDirectiveAr}
 ${radarBlock}
 ${salmaBrief?.brief_ar || ''}
@@ -217,23 +217,23 @@ ${engineMenuAr}
 عناوين منشورة سابقاً (ممنوع تكرارها): ${recentTitles.slice(0, 15).join(' | ') || 'لا يوجد'}
 ${siblingBlock}${notesBlock}
 
-المطلوب: اقتراح **3 أفكار وثائقية طويلة ومختلفة جذرياً عن بعضها** (كل فكرة مصممة لفيديو **${lfPolicy.target_minutes_min}–${lfPolicy.target_minutes_max} دقائق** من **${lfPolicy.chapters_min}–${lfPolicy.chapters_max} فصول** لرفع ساعات المشاهدة و\`Suggested Videos\` على يوتيوب).
-شروط إلزامية لكل فكرة:
-1) **ممنوع تماماً «الشورت الممطوط» أو الوعظ الإنشائي الجاف:** كل فكرة لازم يكون فيها لغز حقيقي، أو رحلة تاريخية/جغرافية/علمية/إنسانية متعددة المراحل، أو سؤال عميق يتكشف فصل بعد فصل.
-2) اختر بحرية تامة المحرك البصري الأنسب لكل فكرة من سجل المحركات الحرة أعلاه (سواء **«أثَر-أومني V3»** بمكوناته القابلة للتركيب: \`cinema_plate\` بـ 7 كاميرات و7 مؤثرات جوية + \`map_duel\` خرائط بمسارين متلاقيين + \`force_ratio\` مقارنات جزيئية للأرقام + \`symbols\` رموز مضيئة \`star|crescent|shield|drop\`، أو \`engine_d_hybrid\`، أو \`stock\` 4K، أو \`flux_ai_scenic\`، أو \`modern_parallax_canvas\`، أو أي محرك مضاف للقناة — **لا يوجد محرك إجباري**، كل شيء بقراركم الحر بشرط الحشمة التامة: صفر وجوه/رؤوس/حيوانات/موسيقى).
-3) كل فكرة من الـ 3 تكون في **عالم مختلف تماماً** (مثلاً: واحدة سيرة/تاريخ بالخرائط، واحدة تفكر علمي/كوني أو نفسي عميق، واحدة قصة إنسانية/حضارية موثقة).
+المطلوب: اقتراح **3 أفكار حلقات طويلة (5–10 دقائق) مختلفة جذرياً عن بعضها — بحرية إبداعية كاملة 100%** في النوع والأسلوب والمحرك البصري واللهجة (مصري أو فصحى) بما يحقق هدف القناة الأساسي ويرفع ساعات المشاهدة و\`Suggested Videos\`.
+قواعد الحرية والجودة:
+1) **حرية مطلقة في نوع الحلقة (لا يوجد نوع مفروض!):** يمكنكم ابتكار أي شكل يخدم هدف القناة: قصة درامية/إنسانية عميقة، وثائقي تاريخي أو جغرافي، رحلة تفكر علمي/كوني، تحليل نفسي وإيماني، تدبر قرآني، استكشاف عادات ومعاملات حياتية، مقارنة فكرية، أو أي فورمات جديد تبتكرونه — **القيد الوحيد هو عدم التكرار وعدم «مطّ شورت قصير» أو كتابة وعظ إنشائي ممل!**
+2) **حرية مطلقة في المحرك البصري والأسلوب (لا يوجد محرك إجباري!):** اختاروا لكل فكرة المحرك الذي يخدمها فعلاً من سجل المحركات أو الاستوديو (\`engine_athar_cinema\` بمكونات Omni V3، أو \`engine_d_hybrid\`، أو \`stock\` 4K، أو \`flux_ai_scenic\`، أو \`modern_parallax_canvas\`، أو \`engine_c_motion_board\`، أو أي محرك مضاف للقناة — بشرط الحشمة التامة: صفر وجوه/رؤوس/حيوانات/موسيقى).
+3) كل فكرة من الـ 3 تكون في **عالم وأسلوب مختلف تماماً** وتملك قوساً سردياً طبيعياً من **${lfPolicy.chapters_min}–${lfPolicy.chapters_max} فصول** يجعل المشاهد يكمل حتى الدقيقة الأخيرة.
 
 أرجع JSON صالح فقط:
 {
   "pitches": [
     {
-      "title_ar": "عنوان وثائقي فضولي عالي الـ CTR أقل من 68 حرف",
-      "topic_ar": "شرح دقيق لموضوع الوثائقي وزاويته الأصلية",
+      "title_ar": "عنوان فضولي عالي الـ CTR أقل من 68 حرف",
+      "topic_ar": "شرح دقيق لموضوع الحلقة وزاويتها الأصلية ونوعها المختار بحرية",
       "hook_ar": "سؤال أو مشهد افتتاحي يخطف المشاهد في أول 10 ثوانٍ",
-      "why_longform_not_stretched_short_ar": "لماذا تستحق الفكرة 6–9 دقائق فعلاً دون ملل أو مطّ؟",
+      "why_longform_not_stretched_short_ar": "لماذا تستحق الفكرة 5–10 دقائق فعلاً دون ملل أو مطّ؟",
       "chapter_outline_ar": ["الفصل 1: ...", "الفصل 2: ...", "الفصل 3: ...", "الفصل 4: ...", "الفصل 5: ...", "الفصل 6: ..."],
-      "visual_angle_ar": "كيف نستغل محرك أثَر (خرائط 3D / عمق 2.5D / لوحات بصرية) لخدمة القصة؟",
-      "recommended_engine": "engine_athar_cinema",
+      "visual_angle_ar": "الرؤية البصرية والإخراجية الحرة والمحرك/الأسلوب الأنسب لهذه الحلقة",
+      "recommended_engine": "اختر بحرية: engine_athar_cinema | engine_d_hybrid | flux_ai_scenic | stock | modern_parallax_canvas | engine_c_motion_board",
       "inspired_by_longform_signal": "معرّف الإشارة أو أصلية 100%",
       "estimated_watch_hours_appeal_ar": "لماذا سيكمل المشاهد حتى الدقيقة الأخيرة؟"
     }
@@ -291,11 +291,11 @@ ${siblingBlock}
 الأفكار الوثائقية الـ ${norm.pitches.length} المقترحة للحلقة الطويلة (5–10 دقائق):
 ${JSON.stringify(norm.pitches, null, 2)}
 
-قيّم كل فكرة بقسوة على 4 معايير لساعات المشاهدة:
-1) هل هي وثائقي حقيقي متعدد المراحل أم مجرد «شورت ممطوط»؟ (\`is_stretched_short\`)
+قيّم كل فكرة بقسوة على 4 معايير لساعات المشاهدة (مع احترام حرية الفريق الكاملة في نوع الحلقة والمحرك البصري — لا تشترط وثائقياً أو محركاً بعينه):
+1) هل تستحق فعلاً 5–10 دقائق بقوس سردي متعدد المراحل أم مجرد «شورت ممطوط»؟ (\`is_stretched_short\`)
 2) هل هي وعظ إنشائي ممل يغلق منه المشاهد بعد دقيقة؟ (\`is_preachy_or_boring\`)
 3) هل هي أصلية 100% وبعيدة عن أرشيف القناة وشورتَي اليوم؟
-4) هل قوس الفصول (6–9 فصول) والخرائط/المشاهد البصرية ترفع متوسط مدة المشاهدة (AVD) والـ CTR فعلاً؟
+4) هل قوس الفصول (${lfPolicy.chapters_min}–${lfPolicy.chapters_max} فصول) والأسلوب البصري المختار يرفعان متوسط مدة المشاهدة (AVD) والـ CTR فعلاً؟
 
 أرجع JSON صالح فقط:
 {
@@ -643,15 +643,12 @@ ${unifiedContract.directive_ar}
 ${getEmployeeCraftBrief('AGT-04', { maxChars: 300 })?.brief_ar || ''}
 عناوين سابقة ممنوع تكرارها: ${recentTitles.slice(0, 12).join(' | ') || 'لا يوجد'}${siblingBlock}${priorNotesBlock}
 
-المطلوب: تنفيذ وكتابة **الحلقة الوثائقية الطويلة المعتمدة أعلاه من المجلس المصغّر وخالد (format: "long"، أبعاد 16:9 أفقية 1920x1080، مدتها ${lfPolicy.target_minutes_min} إلى ${lfPolicy.target_minutes_max} دقائق)** بالمحرك البصري الحر الذي يختاره المخرج مالك (AGT-15) ويارا (AGT-05) من سجل المحركات (سواء \`engine_athar_cinema\` بمكونات Omni V3 القابلة للتركيب، أو \`engine_d_hybrid\`، أو \`stock\`، أو \`flux_ai_scenic\`، أو \`modern_parallax_canvas\`، أو المزج بينها بحرية فصل بفصل — بدون أي فرض ثابت).
-قواعد الهندسة الوثائقية للحلقة الطويلة (5–10 دقائق بصفر تكلفة):
+المطلوب: تنفيذ وكتابة **الحلقة الطويلة المعتمدة أعلاه من المجلس المصغّر وخالد (format: "long"، أبعاد 16:9 أفقية 1920x1080، مدتها ${lfPolicy.target_minutes_min} إلى ${lfPolicy.target_minutes_max} دقائق)** بحرية إخراجية وصوتية وبصرية كاملة 100% (اختيار حر للمحرك: \`engine_athar_cinema\`، أو \`engine_d_hybrid\`، أو \`stock\`، أو \`flux_ai_scenic\`، أو \`modern_parallax_canvas\`، أو \`engine_c_motion_board\`، أو المزج بينها بحرية فصل بفصل — بدون أي محرك أو صوت أو لون مفروض!).
+قواعد بناء الحلقة الطويلة (5–10 دقائق بصفر تكلفة):
 1) التزم بفكرة وقوس الفصول المعتمد من خالد، وقسّم الحلقة إلى **${lfPolicy.chapters_min} إلى ${lfPolicy.chapters_max} فصول سردية عميقة (\`scenes\`)**؛ كل فصل يمثّل دقيقة تقريباً (**90 إلى 155 كلمة عربية غنية ومشوّقة في \`voiceover\`**، بإجمالي **620 إلى 1150 كلمة للحلقة كاملة** لتحقيق مدة 5–10 دقائق حقيقية!).
-2) لكل فصل ضع \`"chapter_title_ar"\` جذاب (2–5 كلمات لبناء فصول يوتيوب \`00:00\` تلقائياً)، و\`"sub_shots"\` مكونة من **2 إلى 3 لقطات بصرية متتابعة** فوق صوت الفصل، بحيث تتغير اللوحة البصرية وحركة الكاميرا كل 18–25 ثانية. وعند اختيار محرك **«أثَر-أومني V3»** لأي لقطة، حرّكها بالكامل بتوجيهك بدون أي شيء ثابت:
-   - \`"shot_type": "cinema_plate"\` مع \`"cam"\` (\`push|pull|pan_left|pan_right|tilt_up|tilt_down|orbit\`) + \`"fx"\` (\`none|rays|lanterns|stars|embers|rain|descent|sea_caustics\`) + \`"light_x"\`/\`"light_y"\` + \`"flux_prompt_en"\` (وصف سينمائي عريض 16:9 بالإنجليزية للأشياء/المعمار/الطبيعة/الأيادي المحتشمة بدون وجوه أو رؤوس أو حيوانات).
-   - أو \`"shot_type": "map_duel"\` (خريطة 3D لمسارين متلاقيين مع \`"map": {"point_a":[x,y],"point_b":[x,y],"meet":[x,y],"label_a":"...","label_b":"...","label_meet":"...","label_dir":"...","compass_deg":...}\`) أو \`"athar_fx": "relief_map_turn|relief_map_route"\` مع \`"map_waypoints"\`.
-   - أو \`"shot_type": "force_ratio"\` لمقارنة أي رقمين إحصائيين/تاريخيين (\`"force_ratio": {"left_count":...,"right_count":...,"left_label":"...","right_label":"..."}\`).
-   - أو \`"shot_type": "symbols"\` مع \`"shape": "star|crescent|shield|drop"\` و\`"symbol_count": 1..12\`.
-   - وضع لكل لقطة \`"line_ar"\` (تمهيد قصير ≤7 كلمات) و\`"hero_ar"\` (عبارة ذهبية مركزة ≤5 كلمات) و\`"hero_style": "default|quran"\`.
+2) لكل فصل ضع \`"chapter_title_ar"\` جذاب (2–5 كلمات لبناء فصول يوتيوب \`00:00\` تلقائياً)، ووجّه البصريات بحرية كاملة:
+   - إن اخترت **«أثَر-أومني V3»** لأي فصل أو لقطة، استخدم \`"sub_shots"\` (2–3 لقطات/فصل) وركّب بحرية: \`cinema_plate\` (\`cam\`: \`push|pull|pan_left|pan_right|tilt_up|tilt_down|orbit\` + \`fx\`: \`none|rays|lanterns|stars|embers|rain|descent|sea_caustics\` + \`light_x/y\` + \`flux_prompt_en\`)، أو \`map_duel\` / \`relief_map_*\`، أو \`force_ratio\`، أو \`symbols\` (\`star|crescent|shield|drop\`, \`0..12\`)، مع \`line_ar\` و\`hero_ar\` و\`hero_style\`.
+   - وإن اخترت محركاً آخر (\`stock\` / \`flux_ai_scenic\` / \`engine_d_hybrid\` / \`modern_parallax_canvas\` / \`custom_scene_html\` / \`custom_svg_art\`) فمرّر حقوله بحرية (\`stock_query_en\` أو \`flux_prompt_en\` أو \`custom_scene_html\` أو \`custom_svg_art\` أو \`custom_engine_id\`) بدون أي إلزام بـ \`sub_shots\`.
 3) التزم بضوابط الشرع: صفر موسيقى (\`music_allowed: false\`)، صفر أحاديث ضعيفة أو غير موثقة، وفي \`REFLECTION_ONLY\` اترك \`surah_ayah_ref: null\` بدون كتابة آيات في \`voiceover\` (أو في \`AYAH_ANCHORED\` اجعل فصل الآية \`is_quran_recitation: true, voiceover: "", reciter_edition: "ar.alafasy"\` برقم \`سورة:آية\` دقيق).
 4) غلاف يوتيوب عريض 16:9 (\`1280x720\`) عالي الـ CTR في \`thumbnail_flux_prompt_en\` + \`thumbnail_hook_ar\` (2–4 كلمات خاطفة) + هاشتاجات بحثية قوية **بدون \`#shorts\`**.
 
@@ -661,9 +658,9 @@ ${getEmployeeCraftBrief('AGT-04', { maxChars: 300 })?.brief_ar || ''}
   "dialect": "egyptian | fusha",
   "topic_ar": "${winningPitch.topic_ar.replace(/"/g, '')}",
   "release_decision": "APPROVE",
-  "title_ar": "عنوان وثائقي عميق عالي الـ CTR أقل من 68 حرف",
+  "title_ar": "عنوان فضولي عميق عالي الـ CTR أقل من 68 حرف",
   "hook_ar": "افتتاحية تخطف المشاهد في أول 5 ثوانٍ",
-  "description_ar": "وصف وثائقي غني مع إفصاح صريح لو القصة تمثيلية رمزية",
+  "description_ar": "وصف غني للحلقة مع إفصاح صريح لو القصة تمثيلية رمزية",
   "pinned_comment_ar": "سؤال عميق للنقاش في التعليقات مع الصلاة على النبي ﷺ",
   "seo": {
     "youtube_tags": ["10 إلى 14 كلمة بحثية دقيقة مرتبطة بموضوع الحلقة"],
@@ -671,16 +668,16 @@ ${getEmployeeCraftBrief('AGT-04', { maxChars: 300 })?.brief_ar || ''}
   },
   "sharia_review": {"passed": true, "notes_ar": "مراجعة المصادر والضوابط الشرعية"},
   "script": {
-    "production_engine": "${winningPitch.recommended_engine || lfPolicy.preferred_engine}",
-    "series_brand_ar": "اسم السلسلة الوثائقية (≤24 حرف)",
+    "production_engine": "${winningPitch.recommended_engine || 'اختر بحرية من سجل المحركات أو engine_d_hybrid / stock / flux_ai_scenic / engine_athar_cinema'}",
+    "series_brand_ar": "اسم سلسلة اختياري أو اسم القناة (≤24 حرف)",
     "dialect": "egyptian | fusha",
-    "voice_name": "صوت مختار بحرية من أصوات Gemini الـ 30 (مثل Orus أو Charon أو Enceladus)",
-    "voice_acting_style_en": "وصف إنجليزي دقيق لأداء الراوي الوثائقي",
-    "font_family": "Amiri | Alexandria | Cairo | Readex Pro",
-    "palette": {"bg": "#0B1622", "accent": "#D9A45B", "text": "#F7F3E8"},
-    "thumbnail_style": "editorial_poster | curiosity_spotlight | modern_minimal_clean | asymmetric_editorial",
+    "voice_name": "اسم الصوت المختار بحرية من أصوات Gemini الـ 30 حسب روح الحلقة",
+    "voice_acting_style_en": "Free English voice-acting direction tailored by Fares (AGT-06) to this episode's mood",
+    "font_family": "اختر خطاً عربياً يناسب هوية الحلقة (مثل Amiri | Alexandria | Cairo | Readex Pro | Tajawal)",
+    "palette": {"bg": "#RRGGBB", "accent": "#RRGGBB", "text": "#RRGGBB"},
+    "thumbnail_style": "اختر أسلوب غلاف 16:9 بحرية",
     "thumbnail_hook_ar": "2 إلى 4 كلمات للغلاف 16:9",
-    "thumbnail_flux_prompt_en": "16:9 widescreen cinematic documentary cover poster in English (no faces/heads/animals, clean negative space, no text)",
+    "thumbnail_flux_prompt_en": "16:9 widescreen cinematic cover artwork in English (no faces/heads/animals, clean negative space, no text)",
     "recommended_publish_time_cairo": "${lfPolicy.preferred_publish_time_cairo}",
     "verse_mode": "REFLECTION_ONLY",
     "surah_ayah_ref": null,
@@ -690,18 +687,14 @@ ${getEmployeeCraftBrief('AGT-04', { maxChars: 300 })?.brief_ar || ''}
       {
         "scene_role": "chapter_1_hook",
         "chapter_title_ar": "عنوان الفصل الأول",
-        "visual_source": "athar_cinema",
-        "custom_engine_id": "athar_cinema",
-        "voice_name": "Orus",
-        "locked_voice": "Orus",
-        "voice_acting_style_en": "Calm, gripping documentary opening with measured pauses",
+        "visual_source": "اختر بحرية: athar_cinema | stock | flux | motion_board",
+        "custom_engine_id": "اختياري — معرّف أي محرك من studio/engines/ أو اتركه فارغاً",
+        "voice_name": "نفس الصوت المختار بحرية أعلاه",
+        "locked_voice": "نفس الصوت المختار بحرية أعلاه",
+        "voice_acting_style_en": "Performance note for this chapter",
         "on_screen_title_ar": "عنوان الفصل الأول",
         "on_screen_subtitle_ar": "مطابق للنص المنطوق",
-        "voiceover": "نص سردي غني من 95 إلى 150 كلمة لهذا الفصل...",
-        "sub_shots": [
-          {"athar_fx": "celestial_night", "line_ar": "تمهيد قصير", "hero_ar": "عبارة محورية", "flux_prompt_en": "..."},
-          {"athar_fx": "god_rays", "line_ar": "تطور الفكرة", "hero_ar": "ذروة الفصل", "flux_prompt_en": "..."}
-        ]
+        "voiceover": "نص سردي غني من 95 إلى 150 كلمة لهذا الفصل..."
       }
     ]
   }
