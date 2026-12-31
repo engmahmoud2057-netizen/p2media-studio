@@ -300,7 +300,7 @@ ${fastUnifiedContract.directive_ar}
         ...pTam.script,
         ...(Object.keys(fastNormPalette).length ? { palette: fastNormPalette } : {}),
         topic_ar: selectedTopic,
-        seasonal_visual_mood_only: cairoSeasonT.season_ar,
+        seasonal_visual_mood_only: String(pTam.script.seasonal_visual_mood_only || pTam.script.scene_theme || '').trim(),
         production_engine: pTam.script.production_engine || 'engine_d_hybrid',
         visual_engine: pTam.script.visual_engine || pTam.script.production_engine || 'engine_d_hybrid',
         motion_mode: pTam.script.motion_mode || 'arabic_kinetic_typography',

@@ -1235,7 +1235,7 @@ ${shariaRules}
           : {}),
         topic_ar: selectedTopic,
         title_locked_by_agt08: resolvedTitle.title_locked_by_agt08,
-        seasonal_visual_mood_only: cairoSeasonT.season_ar,
+        seasonal_visual_mood_only: String(pTam.script.seasonal_visual_mood_only || pTam.script.scene_theme || '').trim(),
         production_engine: pTam.script.production_engine || effEngine,
         visual_engine: pTam.script.visual_engine || pTam.script.production_engine || effEngine,
         motion_mode: pTam.script.motion_mode || agt05ArtSpec?.preferred_motion_mode || effMode,
