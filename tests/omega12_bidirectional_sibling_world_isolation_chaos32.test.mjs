@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { detectSameDaySiblingWorldCollision } from '../functions/_domain/context/scoped-context-projector.js';
+import { filterTopicalCompetitorHashtags, formatMarwanCompetitorBrief } from '../functions/_domain/analytics/competitor-scout-policies.js';
 import { detect14DayMeetingRepetition } from '../functions/_domain/media/repetition-and-scripture-policy.js';
 import { extractAgt08SeoPackage, sanitizeEpisodeDescriptionWithHashtags } from '../functions/_application/media/episode-metadata-and-guards.js';
 import { researchLiveTagsAndHashtags } from '../functions/_infrastructure/providers/gemini-creator-and-trends-gateway.js';
@@ -400,4 +401,53 @@ test('Chaos #32.4: SEO Hygiene — skips long truncated niche bios, strips #قص
   );
   assert.ok(!cleanDesc.includes('#قصص_واقعية'), `description_ar MUST strip #قصص_واقعية too: ${cleanDesc}`);
   assert.match(cleanDesc, /#الرزق_على_الله #حكمة_اليوم #shorts #مساحة_طمأنينة$/);
+});
+
+test('Chaos #32.5: Competitor Hashtags End-to-End — extracts topical hashtags from rival Shorts descriptions, filters rival brand names/spam, and injects into Marwan brief', async (t) => {
+  const filtered = filterTopicalCompetitorHashtags(
+    ['#Shorts', '#لحظة_إيمان', '#شكر_النعم', '#موعظة', '#أنجزلي', '#عادات', '#استمرارية', '#fyp', '#اكسبلور'],
+    { channelTitles: ['لحظة إيمان', 'أنجزلي للعادات'], ownChannelName: 'مساحة طمأنينة' },
+  );
+  assert.deepEqual(filtered, ['#شكر_النعم', '#موعظة', '#عادات', '#استمرارية']);
+
+  const brief = formatMarwanCompetitorBrief([
+    {
+      id: 'FRG-CMP-1',
+      title: 'نعمة تفعلها كل دقيقة',
+      channel_title: 'لحظة إيمان',
+      outlier_ratio: 102.6,
+      hook_secret_ar: 'هوك لغز مباشر',
+      seo_and_title_secret_ar: 'عنوان فضولي',
+      competitor_hashtags: ['#shorts', '#لحظة_إيمان', '#شكر_النعم', '#موعظة'],
+      original_tamanina_angle_ar: 'زاوية شكر النعم',
+    },
+  ], { maxChars: 960 });
+  assert.ok(brief.includes('#شكر_النعم'), `Marwan brief must include topical competitor hashtags: ${brief}`);
+  assert.ok(!brief.includes('#لحظة_إيمان'), `Marwan brief must NEVER copy rival channel self-brand hashtag: ${brief}`);
+
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = String(url);
+    if (u.includes('suggestqueries.google.com')) return Response.json(['شكر', ['شكر النعم في الحياة']]);
+    if (u.includes('youtube/v3/search')) return Response.json({ items: [{ id: { videoId: 'vid12345678' } }] });
+    if (u.includes('youtube/v3/videos')) {
+      return Response.json({
+        items: [{
+          id: 'vid12345678',
+          snippet: {
+            title: 'نعمة يومية ننساها #Shorts',
+            channelTitle: 'قناة أنجزلي',
+            description: 'تأمل سريع عن #شكر_النعم و #راحة_البال #أنجزلي #fyp',
+            tags: [],
+          },
+          statistics: { viewCount: '180000', likeCount: '12000' },
+        }],
+      });
+    }
+    return new Response(null, { status: 404 });
+  });
+  const liveSeo = await researchLiveTagsAndHashtags(
+    { YOUTUBE_API_KEY: 'yt-fixture-key' },
+    { topicAr: 'شكر النعم', channel: { id: 'tamanina_space', name: 'مساحة طمأنينة' }, skipAiSeo: true },
+  );
+  assert.deepEqual(liveSeo.competitor_hashtags, ['#شكر_النعم', '#راحة_البال']);
 });

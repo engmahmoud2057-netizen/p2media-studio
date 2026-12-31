@@ -8,6 +8,7 @@ import { checkBeforeStudio, releasePolicy } from '../../_studio-reserve.js';
 import { verifyFirstDraftLessonCompliance } from '../../_omega-learning-verifier.js';
 import { getEmployeeCraftBrief } from '../../_omega-employee-craft-library.js';
 import { loadLatestMarwanCompetitorBrief, loadLatestSalmaSelfAuditBrief } from '../../_omega-competitor-scout.js';
+import { filterTopicalCompetitorHashtags } from '../../_domain/analytics/competitor-scout-policies.js';
 import { validateDraft, verseChoice } from '../../_studio-remediation.js';
 import {
   CREATIVE_WRITER_MODELS,
@@ -555,6 +556,16 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
       ]),
     ]);
     const evLiveAutoTags = Array.isArray(evLiveAuto?.youtube_tags) ? evLiveAuto.youtube_tags.slice(0, 8) : [];
+    const evCompHashtags = filterTopicalCompetitorHashtags(
+      [
+        ...(Array.isArray(evLiveAuto?.competitor_hashtags) ? evLiveAuto.competitor_hashtags : []),
+        ...(Array.isArray(marwanEvBrief?.seo_digest?.competitor_hashtags) ? marwanEvBrief.seo_digest.competitor_hashtags : []),
+      ],
+      {
+        channelTitles: (marwanEvBrief?.items || []).map((it) => it.channel_title).filter(Boolean),
+        ownChannelName: chRow.name || '',
+      },
+    ).slice(0, 6);
     const yaraCraftBrief = getEmployeeCraftBrief('AGT-05', { maxChars: 340 })?.brief_ar || '';
     const adamEvBrief = getEmployeeCraftBrief('AGT-08', { maxChars: 300 })?.brief_ar || '';
     const evUnifiedContract = buildUnifiedVisualVoiceContractDirective({
@@ -568,6 +579,7 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
 ${yaraCraftBrief}
 ${adamEvBrief}
 ${evLiveAutoTags.length ? `كلمات بحث YouTube Egypt Autocomplete الحية للاستلهام: ${JSON.stringify(evLiveAutoTags)}` : ''}
+${evCompHashtags.length ? `هاشتاجات موضوعية من منافسين صاعدين (للاستلهام الموضوعي فقط بدون نسخ اسم قناة): ${evCompHashtags.join(' ')}` : ''}
 ${marwanEvBrief?.brief_ar || ''}
 ${salmaSelfEvBrief?.brief_ar || ''}
 المطلوب: ابتكار حلقة شورت (short) **احتياطية دائمة الصلاحية (evergreen)** صالحة للنشر في أي يوم وأي فصل بدون إشارة للشتاء أو الصيف أو تاريخ معين، ومبتكرة خارج الصندوق (قصة إنسانية/حرفية/موقف يومي/علم نفس عن الأمانة، إتقان العمل، الكلمة الطيبة، جبر الخواطر، أو الحكمة الهادئة — ابتعد تماماً عن تكرار موضوع «الفقد» أو «الشتاء» أو أي عنوان سابق!). وظّفوا الصلاة على النبي ﷺ بعفوية في اللحظة الدرامية الأنسب داخل السرد بدون صيغة محفوظة.

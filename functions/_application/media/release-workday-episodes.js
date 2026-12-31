@@ -10,6 +10,7 @@ import { releasePolicy } from '../../_studio-reserve.js';
 import { verifyFirstDraftLessonCompliance } from '../../_omega-learning-verifier.js';
 import { getEmployeeCraftBrief } from '../../_omega-employee-craft-library.js';
 import { loadLatestMarwanCompetitorBrief, loadLatestSalmaSelfAuditBrief } from '../../_omega-competitor-scout.js';
+import { filterTopicalCompetitorHashtags } from '../../_domain/analytics/competitor-scout-policies.js';
 import { councilLock, countLessons, rejectedDraft } from '../../_studio-integrity.js';
 import { studioCall, checkpoint, deferStudioStep } from '../../_studio-flight.js';
 import { requestContext } from '../../_studio-transport.js';
@@ -795,6 +796,19 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 550 }).catch(() => null),
     ]);
     const liveAutocompleteTags = Array.isArray(liveYtAutocomplete?.youtube_tags) ? liveYtAutocomplete.youtube_tags.slice(0, 10) : [];
+    const competitorSeoTags = Array.from(new Set([
+      ...(Array.isArray(marwanPodBrief?.seo_digest?.competitor_tags) ? marwanPodBrief.seo_digest.competitor_tags : []),
+    ])).slice(0, 8);
+    const competitorSeoHashtags = filterTopicalCompetitorHashtags(
+      [
+        ...(Array.isArray(liveYtAutocomplete?.competitor_hashtags) ? liveYtAutocomplete.competitor_hashtags : []),
+        ...(Array.isArray(marwanPodBrief?.seo_digest?.competitor_hashtags) ? marwanPodBrief.seo_digest.competitor_hashtags : []),
+      ],
+      {
+        channelTitles: (marwanPodBrief?.items || []).map((it) => it.channel_title).filter(Boolean),
+        ownChannelName: chRow.name || '',
+      },
+    ).slice(0, 6);
     const adamCraftBrief = getEmployeeCraftBrief('AGT-08', { maxChars: 340 })?.brief_ar || '';
     const unifiedVisualVoice = buildUnifiedVisualVoiceContractDirective({
       marwanBrief: marwanPodBrief,
@@ -813,6 +827,9 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
         : '',
       liveAutocompleteTags.length
         ? `\nنتائج بحث YouTube Egypt Autocomplete الحية لهذا الموضوع (استخدم أنسبها لبناء تاجات Growth Hacking حقيقية بدون حشو): ${JSON.stringify(liveAutocompleteTags)}`
+        : '',
+      (competitorSeoHashtags.length || competitorSeoTags.length)
+        ? `\nإشارات SEO موضوعية من منافسين صاعدين (للاستلهام الموضوعي فقط لتقوية Suggested Videos — ممنوع تماماً نسخ اسم قناة أو سلسلة منافسة):${competitorSeoHashtags.length ? ` هاشتاجات ${competitorSeoHashtags.join(' ')}` : ''}${competitorSeoTags.length ? ` | تاجات ${JSON.stringify(competitorSeoTags)}` : ''}`
         : '',
       adamCraftBrief ? `\n${adamCraftBrief}` : '',
       marwanPodBrief?.brief_ar ? `\n${marwanPodBrief.brief_ar}` : '',

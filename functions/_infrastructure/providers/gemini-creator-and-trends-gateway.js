@@ -21,6 +21,10 @@ import {
   resolveYouTubeOAuthCredentials,
 } from "../../_domain/media/creator-core-policies.js";
 import { resolveChannelGeminiApiKeyAsync } from "../d1/creator-core-repository.js";
+import {
+  extractCompetitorSeoMetadata,
+  filterTopicalCompetitorHashtags,
+} from "../../_domain/analytics/competitor-scout-policies.js";
 
 export const GEMINI_MODELS = [...APPROVED_GEMINI_CASCADE];
 export const CREATIVE_WRITER_MODELS = [...APPROVED_GEMINI_CASCADE];
@@ -496,8 +500,10 @@ export async function researchLiveTagsAndHashtags(env, { topicAr, titleAr = '', 
     } catch (_) {}
   }));
 
-  // Optional live YouTube Data API v3 viral competitor tags mining when YOUTUBE_API_KEY is configured
+  // Optional live YouTube Data API v3 viral competitor tags & topical hashtags mining when YOUTUBE_API_KEY is configured
   const competitorTags = new Set();
+  const rawCompetitorHashtags = [];
+  const competitorChannelTitles = [];
   const outlierVideos = [];
   if (env?.YOUTUBE_API_KEY) {
     try {
@@ -513,19 +519,28 @@ export async function researchLiveTagsAndHashtags(env, { topicAr, titleAr = '', 
           if (vr.ok) {
             const vd = await vr.json();
             for (const v of vd.items || []) {
+              const chTitle = String(v.snippet?.channelTitle || '').trim();
+              if (chTitle) competitorChannelTitles.push(chTitle);
               outlierVideos.push({
                 id: v.id,
                 title: v.snippet?.title || '',
+                channel_title: chTitle,
                 views: Number(v.statistics?.viewCount || 0),
                 likes: Number(v.statistics?.likeCount || 0),
               });
-              for (const t of (v.snippet?.tags || []).slice(0, 8)) competitorTags.add(String(t));
+              const meta = extractCompetitorSeoMetadata(v.snippet || {});
+              for (const t of meta.competitor_tags.slice(0, 8)) competitorTags.add(String(t));
+              rawCompetitorHashtags.push(...meta.competitor_hashtags);
             }
           }
         }
       }
     } catch (_) {}
   }
+  const competitorHashtags = filterTopicalCompetitorHashtags(rawCompetitorHashtags, {
+    channelTitles: competitorChannelTitles,
+    ownChannelName: channel?.name || '',
+  });
 
   // Fallback baseline ONLY if Gemini API is offline or skipAiSeo=true
   let mergedTags = Array.from(new Set([
@@ -568,6 +583,7 @@ ${formatHelperPodBrief('seo_packaging')}
 - النوع: ${format} | الجمهور: كبار 25-44 سنة في مصر والعالم العربي (عامية مصرية 100%)
 - اقتراحات بحث يوتيوب الحية الآن في مصر: ${Array.from(liveSuggestions).slice(0, 10).join(' | ') || 'لم تُجمع اقتراحات بحث حية'}
 - تاجات منافسين متصدرين: ${Array.from(competitorTags).slice(0, 8).join(' | ') || 'غير متاح'}
+- هاشتاجات موضوعية لمنافسين متصدرين (للاستلهام الموضوعي فقط — ممنوع نسخ أسماء قنوات منافسة): ${competitorHashtags.slice(0, 6).join(' ') || 'غير متاح'}
 
 قواعد SEO صارمة:
 1. youtube_tags: من 10 إلى 14 تاج عربي دقيق يجمع بين بحث يوتيوب الحي + موضوع الحلقة + أسماء القطط (زوزو، سمبو، بندق، توتة) + أسلوب الإخراج (مثلاً بودكاست/تحقيق/مطبخ) بدون حشو مخالف لـ YPP.
@@ -617,6 +633,7 @@ ${formatHelperPodBrief('seo_packaging')}
     live_autocomplete_count: liveSuggestions.size,
     live_autocomplete_samples: Array.from(liveSuggestions).slice(0, 10),
     competitor_videos_scanned: outlierVideos.length,
+    competitor_hashtags: competitorHashtags,
     top_competitors: outlierVideos.slice(0, 4),
     youtube_tags: mergedTags,
     youtube_tags_chars: mergedTags.join(',').length,

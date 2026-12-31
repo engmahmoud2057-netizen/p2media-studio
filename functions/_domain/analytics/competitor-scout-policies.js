@@ -242,6 +242,62 @@ export function extractCompetitorSeoMetadata(snippet = {}) {
   return { competitor_tags: tags, competitor_hashtags: hashtags };
 }
 
+const SPAM_OR_PLATFORM_HASHTAGS = new Set([
+  'shorts', 'short', 'ytshorts', 'youtubeshorts', 'youtube', 'reels', 'tiktok',
+  'fyp', 'foryou', 'foryoupage', 'viral', 'trending', 'explore', 'trend',
+  'اكسبلور', 'ترند', 'ترندات', 'ريلز', 'شورتس', 'يوتيوب', 'تيك_توك', 'فيديو',
+]);
+
+function normalizeBrandStem(s = '') {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[^a-z0-9\u0621-\u064A]+/g, '');
+}
+
+/**
+ * Pure domain filter for competitor hashtags (YPP Misleading-Metadata Safe):
+ * Preserves topical/search hashtags (`#شكر_النعم`, `#عادات`, `#استمرارية`) for Suggested-Videos
+ * resonance while strictly removing spam (`#fyp`, `#اكسبلور`), platform boilerplate (`#shorts`),
+ * and rival channel self-brand / series names so we NEVER impersonate another creator.
+ */
+const GENERIC_CHANNEL_PREFIXES = new Set([
+  'قناه', 'قناة', 'صفحه', 'صفحة', 'موسسه', 'مؤسسة', 'استوديو', 'شبكه', 'شبكة', 'منصه', 'منصة',
+  'channel', 'official', 'studio', 'media', 'tv', 'the',
+]);
+
+export function filterTopicalCompetitorHashtags(rawHashtags = [], { channelTitles = [], ownChannelName = '' } = {}) {
+  const rivalExact = new Set();
+  for (const ch of (Array.isArray(channelTitles) ? channelTitles : [])) {
+    const full = normalizeBrandStem(ch);
+    if (full.length >= 4) rivalExact.add(full);
+    const words = String(ch || '').split(/[\s|\-–—_/]+/).map(normalizeBrandStem).filter((w) => w.length >= 4);
+    const primaryBrand = words.find((w) => !GENERIC_CHANNEL_PREFIXES.has(w));
+    if (primaryBrand && primaryBrand.length >= 5) rivalExact.add(primaryBrand);
+  }
+  const ownNorm = normalizeBrandStem(ownChannelName);
+  const out = [];
+  const seen = new Set();
+  for (const raw of (Array.isArray(rawHashtags) ? rawHashtags : [])) {
+    const h = sanitizeSeoChip(raw, 36);
+    if (!h || !h.startsWith('#')) continue;
+    const bodyRaw = h.slice(1).trim();
+    const bodyNorm = normalizeBrandStem(bodyRaw);
+    if (!bodyNorm || bodyNorm.length < 3) continue;
+    if (SPAM_OR_PLATFORM_HASHTAGS.has(bodyRaw.toLowerCase()) || SPAM_OR_PLATFORM_HASHTAGS.has(bodyNorm)) continue;
+    if (ownNorm && bodyNorm === ownNorm) continue;
+    if (rivalExact.has(bodyNorm)) continue;
+    if (seen.has(bodyNorm)) continue;
+    seen.add(bodyNorm);
+    out.push(h);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 /**
  * Pure domain aggregator combining observed competitor tags/hashtags/SEO lessons with live Egypt YouTube Autocomplete
  * for Adam (AGT-08), Salma (AGT-03), Kareem (AGT-01), Marwan (AGT-02), and the Dawn Council.
@@ -431,8 +487,12 @@ export function formatMarwanCompetitorBrief(items = [], { maxChars = 960 } = {})
     const prefix = `${idx + 1}) [${it.id || 'CMP'} | ${ratio}${waveTag}]`;
     const bodyBudget = Math.max(80, perItemBudget - prefix.length - 1);
     const hasVoice = Boolean(it.voice_and_delivery_secret_ar || it.pacing_and_twist_ar);
-    const seoRaw = it.seo_and_title_secret_ar
+    const topicalHashes = filterTopicalCompetitorHashtags(it.competitor_hashtags || [], {
+      channelTitles: it.channel_title ? [it.channel_title] : [],
+    }).slice(0, 3);
+    const seoBase = it.seo_and_title_secret_ar
       || (Array.isArray(it.competitor_tags) && it.competitor_tags.length ? it.competitor_tags.slice(0, 3).join('، ') : '');
+    const seoRaw = [seoBase, topicalHashes.length ? topicalHashes.join(' ') : ''].filter(Boolean).join(' · ');
     const hasSeo = Boolean(seoRaw);
     const slotCount = 4 + (hasVoice ? 1 : 0) + (hasSeo ? 1 : 0);
     const titleCap = Math.min(40, Math.floor(bodyBudget * (slotCount >= 6 ? 0.11 : 0.14)));

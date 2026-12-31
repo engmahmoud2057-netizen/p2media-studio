@@ -564,6 +564,7 @@ export async function loadLatestMarwanCompetitorBrief(db, { channelId = 'tamanin
       return {
         id: r.id,
         title: String(p.title || '').slice(0, 80),
+        channel_title: String(p.channel_title || '').slice(0, 60),
         outlier_ratio: p.outlier_ratio,
         outlier_basis: p.outlier_basis || 'subscriber_fallback',
         channel_median_views: p.channel_median_views || null,
