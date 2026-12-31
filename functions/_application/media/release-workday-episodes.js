@@ -586,7 +586,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     const effTopic = handoff.topic_resolution.effective_topic_ar;
     const specialistBriefAr = handoff.specialist_brief_ar;
     const khalidVetoNotes = unappliedKhalidSlotVeto
-      ? [`توجيه إلزامي من الناقد خالد (AGT-14) — الفكرة الأولية («${String(originalSlot.topic_ar || '').slice(0, 80)}») مرفوضة للتكرار؛ ابتكري فكرة وموضوعاً وعنواناً جديدين تماماً بعيداً عنها: ${String(khalidReview?.critique_ar || '').slice(0, 260)} | ${String(khalidReview?.revision_guidance_ar || '').slice(0, 260)}`]
+      ? [`توجيه إلزامي من الناقد خالد (AGT-14) للخانة ${slot === 'secondary' ? 'الثانية (secondary)' : 'الأولى (primary)'} — الفكرة الأولية («${String(originalSlot.topic_ar || '').slice(0, 80)}») مرفوضة للتكرار؛ ابتكري فكرة وموضوعاً وعنواناً جديدين تماماً بعيداً عنها وطبّقي الجزء الخاص بالخانة ${slot === 'secondary' ? 'الثانية' : 'الأولى'} فقط: ${String(khalidReview?.critique_ar || '').slice(0, 650)} | ${String(khalidReview?.revision_guidance_ar || '').slice(0, 650)}`]
       : [];
     const slotReviewNotes = [...new Set([...(state?.notes || reviews), ...khalidVetoNotes, ...handoff.reviewer_handoff_notes])];
 
@@ -682,6 +682,39 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
           AND json_valid(script_json)
         ORDER BY created_at DESC LIMIT 3`
     ).bind(channelId).all().catch(() => ({ results: [] }));
+    // Cross-heartbeat sibling visibility: read primary's live uncommitted checkpoint or released record
+    // so secondary NEVER duplicates primary's topic, workshop/metaphor, font, palette, or voice across separate heartbeats!
+    let siblingLiveTitleAr = '';
+    let siblingLiveTopicAr = '';
+    let siblingLiveScriptJson = '';
+    if (slot === 'secondary' && !excId) {
+      const siblingKey = `studio-workday-release:${channelId}:${wdDate}:primary`;
+      const siblingRow = await db.prepare(
+        `SELECT status, response_json FROM omega_idempotency_keys
+          WHERE idempotency_key = ? AND scope = 'studio_workday_release' LIMIT 1`
+      ).bind(siblingKey).first().catch(() => null);
+      const siblingJson = extractJsonSafe(siblingRow?.response_json) || {};
+      const siblingEpObj = siblingJson?.checkpoint?.episode || null;
+      siblingLiveTitleAr = String(siblingEpObj?.title_ar || siblingJson?.title_ar || '').trim();
+      siblingLiveTopicAr = String(siblingEpObj?.script?.topic_ar || '').trim();
+      if (siblingEpObj?.script && typeof siblingEpObj.script === 'object') {
+        try { siblingLiveScriptJson = JSON.stringify(siblingEpObj.script); } catch {}
+      }
+      if (!siblingLiveTitleAr && siblingJson?.episode_id) {
+        const sibEpRow = await db.prepare(
+          `SELECT title_ar, script_json FROM creator_episodes WHERE id = ? AND channel_id = ? LIMIT 1`
+        ).bind(siblingJson.episode_id, channelId).first().catch(() => null);
+        if (sibEpRow) {
+          siblingLiveTitleAr = String(sibEpRow.title_ar || '').trim();
+          siblingLiveScriptJson = String(sibEpRow.script_json || '');
+          siblingLiveTopicAr = String(extractJsonSafe(sibEpRow.script_json)?.topic_ar || '').trim();
+        }
+      }
+    }
+    const mergedRecentStyleRows = [
+      ...(siblingLiveScriptJson ? [{ script_json: siblingLiveScriptJson }] : []),
+      ...(recentStyleRowsRes?.results || []),
+    ].slice(0, 4);
     const occupiedSlotsRes = await db.prepare(
       `SELECT json_extract(script_json, '$.scheduled_publish_at') AS sched_utc,
               json_extract(script_json, '$.recommended_publish_time_cairo') AS sched_cairo
@@ -717,7 +750,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     const unifiedVisualVoice = buildUnifiedVisualVoiceContractDirective({
       marwanBrief: marwanPodBrief,
       salmaBriefAr: salmaSelfPodBrief?.brief_ar || '',
-      recentStyleRows: recentStyleRowsRes?.results || [],
+      recentStyleRows: mergedRecentStyleRows,
     });
     const artDirectionDirectiveAr = [
       agt05ArtSpec
@@ -747,12 +780,18 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       ? String(mtgDec?.today_primary_slot?.topic_ar || '').trim()
       : '';
     const releasedPrimaryTitleAr = slot === 'secondary'
-      ? String(released.find((r) => r.slot === 'primary' && r.title_ar)?.title_ar || '').trim()
+      ? String(released.find((r) => r.slot === 'primary' && r.title_ar)?.title_ar || siblingLiveTitleAr || '').trim()
       : '';
-    const secondaryIsolationHintAr = slot === 'secondary' && (siblingSlotTopicAr || releasedPrimaryTitleAr)
+    const siblingForbiddenTerms = [...new Set([
+      siblingLiveTitleAr,
+      siblingLiveTopicAr,
+      releasedPrimaryTitleAr,
+      siblingSlotTopicAr,
+    ].filter(Boolean))];
+    const secondaryIsolationHintAr = slot === 'secondary' && siblingForbiddenTerms.length > 0
       ? (replacement
-          ? `\nتنبيه عزل الخانة الثانية (secondary): ابتكري للخانة الثانية فكرة مستقلة ومختلفة تماماً عن موضوع الخانة الأولى (${[siblingSlotTopicAr, releasedPrimaryTitleAr].filter(Boolean).map((x) => `«${x}»`).join(' / ')}) وعن المقترح المرفوض.`
-          : `\nتنبيه عزل الخانة الثانية (secondary): هذه الحلقة مخصّصة حصراً لموضوع الخانة الثانية («${effTopic}»)، وممنوع تماماً كتابة أو تكرار موضوع الخانة الأولى («${siblingSlotTopicAr}»).`)
+          ? `\nتنبيه عزل الخانة الثانية (secondary): ابتكري للخانة الثانية عالماً وموضوعاً ومهنةً وصوتاً وألواناً وخطاً مختلفين تماماً عن الخانة الأولى (${siblingForbiddenTerms.map((x) => `«${x}»`).join(' / ')}) وعن المقترح المرفوض — ممنوع تماماً تكرار نفس المكان أو المهنة أو فكرة الغلطة/الورشة!`
+          : `\nتنبيه عزل الخانة الثانية (secondary): هذه الحلقة مخصّصة حصراً لموضوع الخانة الثانية («${effTopic}»)، وممنوع تماماً كتابة أو تكرار موضوع الخانة الأولى (${siblingForbiddenTerms.map((x) => `«${x}»`).join(' / ')}).`)
       : '';
 
     const builtPrompt = buildBoundedStudioWriterPrompt({
@@ -999,7 +1038,7 @@ ${shariaRules}
       await reject({status:drift,code:drift,reasons:[finalAyahRef]});
       continue;
     }
-    const seoT = extractAgt08SeoPackage(slotTasksForBridge, {
+    const seoT = extractAgt08SeoPackage(replacement ? [] : slotTasksForBridge, {
       channelId,
       channelName: chRow.name,
       titleAr: pTam.title_ar,
@@ -1039,6 +1078,27 @@ ${shariaRules}
     if (post.repeated) {
       await reject({status:'ANTI_REPETITION_BLOCKED',code:'ANTI_REPETITION_BLOCKED',reasons:post.reasons});
       continue;
+    }
+    // Cross-heartbeat twin-slot detector: if secondary's draft/checkpoint duplicates primary's live uncommitted
+    // or released episode (same focal concept or same topic/world), discard the twin and loop for a distinct world!
+    if (slot === 'secondary' && (siblingLiveTitleAr || siblingLiveTopicAr)) {
+      const twinCheck = detect14DayMeetingRepetition({
+        today_primary_slot: {
+          topic_ar: siblingLiveTopicAr || siblingLiveTitleAr,
+          hook_ar: siblingLiveTitleAr,
+        },
+        today_secondary_slot: {
+          topic_ar: selectedTopic,
+          hook_ar: resolvedTitle.title_ar,
+        },
+      }, { verses: [], topics: [] });
+      if (twinCheck.repeated) {
+        await reject(
+          { status: 'ANTI_REPETITION_BLOCKED', code: 'ANTI_REPETITION_BLOCKED', reasons: twinCheck.reasons },
+          [`رفض تشابه فوري مع الخانة الأولى («${siblingLiveTitleAr || siblingLiveTopicAr}»): ابتكري للخانة الثانية عالماً وموضوعاً وصوتاً وألواناً مختلفين تماماً عن الخانة الأولى.`],
+        );
+        continue;
+      }
     }
     const normalizedFormat = pTam.format;
     const rawPal = normalizeEpisodePalette(pTam.script?.palette);
