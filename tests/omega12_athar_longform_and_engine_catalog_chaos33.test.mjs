@@ -10,7 +10,11 @@ import {
 } from '../functions/_domain/media/studio-engine-catalog.js';
 import { buildUnifiedVisualVoiceContractDirective } from '../functions/_domain/media/episode-pure-policies.js';
 import { resolveChannelLongformPolicy } from '../functions/_domain/channel/mission-contract-policies.js';
-import { releaseDailyLongformEpisode } from '../functions/_application/media/release-longform-episode-use-case.js';
+import {
+  releaseDailyLongformEpisode,
+  checkDailyShortsCompletedGate,
+} from '../functions/_application/media/release-longform-episode-use-case.js';
+import { maybeDispatchLateStudioRender } from '../functions/_application/institution/heartbeat-and-lifecycle-recovery-use-cases.js';
 import { clipLongEpisodeToShorts } from '../functions/_application/media/remediation-and-analytics-use-cases.js';
 import { postJanaFirstCommentsForPublicEpisodes } from '../functions/_application/analytics/competitor-scout-use-cases.js';
 import { cairoNow } from '../functions/_creator-core.js';
@@ -273,6 +277,23 @@ test('Chaos #33.3: End-to-End 6-Chapter 5–10m Long-Form Release (`longform_dai
     };
     await applyFounderLiveRiskDecision(DB, testEnv, { commitSha: sha, correlationId: 'OMG-GR-33' });
 
+    // Strict Shorts-First Gate proof: while today has 0 completed Shorts, Long-Form MUST skip with 0 LLM calls!
+    const preGateRes = await releaseDailyLongformEpisode(testEnv, {
+      channelId: 'tamanina_space',
+      workdayDate: today,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(preGateRes.ok, true);
+    assert.equal(preGateRes.skipped, true);
+    assert.equal(preGateRes.status, 'WAITING_FOR_DAILY_SHORTS_TO_FINISH');
+    assert.equal(sbCalls, 0, 'Long-Form must execute ZERO LLM calls while daily Shorts have not finished');
+
+    // Now simulate today's 2 daily Shorts BOTH finished & scheduled on YouTube (zero pending Shorts, zero locks)
+    sql.prepare(`INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, youtube_video_id, created_at, updated_at) VALUES (?, 'tamanina_space', 'short', ?, 'هوك شورت 1', 'وصف شورت 1', '{}', '{}', '{}', 'youtube_upload_scheduled', ?, ?, ?)`)
+      .run('EP-SH-1', 'شورت اليوم الأول', 'SH1VID00001', `${today}T06:00:00Z`, `${today}T06:05:00Z`);
+    sql.prepare(`INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, youtube_video_id, created_at, updated_at) VALUES (?, 'tamanina_space', 'short', ?, 'هوك شورت 2', 'وصف شورت 2', '{}', '{}', '{}', 'youtube_upload_scheduled', ?, ?, ?)`)
+      .run('EP-SH-2', 'شورت اليوم الثاني', 'SH2VID00002', `${today}T07:00:00Z`, `${today}T07:05:00Z`);
+
     const lfRes = await releaseDailyLongformEpisode(testEnv, {
       channelId: 'tamanina_space',
       workdayDate: today,
@@ -282,6 +303,13 @@ test('Chaos #33.3: End-to-End 6-Chapter 5–10m Long-Form Release (`longform_dai
     assert.equal(lfRes.format, 'long');
     assert.equal(lfRes.chapters_count, 6);
     assert.ok(lfRes.total_words >= 500);
+
+    // Air-gapped idempotency proof: Long-Form uses `studio_longform_release`, NEVER colliding with `studio-workday-release:%`!
+    const wdKeyCnt = sql.prepare(`SELECT COUNT(*) AS cnt FROM omega_idempotency_keys WHERE scope = 'studio_workday_release'`).get().cnt;
+    const lfKeyRow = sql.prepare(`SELECT idempotency_key, scope, status FROM omega_idempotency_keys WHERE scope = 'studio_longform_release'`).get();
+    assert.equal(wdKeyCnt, 0, 'Long-Form must NEVER write into studio_workday_release scope');
+    assert.equal(lfKeyRow?.idempotency_key, `studio-longform-release:tamanina_space:${today}:daily`);
+    assert.equal(lfKeyRow?.status, 'COMPLETED');
 
     const savedLong = sql.prepare('SELECT * FROM creator_episodes WHERE id = ?').get(lfRes.episode_id);
     assert.equal(savedLong.format, 'long');
@@ -330,6 +358,88 @@ test('Chaos #33.3: End-to-End 6-Chapter 5–10m Long-Form Release (`longform_dai
     );
   } finally {
     globalThis.fetch = origFetch;
+    sql.close();
+  }
+});
+
+test('Chaos #33.4: Strict Shorts-First Render Dispatch Priority — Shorts always render before Long-Form, and Long-Form waits until Shorts finish', async () => {
+  const { sql, DB } = makeMemoryD1();
+  const today = cairoNow().date;
+  try {
+    const { ensureCreatorTables } = await import('../functions/_creator-core.js');
+    const { ensureOmegaTables } = await import('../functions/_omega-foundation.js');
+    const { ensureLiveActivationTables } = await import('../functions/_omega-live-orchestrator.js');
+    sql.exec(fs.readFileSync(path.resolve('migrations/0026_studio_integrity.sql'), 'utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
+    await ensureCreatorTables(DB);
+    await ensureOmegaTables(DB);
+    await ensureLiveActivationTables(DB);
+    sql.exec("UPDATE omega_control_state SET kill_switch_active = 0, omega_enabled = 1 WHERE id = 'global'");
+    sql.prepare(`INSERT OR REPLACE INTO omega_activation_state (id, operating_mode, p0_blockers_cleared, auto_protection_active, updated_at) VALUES ('global', 'LIVE_ADAPTIVE', 1, 0, datetime('now'))`).run();
+    sql.prepare(`UPDATE creator_channels SET auto_pilot_enabled = 1 WHERE id = 'tamanina_space'`).run();
+
+    // Insert an OLDER ready Long-Form episode AND a NEWER ready Short episode — Short MUST STILL dispatch first!
+    sql.prepare(`INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, youtube_video_id, created_at, updated_at) VALUES ('EP-LONG-EARLY', 'tamanina_space', 'long', 'وثائقي قديم', 'هوك وثائقي', 'وصف وثائقي', '{}', '{}', '{}', 'ypp_approved_ready_to_render', '', ?, ?)`)
+      .run(`${today}T05:00:00Z`, `${today}T05:00:00Z`);
+    sql.prepare(`INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, youtube_video_id, created_at, updated_at) VALUES ('EP-SHORT-LATER', 'tamanina_space', 'short', 'شورت جديد', 'هوك شورت', 'وصف شورت', '{}', '{}', '{}', 'ypp_approved_ready_to_render', '', ?, ?)`)
+      .run(`${today}T06:00:00Z`, `${today}T06:00:00Z`);
+
+    const dispatchedPayloads = [];
+    const mockGhFetch = async (url, init) => {
+      if (String(url).includes('/runs?')) return Response.json({ workflow_runs: [] });
+      if (String(url).includes('/dispatches')) {
+        dispatchedPayloads.push(JSON.parse(init.body));
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({});
+    };
+
+    const env = {
+      DB,
+      P2MEDIA_RUNTIME_ENV: 'production',
+      GITHUB_DISPATCH_TOKEN: 'gh-tok',
+      GEMINI_API_KEY_BACKUP: 'gem-bak',
+    };
+
+    // 1) With both Long and Short ready, Short MUST win strictly!
+    const d1 = await maybeDispatchLateStudioRender(env, {
+      channelId: 'tamanina_space',
+      cairo: { date: today, hhmm: '14:00' },
+      fetchImpl: mockGhFetch,
+    });
+    assert.equal(d1.dispatched, true, JSON.stringify(d1));
+    assert.equal(d1.episode_id, 'EP-SHORT-LATER');
+    assert.equal(dispatchedPayloads[0]?.inputs?.format, 'short');
+
+    // 2) Mark that 1 Short uploaded, leaving only 1 uploaded Short (and slots not terminal) -> Long-Form MUST still wait!
+    sql.prepare(`UPDATE creator_episodes SET publish_status = 'youtube_upload_scheduled', youtube_video_id = 'SH1YTID0001' WHERE id = 'EP-SHORT-LATER'`).run();
+    const gateMid = await checkDailyShortsCompletedGate(DB, 'tamanina_space', today);
+    assert.equal(gateMid.ready, false);
+    assert.equal(gateMid.reason, 'WAITING_FOR_DAILY_SHORTS_TO_FINISH');
+
+    const d2 = await maybeDispatchLateStudioRender(env, {
+      channelId: 'tamanina_space',
+      cairo: { date: today, hhmm: '14:30' },
+      fetchImpl: mockGhFetch,
+    });
+    assert.equal(d2.dispatched, false);
+    assert.equal(d2.reason, 'WAITING_FOR_DAILY_SHORTS_TO_FINISH');
+
+    // 3) Once the 2nd Short is also uploaded/scheduled -> gate opens and Long-Form dispatches with format='long'!
+    sql.prepare(`INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, youtube_video_id, created_at, updated_at) VALUES ('EP-SHORT-2', 'tamanina_space', 'short', 'شورت 2', 'هوك شورت 2', 'وصف شورت 2', '{}', '{}', '{}', 'youtube_upload_scheduled', 'SH2YTID0002', ?, ?)`)
+      .run(`${today}T08:00:00Z`, `${today}T08:00:00Z`);
+    const gateDone = await checkDailyShortsCompletedGate(DB, 'tamanina_space', today);
+    assert.equal(gateDone.ready, true);
+    assert.equal(gateDone.reason, 'DAILY_SHORTS_BOTH_UPLOADED');
+
+    const d3 = await maybeDispatchLateStudioRender(env, {
+      channelId: 'tamanina_space',
+      cairo: { date: today, hhmm: '15:00' },
+      fetchImpl: mockGhFetch,
+    });
+    assert.equal(d3.dispatched, true);
+    assert.equal(d3.episode_id, 'EP-LONG-EARLY');
+    assert.equal(dispatchedPayloads[1]?.inputs?.format, 'long');
+  } finally {
     sql.close();
   }
 });

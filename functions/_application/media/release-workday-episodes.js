@@ -1092,9 +1092,15 @@ ${shariaRules}
     const todayAlreadyScheduledRow = await db.prepare(
       `SELECT COUNT(*) AS cnt FROM creator_episodes
         WHERE channel_id = ?
+          AND COALESCE(format, 'short') = 'short'
           AND publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified', 'ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready')
           AND substr(created_at, 1, 10) = ?`
-    ).bind(channelId, wdDate).first().catch(() => ({ cnt: 0 }));
+    ).bind(channelId, wdDate).first().catch(() => db.prepare(
+      `SELECT COUNT(*) AS cnt FROM creator_episodes
+        WHERE channel_id = ?
+          AND publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified', 'ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready')
+          AND substr(created_at, 1, 10) = ?`
+    ).bind(channelId, wdDate).first().catch(() => ({ cnt: 0 })));
     const isRollingBufferSlot = excId ? false : Number(todayAlreadyScheduledRow?.cnt || 0) >= 2;
     const tomorrowCairoDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' })
       .format(new Date(Date.parse(`${wdDate}T12:00:00+02:00`) + 86400000));

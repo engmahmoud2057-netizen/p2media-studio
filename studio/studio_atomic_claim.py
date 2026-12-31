@@ -64,6 +64,8 @@ class StudioClaim:
         self._settlement_attempted = False
         self.final_qa_model = None
         self.final_qa_models = []
+        raw_fmt = str(env.get('EPISODE_FORMAT') or '').strip().lower()
+        self._requested_format = raw_fmt if raw_fmt in ('short', 'long') else ''
         gemini_key = str(env.get('GEMINI_API_KEY') or '').strip()
         proof_context = f'studio-final-qa:{channel}:{run_id}:{int(attempt)}:{deploy_sha}'
         self._qa_key_proof = hmac.new(gemini_key.encode(), proof_context.encode(), 'sha256').hexdigest() if gemini_key else None
@@ -102,6 +104,8 @@ class StudioClaim:
             raise StudioClaimError('STUDIO_CLAIM_ALREADY_ATTEMPTED')
         self._claim_attempted = True
         fields = {'qa_key_proof': self._qa_key_proof} if self._qa_key_proof else {}
+        if self._requested_format and not self._tuple.get('episode_id'):
+            fields['format'] = self._requested_format
         result = self._post('claim_studio_episode', **fields)
         if not self._tuple['episode_id'] and result.get('status') == 'STUDIO_QUEUE_EMPTY' and result.get('episode') is None and 'studio_claim' not in result:
             self.empty_reason = result.get('reason') or 'NO_READY_EPISODE'

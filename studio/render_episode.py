@@ -2906,9 +2906,10 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             for i, sc_item in enumerate(ep_scenes_qa[:8])
             if isinstance(sc_item, dict) and str(sc_item.get("voiceover") or "").strip()
         )[:460]
+        qa_fmt_label = "short" if is_short else "long-form 16:9 documentary"
         qa_prompt = (
             f"Act as P2Media's final audiovisual quality reviewer. Review the complete attached {dur:.1f}s "
-            f"short for مساحة طمأنينة (title: '{ep_title_qa}', topic: '{ep_topic_qa}'). "
+            f"{qa_fmt_label} for مساحة طمأنينة (title: '{ep_title_qa}', topic: '{ep_topic_qa}'). "
             f"{f'Spoken story beats: {story_lines_qa}. ' if story_lines_qa else ''}"
             "Watch and listen together. Inspect intelligibility, dropped or clipped audio, "
             "pronunciation, timing, readable Arabic captions, safe margins, clean visual cuts, synchronization "
@@ -2965,7 +2966,8 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             if not re.fullmatch(r"files/[\w-]+", fname):
                 raise ValueError("unverified Gemini file reference")
             file_endpoint = f"https://generativelanguage.googleapis.com/v1beta/{fname}"
-            for _ in range(12 if qualified_model else 25):
+            max_polls = (12 if qualified_model else 25) if is_short else 40
+            for _ in range(max_polls):
                 req = urllib.request.Request(file_endpoint, headers={"x-goog-api-key": api_key})
                 with opener.open(req, timeout=10) as pr:
                     pmeta = json.loads(pr.read().decode("utf-8"))
@@ -3470,7 +3472,7 @@ def synthesize_halal_natural_ambience_wav(
     canon = normalize_halal_ambient_sound(kind)
     if canon == "none":
         return None
-    dur = max(1.0, min(62.0, float(duration_sec)))
+    dur = max(1.0, min(180.0, float(duration_sec)))
     n_samples = int(dur * sample_rate)
     rng = _rnd.Random(int(seed))
     samples = [0.0] * n_samples

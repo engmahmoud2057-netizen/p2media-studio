@@ -5,9 +5,15 @@
  * powered by the generalized `Athar C++17` Cinema Engine (`engine_athar_cinema`) at `$0.00` spend:
  *   - Chapter-Chunked TTS: 1 free Gemini Acting TTS call per chapter (`6–9` calls total for 8 minutes!)
  *   - Multi-shot 2.5D parallax & procedural 3D topographic maps (`sub_shots` + `map_waypoints`)
- *   - Strict isolation: independent CAS key (`studio-workday-release:${channelId}:${wdDate}:longform_daily`)
- *     and opt-in channel flag (`character_bible_json.longform_daily.enabled === true`) so the 2 daily
- *     Shorts (`primary`, `secondary`) are NEVER delayed, mutated, or regressed.
+ *   - Strict isolation:
+ *       1) Air-gapped CAS namespace (`scope = 'studio_longform_release'`,
+ *          `idempotency_key = 'studio-longform-release:${channelId}:${wdDate}:daily'`) so ZERO
+ *          Shorts workday queries (`studio-workday-release:%`) can ever count or collide with it.
+ *       2) Strict Shorts-First Gate (`checkDailyShortsCompletedGate`): Long-Form NEVER starts
+ *          generating or rendering until today's daily Shorts have completely finished releasing,
+ *          rendering, QA, and uploading/scheduling on YouTube with zero pending Shorts and zero
+ *          active Studio locks!
+ *       3) Opt-in channel flag (`character_bible_json.longform_daily.enabled === true`).
  */
 
 import {
@@ -64,6 +70,99 @@ function countArabicWords(text = '') {
   return String(text || '').trim().split(/\s+/).filter(Boolean).length;
 }
 
+const TERMINAL_SHORT_SLOT_STATUSES = new Set(['COMPLETED', 'COMPLETED_REJECTED', 'OUTCOME_UNVERIFIED']);
+
+/**
+ * Strict Shorts-First Gate (`checkDailyShortsCompletedGate`, $0.00, 0 LLM calls):
+ * Guarantees that Daily Long-Form production & render dispatch NEVER compete with,
+ * delay, or consume quota ahead of the channel's daily Shorts (`primary` & `secondary`).
+ *
+ * Returns `{ ready: true }` ONLY when:
+ *   1) Zero active Studio render locks exist (`studio-active:${channelId}:%`),
+ *   2) Zero `format='short'` episodes are pending render/QA/remediation, AND
+ *   3) Today already has `>= 2` Shorts uploaded/scheduled to YouTube, OR both daily
+ *      Short slots (`primary`, `secondary`) reached terminal state AND `>= 1` Short
+ *      is already uploaded/scheduled to YouTube today.
+ */
+export async function checkDailyShortsCompletedGate(db, channelId = 'tamanina_space', workdayDate = null) {
+  if (!db) return { ready: false, reason: 'DB_UNAVAILABLE' };
+  const wdDate = String(workdayDate || cairoNow().date).slice(0, 10);
+  const hasFormatCol = await db.prepare('SELECT format FROM creator_episodes LIMIT 1').first().then(() => true).catch(() => false);
+  const shortFmtSql = hasFormatCol ? "AND COALESCE(format, 'short') = 'short'" : '';
+
+  const [slotRowsRes, pendingShortsRow, uploadedShortsRow, activeLockRow] = await Promise.all([
+    db.prepare(
+      `SELECT idempotency_key, status FROM omega_idempotency_keys
+        WHERE scope = 'studio_workday_release'
+          AND channel_id = ?
+          AND idempotency_key IN (?, ?)`
+    ).bind(
+      channelId,
+      `studio-workday-release:${channelId}:${wdDate}:primary`,
+      `studio-workday-release:${channelId}:${wdDate}:secondary`,
+    ).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT COUNT(*) AS cnt FROM creator_episodes
+        WHERE channel_id = ?
+          ${shortFmtSql}
+          AND publish_status IN (
+            'ypp_approved_ready_to_render', 'remediated_ready_to_rerender',
+            'rendered_artifact_ready', 'paused_quota_resume_pending',
+            'rendering', 'qa_recheck_pending', 'qa_blocked_needs_fix'
+          )
+          AND COALESCE(TRIM(youtube_video_id), '') = ''`
+    ).bind(channelId).first().catch(() => ({ cnt: 0 })),
+    db.prepare(
+      `SELECT COUNT(*) AS cnt FROM creator_episodes
+        WHERE channel_id = ?
+          ${shortFmtSql}
+          AND publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
+          AND COALESCE(TRIM(youtube_video_id), '') <> ''
+          AND substr(created_at, 1, 10) = ?`
+    ).bind(channelId, wdDate).first().catch(() => ({ cnt: 0 })),
+    db.prepare(
+      `SELECT idempotency_key FROM omega_idempotency_keys
+        WHERE idempotency_key LIKE ? AND status = 'IN_PROGRESS' LIMIT 1`
+    ).bind(`studio-active:${channelId}:%`).first().catch(() => null),
+  ]);
+
+  const slotStatus = {};
+  for (const r of (slotRowsRes?.results || [])) {
+    const suffix = String(r.idempotency_key || '').split(':').pop();
+    if (suffix) slotStatus[suffix] = String(r.status || '');
+  }
+  const primaryStatus = slotStatus.primary || 'MISSING';
+  const secondaryStatus = slotStatus.secondary || 'MISSING';
+  const primaryTerminal = TERMINAL_SHORT_SLOT_STATUSES.has(primaryStatus);
+  const secondaryTerminal = TERMINAL_SHORT_SLOT_STATUSES.has(secondaryStatus);
+  const pendingShorts = Number(pendingShortsRow?.cnt || 0);
+  const uploadedShortsToday = Number(uploadedShortsRow?.cnt || 0);
+  const hasActiveStudioLock = Boolean(activeLockRow?.idempotency_key);
+
+  const summary = {
+    workday_date: wdDate,
+    uploaded_shorts_today: uploadedShortsToday,
+    pending_shorts: pendingShorts,
+    primary_slot_status: primaryStatus,
+    secondary_slot_status: secondaryStatus,
+    active_studio_lock: hasActiveStudioLock,
+  };
+
+  if (hasActiveStudioLock) {
+    return { ready: false, reason: 'ACTIVE_STUDIO_LOCK_FOR_SHORTS', ...summary };
+  }
+  if (pendingShorts > 0) {
+    return { ready: false, reason: 'SHORTS_STILL_IN_RENDER_OR_QA_QUEUE', ...summary };
+  }
+  if (uploadedShortsToday >= 2) {
+    return { ready: true, reason: 'DAILY_SHORTS_BOTH_UPLOADED', ...summary };
+  }
+  if (primaryTerminal && secondaryTerminal && uploadedShortsToday >= 1) {
+    return { ready: true, reason: 'DAILY_SHORTS_TERMINAL_WITH_UPLOADED_OUTPUT', ...summary };
+  }
+  return { ready: false, reason: 'WAITING_FOR_DAILY_SHORTS_TO_FINISH', ...summary };
+}
+
 export async function releaseDailyLongformEpisode(rawEnv, {
   channelId = 'tamanina_space',
   workdayDate = null,
@@ -93,9 +192,9 @@ export async function releaseDailyLongformEpisode(rawEnv, {
   }
 
   const wdDate = String(workdayDate || cairoNow().date).slice(0, 10);
-  const releaseKey = `studio-workday-release:${channelId}:${wdDate}:longform_daily`;
+  const releaseKey = `studio-longform-release:${channelId}:${wdDate}:daily`;
   const existingClaim = await db.prepare(
-    `SELECT status, response_json, updated_at FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'studio_workday_release' LIMIT 1`
+    `SELECT status, response_json, updated_at FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'studio_longform_release' LIMIT 1`
   ).bind(releaseKey).first().catch(() => null);
 
   const prior = extractJsonSafe(existingClaim?.response_json) || {};
@@ -111,6 +210,17 @@ export async function releaseDailyLongformEpisode(rawEnv, {
   if (existingClaim?.status === 'COMPLETED_REJECTED') {
     return { ok: false, skipped: true, status: 'LONGFORM_SLOT_REJECTED', error: prior.error || null };
   }
+
+  // Strict Shorts-First Barrier: NEVER claim, call LLMs, or consume quota until today's Shorts are completely finished!
+  const shortsGate = await checkDailyShortsCompletedGate(db, channelId, wdDate);
+  if (!shortsGate.ready) {
+    return {
+      ok: true,
+      skipped: true,
+      status: 'WAITING_FOR_DAILY_SHORTS_TO_FINISH',
+      shorts_gate: shortsGate,
+    };
+  }
   if (Number(prior.retryAt || 0) > Date.now()) {
     return { ok: true, skipped: true, status: 'LONGFORM_BACKOFF_WAIT', retry_at: prior.retryAt };
   }
@@ -125,7 +235,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
   const claimRes = await db.prepare(
     `INSERT INTO omega_idempotency_keys
        (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
-     VALUES (?, 'studio_workday_release', ?, ?, 'IN_PROGRESS', ?, ?, ?)
+     VALUES (?, 'studio_longform_release', ?, ?, 'IN_PROGRESS', ?, ?, ?)
      ON CONFLICT(idempotency_key) DO UPDATE SET
        correlation_id = excluded.correlation_id,
        status = 'IN_PROGRESS',

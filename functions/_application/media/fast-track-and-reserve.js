@@ -80,15 +80,23 @@ export async function releaseFastTrackZeroOutputEpisode(rawEnv, {
     return { ok: false, skipped: true, status: 'HELD_BY_EXECUTIVE' };
   }
 
-  // Re-verify 0 active/ready/published episodes for today right before claiming fast-track key.
+  // Re-verify 0 active/ready/published Shorts for today right before claiming fast-track key (Long-Form never masks a 0-Shorts day!).
   const activeOrDone = await db.prepare(
+    `SELECT COUNT(*) AS cnt FROM creator_episodes
+      WHERE channel_id = ?
+        AND COALESCE(format, 'short') = 'short'
+        AND (publish_status IN ('ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready', 'qa_recheck_pending', 'qa_blocked_needs_fix')
+          OR (publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
+              AND COALESCE(TRIM(youtube_video_id), '') <> ''
+              AND (substr(created_at, 1, 10) = ? OR substr(updated_at, 1, 10) = ?)))`
+  ).bind(channelId, targetDate, targetDate).first().catch(() => db.prepare(
     `SELECT COUNT(*) AS cnt FROM creator_episodes
       WHERE channel_id = ?
         AND (publish_status IN ('ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready', 'qa_recheck_pending', 'qa_blocked_needs_fix')
           OR (publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
               AND COALESCE(TRIM(youtube_video_id), '') <> ''
               AND (substr(created_at, 1, 10) = ? OR substr(updated_at, 1, 10) = ?)))`
-  ).bind(channelId, targetDate, targetDate).first().catch(() => ({ cnt: 1 }));
+  ).bind(channelId, targetDate, targetDate).first().catch(() => ({ cnt: 1 })));
   if (Number(activeOrDone?.cnt || 0) > 0) {
     return { ok: true, skipped: true, status: 'TODAY_ALREADY_HAS_EPISODE', count: Number(activeOrDone.cnt) };
   }

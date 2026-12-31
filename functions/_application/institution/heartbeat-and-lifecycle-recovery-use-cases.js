@@ -4,7 +4,7 @@
  */
 
 import { eligibleStudioRevision, PERSISTENT_TRANSIENT_MAX_ATTEMPTS } from "../../_studio-remediation.js";
-import { releaseDailyLongformEpisode } from "../media/release-longform-episode-use-case.js";
+import { releaseDailyLongformEpisode, checkDailyShortsCompletedGate } from "../media/release-longform-episode-use-case.js";
 import { cairoNow, extractJsonSafe, uid } from "../../_creator-core.js";
 import { hydrateEnvConfig } from "../../_omega-env-config.js";
 import {
@@ -257,8 +257,6 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         }
       }
       if (slots.length) studioRelease = await releaseWorkdayFn(env, { channelId, slots, missingOnly: recoveryOnly, workdayDate: effectiveDate }).catch(() => null);
-      // Isolated Daily 5–10m Long-Form Documentary slot (`longform_daily` — strictly opt-in via channel bible, never blocks Shorts!)
-      await releaseDailyLongformEpisode(env, { channelId, workdayDate: effectiveDate, fetchImpl }).catch(() => null);
     }
 
     // Bounded autonomous hold-remediation: when Layla (#14) or Hajar (AGT-07) holds a slot,
@@ -821,9 +819,11 @@ export async function maybeDispatchLateStudioRender(env, {
 
   const tomorrowCairoDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' })
     .format(new Date(Date.parse(`${cairo.date}T12:00:00+02:00`) + 86400000));
-  const [readyEp, activeLock, baseTodayDoneRow] = await Promise.all([
+  const hasFormatCol = await db.prepare('SELECT format FROM creator_episodes LIMIT 1').first().then(() => true).catch(() => false);
+  const [readyShortEp, activeLock, baseTodayDoneRow] = await Promise.all([
     db.prepare(`SELECT id, publish_status FROM creator_episodes
       WHERE channel_id = ?
+        ${hasFormatCol ? "AND COALESCE(format, 'short') = 'short'" : ''}
         AND publish_status IN ('rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
         AND COALESCE(TRIM(youtube_video_id), '') = ''
       ORDER BY CASE publish_status
@@ -836,22 +836,48 @@ export async function maybeDispatchLateStudioRender(env, {
       .bind(`studio-active:${channelId}:%`).first().catch(() => null),
     db.prepare(`SELECT COUNT(*) AS cnt FROM creator_episodes
       WHERE channel_id = ?
+        ${hasFormatCol ? "AND COALESCE(format, 'short') = 'short'" : ''}
         AND publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
         AND COALESCE(TRIM(youtube_video_id), '') <> ''
         AND substr(created_at, 1, 10) = ?`).bind(channelId, cairo.date).first().catch(() => ({ cnt: 0 })),
   ]);
-  if (!readyEp?.id) return { dispatched: false, reason: 'NO_READY_EPISODE' };
-  const readyFmtRow = await db.prepare('SELECT format FROM creator_episodes WHERE id = ? AND channel_id = ?')
-    .bind(readyEp.id, channelId).first().catch(() => null);
-  const readyFormat = String(readyFmtRow?.format || 'short').trim().toLowerCase() === 'long' ? 'long' : 'short';
-  const formatScopedDoneRow = await db.prepare(`SELECT COUNT(*) AS cnt FROM creator_episodes
+  // Strict Shorts-First Priority: ONLY look at a ready `long` episode when ZERO `short` episodes are ready!
+  let readyEp = readyShortEp;
+  let readyFormat = 'short';
+  if (!readyEp?.id && hasFormatCol) {
+    const readyLongEp = await db.prepare(`SELECT id, publish_status FROM creator_episodes
       WHERE channel_id = ?
-        AND COALESCE(format, 'short') = ?
-        AND publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
-        AND COALESCE(TRIM(youtube_video_id), '') <> ''
-        AND substr(created_at, 1, 10) = ?`).bind(channelId, readyFormat, cairo.date).first().catch(() => null);
-  const todayDoneRow = (formatScopedDoneRow && typeof formatScopedDoneRow.cnt !== 'undefined')
-    ? formatScopedDoneRow
+        AND COALESCE(format, 'short') = 'long'
+        AND publish_status IN ('rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
+        AND COALESCE(TRIM(youtube_video_id), '') = ''
+      ORDER BY CASE publish_status
+        WHEN 'rendered_artifact_ready' THEN 0
+        WHEN 'remediated_ready_to_rerender' THEN 1
+        ELSE 2
+      END ASC, created_at ASC LIMIT 1`).bind(channelId).first().catch(() => null);
+    if (readyLongEp?.id) {
+      const shortsGate = await checkDailyShortsCompletedGate(db, channelId, cairo.date);
+      if (!shortsGate.ready) {
+        return {
+          dispatched: false,
+          reason: 'WAITING_FOR_DAILY_SHORTS_TO_FINISH',
+          episode_id: readyLongEp.id,
+          format: 'long',
+          shorts_gate: shortsGate,
+        };
+      }
+      readyEp = readyLongEp;
+      readyFormat = 'long';
+    }
+  }
+  if (!readyEp?.id) return { dispatched: false, reason: 'NO_READY_EPISODE' };
+  const todayDoneRow = (readyFormat === 'long' && hasFormatCol)
+    ? await db.prepare(`SELECT COUNT(*) AS cnt FROM creator_episodes
+        WHERE channel_id = ?
+          AND COALESCE(format, 'short') = 'long'
+          AND publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
+          AND COALESCE(TRIM(youtube_video_id), '') <> ''
+          AND substr(created_at, 1, 10) = ?`).bind(channelId, cairo.date).first().catch(() => ({ cnt: 0 }))
     : baseTodayDoneRow;
   let lockRunId = '';
   if (activeLock?.idempotency_key) {
@@ -869,13 +895,14 @@ export async function maybeDispatchLateStudioRender(env, {
   // ONLY when `readyEp` explicitly targets tomorrow's Cairo date and tomorrow has < 1 buffered video.
   let readyTargetsTomorrow = false;
   let tomorrowBuffered = 0;
-  if (doneToday >= dailyTarget && hhmm >= '13:00') {
+  if (readyFormat === 'short' && doneToday >= dailyTarget && hhmm >= '13:00') {
     const [epSchedRow, tomorrowBufferRow] = await Promise.all([
       db.prepare(`SELECT substr(COALESCE(json_extract(script_json, '$.scheduled_publish_at'), ''), 1, 10) AS sched_date
         FROM creator_episodes WHERE id = ? AND channel_id = ?`)
         .bind(readyEp.id, channelId).first().catch(() => null),
       db.prepare(`SELECT COUNT(*) AS cnt FROM creator_episodes
         WHERE channel_id = ?
+          ${hasFormatCol ? "AND COALESCE(format, 'short') = 'short'" : ''}
           AND publish_status = 'youtube_upload_scheduled'
           AND COALESCE(TRIM(youtube_video_id), '') <> ''
           AND substr(COALESCE(json_extract(script_json, '$.scheduled_publish_at'), ''), 1, 10) = ?`)
@@ -884,7 +911,7 @@ export async function maybeDispatchLateStudioRender(env, {
     readyTargetsTomorrow = epSchedRow?.sched_date === tomorrowCairoDate;
     tomorrowBuffered = Number(tomorrowBufferRow?.cnt || 0);
   }
-  const allowRollingTPlusOneBuffer = doneToday >= dailyTarget && hhmm >= '13:00' && readyTargetsTomorrow && tomorrowBuffered < 1;
+  const allowRollingTPlusOneBuffer = readyFormat === 'short' && doneToday >= dailyTarget && hhmm >= '13:00' && readyTargetsTomorrow && tomorrowBuffered < 1;
   const effectiveDailyTarget = allowRollingTPlusOneBuffer ? (dailyTarget + 1) : dailyTarget;
   if (doneToday >= effectiveDailyTarget) {
     return {
@@ -996,9 +1023,11 @@ export async function maybeRunAfternoonZeroOutputFastTrack(env, {
       AND a.auto_protection_active=0 AND o.kill_switch_active=0 AND o.omega_enabled=1`).bind(channelId).first().catch(() => null);
   if (!allowed?.live) return { triggered: false, reason: 'NOT_LIVE_OR_PROTECTED' };
 
+  const hasFtFormatCol = await db.prepare('SELECT format FROM creator_episodes LIMIT 1').first().then(() => true).catch(() => false);
   const activeOrDone = await db.prepare(
     `SELECT COUNT(*) AS cnt FROM creator_episodes
       WHERE channel_id = ?
+        ${hasFtFormatCol ? "AND COALESCE(format, 'short') = 'short'" : ''}
         AND (publish_status IN ('ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready', 'qa_recheck_pending', 'qa_blocked_needs_fix')
           OR (publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
               AND COALESCE(TRIM(youtube_video_id), '') <> ''
@@ -1079,10 +1108,12 @@ export async function maybeReplenishEvergreenReserve(env, {
   const hasReserve = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evergreen_reserve'").first().catch(() => null);
   if (!hasReserve) return { triggered: false, reason: 'EVERGREEN_TABLE_MISSING' };
 
+  const hasResFormatCol = await db.prepare('SELECT format FROM creator_episodes LIMIT 1').first().then(() => true).catch(() => false);
   const [todayEpRow, activeLock, readyReserveRow] = await Promise.all([
     db.prepare(
       `SELECT COUNT(*) AS cnt FROM creator_episodes
         WHERE channel_id = ?
+          ${hasResFormatCol ? "AND COALESCE(format, 'short') = 'short'" : ''}
           AND (publish_status IN ('ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready')
             OR (publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
                 AND COALESCE(TRIM(youtube_video_id), '') <> ''
@@ -1363,6 +1394,31 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     }).catch((err) => ({ triggered: false, reason: 'RESERVE_SWEEP_ERROR', error: String(err?.message || err).slice(0, 120) }));
   }
 
+  // (a.4b) Strictly Isolated Daily 5–10m Long-Form Documentary (`longform_daily`, opt-in via channel bible):
+  // Runs ONLY after today's Shorts have completely finished releasing, rendering, and uploading/scheduling on YouTube,
+  // and NEVER on a busy Shorts-release or Fast-Track rescue tick!
+  let dailyLongformRelease = null;
+  if (
+    String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production'
+    && !completedWdWaitingStudio
+    && !fastTrackRescue?.triggered
+    && !studioCatchupDispatch?.dispatched
+  ) {
+    dailyLongformRelease = await releaseDailyLongformEpisode(env, {
+      channelId,
+      workdayDate: cairo.date,
+      fetchImpl,
+    }).catch((err) => ({ ok: false, status: 'LONGFORM_SWEEP_ERROR', error: String(err?.message || err).slice(0, 120) }));
+    if (dailyLongformRelease?.episode_id && !studioCatchupDispatch?.dispatched) {
+      studioCatchupDispatch = await maybeDispatchLateStudioRender(env, {
+        channelId,
+        cairo,
+        fetchImpl,
+        nowMs,
+      }).catch(() => studioCatchupDispatch);
+    }
+  }
+
   // (a.5) AGT-09 (Jana) — Post employee-authored first engagement comment once scheduled videos flip Public (idempotent, $0.00)
   let janaFirstComments = null;
   if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
@@ -1446,6 +1502,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       studio_catchup_dispatch: studioCatchupDispatch?.reason || null,
       fast_track_zero_output_status: fastTrackRescue?.status || fastTrackRescue?.reason || null,
       evergreen_replenish_status: evergreenReplenish?.status || evergreenReplenish?.reason || null,
+      daily_longform_status: dailyLongformRelease?.status || (dailyLongformRelease?.episode_id ? 'RELEASED' : null),
       workday_lifecycle_triggered: needsWorkdayLifecycle,
       workday_recovery_status: lifecycle?.workday_recovery?.status || lifecycle?.workday_recovery?.reason || null,
       outbox_recovered_count: Number(outboxRetry?.recovered_count || 0),
@@ -1478,6 +1535,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     studio_catchup_dispatch: studioCatchupDispatch,
     fast_track_zero_output: fastTrackRescue,
     evergreen_replenish: evergreenReplenish,
+    daily_longform_release: dailyLongformRelease,
     forge_proposal_delivery: forgeProposalDelivery,
     arena_background_recovery: arenaBackgroundRecovery,
     telegram_recovery: telegramRecoveryDispatch,

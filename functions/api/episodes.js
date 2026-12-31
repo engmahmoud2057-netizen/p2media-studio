@@ -178,30 +178,45 @@ export async function onRequest({ request, env: rawEnv }) {
             : wantsStudioClaim
               ? " AND e.publish_status IN ('rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render', 'qa_recheck_pending', 'qa_blocked_needs_fix')"
               : " AND e.publish_status IN ('rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')";
+        const reqFmtRaw = String(body.format || url.searchParams.get('format') || '').trim().toLowerCase();
+        const reqFmt = (reqFmtRaw === 'short' || reqFmtRaw === 'long') ? reqFmtRaw : '';
+        const hasFormatCol = !requestedId
+          ? await env.DB.prepare('SELECT format FROM creator_episodes LIMIT 1').first().then(() => true).catch(() => false)
+          : false;
+        const fmtFilterSql = (hasFormatCol && reqFmt) ? " AND COALESCE(e.format, 'short') = ?" : '';
+        const fmtOrderSql = hasFormatCol ? "CASE WHEN COALESCE(e.format, 'short') = 'short' THEN 0 ELSE 1 END ASC, " : '';
+        const queueBinds = (hasFormatCol && reqFmt) ? [channelId, reqFmt] : [channelId];
         row = requestedId
           ? await env.DB.prepare(`SELECT e.* FROM creator_episodes e
               WHERE e.id = ? AND e.channel_id = ? AND ${eligibleState}${explicitAllowed} LIMIT 1`).bind(requestedId, channelId).first()
           : await env.DB.prepare(
               canResumePaused
                 ? `SELECT e.* FROM creator_episodes e
-                   WHERE e.channel_id = ? AND e.publish_status IN ('paused_quota_resume_pending', 'rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
+                   WHERE e.channel_id = ?${fmtFilterSql} AND e.publish_status IN ('paused_quota_resume_pending', 'rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
                      AND ${eligibleState}
                      AND NOT EXISTS (SELECT 1 FROM omega_idempotency_keys k WHERE k.idempotency_key = 'studio-active:' || e.channel_id || ':' || e.id AND k.scope = 'studio_atomic_claim' AND k.status = 'UPLOAD_ARMED')
                    ORDER BY
+                     ${fmtOrderSql}
                      EXISTS (SELECT 1 FROM omega_idempotency_keys k WHERE k.idempotency_key = 'studio-active:' || e.channel_id || ':' || e.id AND k.scope = 'studio_atomic_claim' AND k.status = 'IN_PROGRESS') ASC,
                      CASE e.publish_status WHEN 'paused_quota_resume_pending' THEN 0 WHEN 'rendered_artifact_ready' THEN 1 WHEN 'remediated_ready_to_rerender' THEN 2 ELSE 3 END, e.created_at ASC LIMIT 1`
                 : `SELECT e.* FROM creator_episodes e
-                   WHERE e.channel_id = ? AND e.publish_status IN ('rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
+                   WHERE e.channel_id = ?${fmtFilterSql} AND e.publish_status IN ('rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
                      AND ${eligibleState}
                      AND NOT EXISTS (SELECT 1 FROM omega_idempotency_keys k WHERE k.idempotency_key = 'studio-active:' || e.channel_id || ':' || e.id AND k.scope = 'studio_atomic_claim' AND k.status = 'UPLOAD_ARMED')
                    ORDER BY
+                     ${fmtOrderSql}
                      EXISTS (SELECT 1 FROM omega_idempotency_keys k WHERE k.idempotency_key = 'studio-active:' || e.channel_id || ':' || e.id AND k.scope = 'studio_atomic_claim' AND k.status = 'IN_PROGRESS') ASC,
                      CASE e.publish_status WHEN 'rendered_artifact_ready' THEN 0 WHEN 'remediated_ready_to_rerender' THEN 1 ELSE 2 END, e.created_at ASC LIMIT 1`
-            ).bind(channelId).first();
+            ).bind(...queueBinds).first();
       } catch {
         return jsonResponse(503, { ok: false, status: 'STUDIO_QUEUE_READ_UNVERIFIED', retryable: false, episode: null });
       }
       if (!row && requestedId) return jsonResponse(404, { ok: false, status: 'STUDIO_EPISODE_UNAVAILABLE', episode: null });
+      const reqFmtForReserve = String(body.format || url.searchParams.get('format') || '').trim().toLowerCase();
+      if (!row && wantsStudioClaim && production && reqFmtForReserve === 'long') {
+        await auditStudio(env.DB, channelId, 'STUDIO_QUEUE_EMPTY', 'NO_READY_LONGFORM_EPISODE', String(studioInput.runId));
+        return jsonResponse(200, { ok: true, status: 'STUDIO_QUEUE_EMPTY', episode: null });
+      }
       if (!row && wantsStudioClaim && production) {
         if (studioInput.deploySha!==env.CF_PAGES_COMMIT_SHA || channelId!=='tamanina_space'
             || !/^[1-9]\d{0,19}$/.test(String(studioInput.runId||'')) || !Number.isSafeInteger(studioInput.runAttempt) || studioInput.runAttempt<1) return jsonResponse(409,{ok:false,status:'STUDIO_CLAIM_SCOPE_UNVERIFIED'});
