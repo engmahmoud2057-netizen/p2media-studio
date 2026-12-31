@@ -454,7 +454,12 @@ export async function fetchLiveArabicTrends(env = null, { channelId = 'zozo_crew
 export async function researchLiveTagsAndHashtags(env, { topicAr, titleAr = '', directingStyleAr = '', channel, dialect = 'egyptian', format = 'short', skipAiSeo = false }) {
   const isZozo = channel?.id === 'zozo_crew';
   const isP2Tech = channel?.id === 'p2tech_yt';
-  const channelTerms = [channel?.name, channel?.niche_ar].map((v) => typeof v === 'string' ? v.trim().slice(0, 60) : '').filter(Boolean);
+  const rawName = typeof channel?.name === 'string' ? channel.name.trim() : '';
+  const rawNiche = typeof channel?.niche_ar === 'string' ? channel.niche_ar.trim() : '';
+  // Never dump long descriptive channel bios/mission paragraphs into YouTube tags (they get chopped mid-word at 40 chars!).
+  // Only include concise <=32-char, <=4-word niche phrases as tag anchors.
+  const conciseNiche = (rawNiche && rawNiche.length <= 32 && rawNiche.split(/\s+/).length <= 4) ? rawNiche : '';
+  const channelTerms = [rawName.slice(0, 40), conciseNiche].filter(Boolean);
   const focusPhrase = String(titleAr || topicAr || '').replace(/[^\u0600-\u06FFa-zA-Z0-9\s]/g, ' ').trim();
   const seedQueries = isZozo
     ? [

@@ -41,6 +41,7 @@ import { loadRecent14DayTopicsAndVerses } from '../../_infrastructure/d1/repetit
 import {
   isProduction,
   extractAgt08SeoPackage,
+  sanitizeEpisodeDescriptionWithHashtags,
   resolveCollisionFreePublishSchedule,
 } from './episode-metadata-and-guards.js';
 import { selfHealEpisodeForYpp, reviewStudioDraft } from './creative-polish-use-cases.js';
@@ -279,13 +280,12 @@ ${fastUnifiedContract.directive_ar}
       finalAyahRef: null,
     });
     const baseFastDesc = String(pTam.description_ar || `${pTam.title_ar}`).trim();
-    const missingFastHashes = (seoT.youtube_hashtags || []).filter((h) => !baseFastDesc.toLowerCase().includes(h.toLowerCase()));
     const fastNormPalette = normalizeEpisodePalette(pTam.script?.palette);
     let finalEpData = {
       format: 'short',
       title_ar: String(pTam.title_ar).trim().slice(0, 90),
       hook_ar: String(pTam.hook_ar || pTam.title_ar).trim(),
-      description_ar: missingFastHashes.length ? `${baseFastDesc}\n${missingFastHashes.join(' ')}` : baseFastDesc,
+      description_ar: sanitizeEpisodeDescriptionWithHashtags(baseFastDesc, seoT),
       pinned_comment_ar: String(pTam.pinned_comment_ar || 'صلِّ على النبي ﷺ في التعليقات 🤍').trim(),
       script: {
         ...pTam.script,
@@ -630,13 +630,12 @@ ${evUnifiedContract.directive_ar}
       finalAyahRef: null,
     });
     const evBaseDesc = String(pDraft.description_ar || `${pDraft.title_ar} #مساحة_طمأنينة #shorts`).trim();
-    const evMissingHashes = (seoT.youtube_hashtags || []).filter((h) => !evBaseDesc.toLowerCase().includes(h.toLowerCase()));
     const evNormPalette = normalizeEpisodePalette(pDraft.script?.palette);
     const finalEp = {
       format: 'short',
       title_ar: String(pDraft.title_ar).trim().slice(0, 90),
       hook_ar: String(pDraft.hook_ar || pDraft.title_ar).trim(),
-      description_ar: evMissingHashes.length ? `${evBaseDesc}\n${evMissingHashes.join(' ')}` : evBaseDesc,
+      description_ar: sanitizeEpisodeDescriptionWithHashtags(evBaseDesc, seoT),
       pinned_comment_ar: String(pDraft.pinned_comment_ar || 'صلِّ على النبي ﷺ في التعليقات 🤍').trim(),
       script: {
         ...pDraft.script,

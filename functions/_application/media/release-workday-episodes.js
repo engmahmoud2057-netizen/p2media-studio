@@ -89,6 +89,7 @@ import {
   productionChannelPaused,
   resolveLockedEpisodeTitle,
   extractAgt08SeoPackage,
+  sanitizeEpisodeDescriptionWithHashtags,
   resolveCollisionFreePublishSchedule,
 } from './episode-metadata-and-guards.js';
 import { selfHealEpisodeForYpp, reviewStudioDraft } from './creative-polish-use-cases.js';
@@ -816,7 +817,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
    • في AYAH_ANCHORED فقط، اختر reciter_edition من ar.alafasy أو ar.husary أو ar.minshawi على مستوى script ومشهد التلاوة مع locked_voice=VERIFIED_HUMAN_RECITER_ONLY. ضع رقمها الدقيق فقط في \`surah_ayah_ref\` و\`is_quran_recitation: true\` و\`voiceover: ""\` (الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن نهائياً!).
    • ممنوع أي حديث ضعيف أو غير موثّق، ممنوع الفتاوى الخلافية أو الشبهات أو التنجيم أو الطائفية.
    • صفر موسيقى (\`music_allowed: false\`)، والالتزام بضابط الحشمة الشرعية (\`POLICY_RELIGIOUS_MODESTY_GUARD\`): يُسمح بالمشاهد السينمائية الطبيعية شاملة الرجال والأشخاص والظلال والطيور والحيوانات والطبيعة، ويُمنع فقط الصور غير المحتشمة أو النساء غير المحجبات.
-   • شفافية أدوات التصوير (كي يخرج مشهدك 100% كما صممته دون أي تعديل تلقائي): إذا كان المشهد يتطلب ظهور إنسان أو يد محتشم اختر \`visual_source: "stock_footage"\` (لقطة كاميرا حقيقية مرخّصة)؛ وعند اختيار \`ai_video_gen\` أو \`flux_ai_scenic\` أو \`thumbnail_flux_prompt_en\` صِف الأشياء والأدوات والبيئة والضوء فقط بدون ذكر أي يد أو إنسان لتخرج لقطتك كما كتبتها 100%.
+   • شفافية أدوات التصوير (كي يخرج مشهدك 100% كما صممته دون أي تعديل تلقائي): في \`ai_video_gen\` و\`flux_ai_scenic\` و\`thumbnail_flux_prompt_en\` يُسمح بتوليد الأيادي المحتشمة القريبة للأدوات والأشياء **بدون وجوه أو رؤوس أو أشخاص كاملين أو حيوانات/طيور**؛ أما إذا كان المشهد يتطلب ظهور إنسان كامل أو وجه محتشم أو طيور/حيوانات فاختر \`visual_source: "stock_footage"\` (لقطة كاميرا حقيقية مرخّصة).
    • ممنوع تماماً ذكر أي شخصيات أو عبارات تخص أي قناة أخرى.`;
 
     const siblingSlotTopicAr = slot === 'secondary'
@@ -890,7 +891,7 @@ ${shariaRules}
   "pinned_comment_ar": "سؤال هادئ يحفّز التعليقات${isReligiousChannel ? ' مع الصلاة على النبي ﷺ' : ''}",
   "seo": {
     "youtube_tags": ["8 إلى 14 كلمة بحثية مصرية مرتبطة بموضوع الحلقة بدون تضليل أو قصص واقعية على القصص الخيالية"],
-    "youtube_hashtags": ["#مساحة_طمأنينة", "#وسم_الموضوع_1", "#وسم_الموضوع_2", "#shorts"]
+    "youtube_hashtags": ["#وسم_بحث_قوي_1", "#وسم_بحث_قوي_2", "#shorts", "#مساحة_طمأنينة"]
   },
   "sharia_review": {"passed": null, "notes_ar": "استبدل null بقيمة منطقية حسب نتيجة فحص الضوابط والمصدر واذكر كل تعديل مطلوب"},
   "script": {
@@ -1180,8 +1181,7 @@ ${shariaRules}
           ...(modelPalTxt ? { text: modelPalTxt } : (agt05ArtSpec?.palette?.text ? { text: agt05ArtSpec.palette.text } : {})),
         };
     const baseDesc = String(pTam.description_ar || resolvedTitle.title_ar).trim();
-    const missingHashes = (seoT.youtube_hashtags || []).filter((h) => !baseDesc.toLowerCase().includes(h.toLowerCase()));
-    const enrichedDesc = missingHashes.length ? `${baseDesc}\n${missingHashes.join(' ')}` : baseDesc;
+    const enrichedDesc = sanitizeEpisodeDescriptionWithHashtags(baseDesc, seoT);
 
     const bridgedScenes = Array.isArray(pTam.script.scenes) ? pTam.script.scenes.map((scItem, sIdx) => (
       sIdx === 0 && agt05ArtSpec?.custom_svg_art && !String(scItem?.custom_svg_art || '').trim()

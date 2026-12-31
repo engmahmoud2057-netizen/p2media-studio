@@ -6,6 +6,8 @@ import path from 'node:path';
 
 import { detectSameDaySiblingWorldCollision } from '../functions/_domain/context/scoped-context-projector.js';
 import { detect14DayMeetingRepetition } from '../functions/_domain/media/repetition-and-scripture-policy.js';
+import { extractAgt08SeoPackage, sanitizeEpisodeDescriptionWithHashtags } from '../functions/_application/media/episode-metadata-and-guards.js';
+import { researchLiveTagsAndHashtags } from '../functions/_infrastructure/providers/gemini-creator-and-trends-gateway.js';
 import { releaseEpisodesFromCompletedWorkday } from '../functions/_application/media/release-workday-episodes.js';
 import { cairoNow } from '../functions/_creator-core.js';
 
@@ -364,4 +366,38 @@ test('Chaos #32.3: Generic Arabic discourse stems (حقيقة/موقف/قصة) n
   );
   assert.equal(sameCarpentryFocal.repeated, true, `Real focal concept "نجاره/ورشه" MUST still block same-day duplicate: ${JSON.stringify(sameCarpentryFocal)}`);
   assert.ok(sameCarpentryFocal.reasons.some((r) => r.startsWith('DUPLICATE_FOCAL_CONCEPT_SAME_DAY:')));
+});
+
+test('Chaos #32.4: SEO Hygiene — skips long truncated niche bios, strips #قصص_واقعية from description_ar, and orders top-3 discovery hashtags before brand tag', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+  const longBioNiche = 'قناة إنسانية وإيمانية هدفها الحر كسب الحسنات ونشر الطمأنينة خارج أي قالب ثابت';
+  const liveSeo = await researchLiveTagsAndHashtags({}, {
+    topicAr: 'ورشة نجارة وبركة العمل',
+    channel: { id: 'tamanina_space', name: 'مساحة طمأنينة', niche_ar: longBioNiche },
+    skipAiSeo: true,
+  });
+  assert.ok(!liveSeo.youtube_tags.some((tag) => /هدفها الحر|كسب الح/.test(tag)), `Long bio niche leaked into youtube_tags: ${JSON.stringify(liveSeo.youtube_tags)}`);
+
+  const pkg = extractAgt08SeoPackage([], {
+    channelId: 'tamanina_space',
+    channelName: 'مساحة طمأنينة',
+    titleAr: 'القطعة اللي اتقصت غلط… طلعت أرزق من المظبوطة',
+    topicAr: 'حكاية ورشة نجارة عن الرزق',
+    descriptionAr: 'في ورشة صغيرة خطأ بسيط يقلب الخطة. #مساحة_طمأنينة #الرزق_على_الله #قصص_واقعية #حكمة_اليوم #shorts',
+    pTamSeo: {
+      youtube_tags: ['الرزق على الله', 'ورشة نجارة', longBioNiche],
+      youtube_hashtags: ['#مساحة_طمأنينة', '#الرزق_على_الله', '#قصص_واقعية', '#حكمة_اليوم', '#shorts'],
+    },
+  });
+  assert.ok(!pkg.youtube_tags.some((tag) => /هدفها الحر|كسب الح/.test(tag)), `Long bio must be excluded from youtube_tags: ${JSON.stringify(pkg.youtube_tags)}`);
+  assert.ok(!pkg.youtube_hashtags.includes('#قصص_واقعية'), `Fictional story must strip #قصص_واقعية: ${JSON.stringify(pkg.youtube_hashtags)}`);
+  assert.deepEqual(pkg.youtube_hashtags.slice(0, 3), ['#الرزق_على_الله', '#حكمة_اليوم', '#shorts'], 'Top 3 above-title hashtags must prioritize discovery + #shorts');
+  assert.equal(pkg.youtube_hashtags[3], '#مساحة_طمأنينة', 'Channel brand hashtag stays indexed cleanly in slot 4');
+
+  const cleanDesc = sanitizeEpisodeDescriptionWithHashtags(
+    'في ورشة صغيرة خطأ بسيط يقلب الخطة. #مساحة_طمأنينة #الرزق_على_الله #قصص_واقعية #shorts',
+    pkg,
+  );
+  assert.ok(!cleanDesc.includes('#قصص_واقعية'), `description_ar MUST strip #قصص_واقعية too: ${cleanDesc}`);
+  assert.match(cleanDesc, /#الرزق_على_الله #حكمة_اليوم #shorts #مساحة_طمأنينة$/);
 });

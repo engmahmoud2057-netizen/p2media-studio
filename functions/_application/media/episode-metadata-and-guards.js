@@ -54,12 +54,20 @@ export function extractAgt08SeoPackage(completedTasks = [], {
 } = {}) {
   const isFictional = /(?:قصة\s+خيالية|توضيحية|خيالية\s+توضيحية|غير\s+حقيقية|حكاية\s+جار|أبو\s+سيد|النجّار)/i.test(`${descriptionAr} ${titleAr} ${topicAr}`) || (channelId === 'tamanina_space' && !/(?:موثّق[ةه]|سيرة\s+الصحابي|تاريخ\s+موثق)/i.test(`${descriptionAr} ${titleAr}`));
   const misleadingRealityRe = /(?:قصص\s+واقعية|قصة\s+حقيقية|قصص\s+من\s+الواقع|واقعية\s+مؤثرة|حقيقية\s+مؤثرة)/i;
-  const cleanTag = (raw) => String(raw || '')
-    .replace(/^[#•\-–—*0-9.)\s]+/, '')
-    .replace(/[*«»"'`]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 40);
+  const cleanTag = (raw) => {
+    const normalized = String(raw || '')
+      .replace(/^[#•\-–—*0-9.)\s]+/, '')
+      .replace(/[*«»"'`]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!normalized) return '';
+    // Skip long descriptive sentences / channel mission bios that would get chopped mid-word on YouTube
+    if (normalized.length > 48 && normalized.split(/\s+/).length >= 6) return '';
+    if (normalized.length <= 40) return normalized;
+    const cut = normalized.slice(0, 40);
+    const lastSpace = cut.lastIndexOf(' ');
+    return (lastSpace >= 12 ? cut.slice(0, lastSpace) : cut).trim();
+  };
   const cleanHashtag = (raw) => {
     const body = String(raw || '')
       .replace(/^#+/, '')
@@ -104,16 +112,22 @@ export function extractAgt08SeoPackage(completedTasks = [], {
     rawHashtags.push(m[0]);
   }
 
-  // Always preserve canonical brand anchor + Quran anchor (high priority) when AYAH_ANCHORED
+  // Always preserve canonical brand anchor + Quran anchor when AYAH_ANCHORED.
+  // Discovery-First YouTube Hashtag Order: YouTube displays ONLY the first 3 hashtags above the video title.
+  // Put the 2 strongest topic/Quran discovery hashtags + `#shorts` in slots 1–3, and place the channel brand
+  // hashtag cleanly in slot 4 so small/growing channels never waste their top discovery slot!
   if (channelName) rawTags.unshift(channelName);
   const brandHash = cleanHashtag(String(channelName || '').replace(/\s+/g, '_'));
-  const priorityHashes = [];
-  if (brandHash) priorityHashes.push(brandHash);
+  const topicPriorityHashes = [];
   if (finalAyahRef) {
     rawTags.push('القرآن الكريم', 'تلاوة خاشعة');
-    priorityHashes.push('#القرآن_الكريم');
+    topicPriorityHashes.push('#القرآن_الكريم');
   }
-  const orderedRawHashtags = [...priorityHashes, ...rawHashtags, '#shorts'];
+  const nonBrandRawHashtags = rawHashtags.filter((r) => {
+    const h = cleanHashtag(r);
+    return h && h.toLowerCase() !== '#shorts' && (!brandHash || h.toLowerCase() !== brandHash.toLowerCase());
+  });
+  const orderedDiscoveryHashes = [...topicPriorityHashes, ...nonBrandRawHashtags];
 
   // If topicAr has clean Arabic words and tags are still sparse, derive 2 concise topic phrases safely
   if (rawTags.length < 4 && topicAr) {
@@ -138,32 +152,52 @@ export function extractAgt08SeoPackage(completedTasks = [], {
   }
 
   const seenHashes = new Set();
-  const youtubeHashtags = [];
-  for (const r of orderedRawHashtags) {
+  const discoveryTop = [];
+  for (const r of orderedDiscoveryHashes) {
     const h = cleanHashtag(r);
     if (!h) continue;
     if (isFictional && misleadingRealityRe.test(h.replace(/_/g, ' '))) continue;
     if (detectCrossChannelContamination(channelId, h.replace(/_/g, ' '))?.contaminated) continue;
     const key = h.toLowerCase();
     if (seenHashes.has(key)) continue;
-    if (youtubeHashtags.length >= 5) break;
+    if (discoveryTop.length >= 3) break;
     seenHashes.add(key);
-    youtubeHashtags.push(h);
+    discoveryTop.push(h);
   }
-  if (!youtubeHashtags.some((h) => h.toLowerCase() === '#shorts')) {
-    if (youtubeHashtags.length >= 5) youtubeHashtags[4] = '#shorts';
-    else youtubeHashtags.push('#shorts');
-  }
+  const youtubeHashtags = [
+    ...discoveryTop.slice(0, 2),
+    '#shorts',
+    ...(brandHash && !seenHashes.has(brandHash.toLowerCase()) ? [brandHash] : []),
+    ...discoveryTop.slice(2, 3),
+  ].slice(0, 5);
 
   const tiktokHashtags = youtubeHashtags.filter((h) => h.toLowerCase() !== '#shorts').slice(0, 5);
   return {
     youtube_tags: youtubeTags.length ? youtubeTags : [channelName || 'مساحة طمأنينة'],
     youtube_hashtags: youtubeHashtags,
     tiktok_hashtags: tiktokHashtags,
+    is_fictional_guard: isFictional,
     source: (Array.isArray(pTamSeo?.youtube_tags) && pTamSeo.youtube_tags.length > 0)
       ? 'pod_structured_seo'
       : (agt08Tasks.length > 0 ? 'agt08_workday_bridge' : 'channel_baseline'),
   };
+}
+
+/**
+ * Strips misleading reality/cross-channel hashtags from `description_ar` and reconciles
+ * the trailing hashtag line with the verified, discovery-first `youtube_hashtags` list.
+ */
+export function sanitizeEpisodeDescriptionWithHashtags(descriptionAr = '', seoPackage = {}) {
+  const verifiedHashes = Array.isArray(seoPackage?.youtube_hashtags) ? seoPackage.youtube_hashtags.filter(Boolean) : [];
+  const rawDesc = String(descriptionAr || '').trim();
+  const bodyWithoutHashes = rawDesc
+    .replace(/#[\p{L}\p{N}_]{2,40}/gu, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+  if (!verifiedHashes.length) return bodyWithoutHashes || rawDesc;
+  return bodyWithoutHashes ? `${bodyWithoutHashes}\n${verifiedHashes.join(' ')}` : verifiedHashes.join(' ');
 }
 
 /**

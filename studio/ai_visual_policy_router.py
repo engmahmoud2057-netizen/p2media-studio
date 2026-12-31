@@ -36,30 +36,58 @@ from typing import Any, Callable
 
 try:
     from studio.religious_content_guard import (
-        CREATURE_PROMPT_RE,
         NEGATED_CREATURE_CLAUSE_RE,
         assert_tamanina_modesty_prompt_safe,
     )
 except ImportError:
     from religious_content_guard import (
-        CREATURE_PROMPT_RE,
         NEGATED_CREATURE_CLAUSE_RE,
         assert_tamanina_modesty_prompt_safe,
     )
 
-EXTRA_AI_LIVING_BEING_RE = re.compile(
-    r"(?:\b(?:crowd|crowds|family|families|friend|friends|elder|elders|childhood|youth|"
+# Founder-authorized Option B (2026-12-31):
+# Disembodied modest hands/fingers/palms (WITHOUT any head, face, eyes, full person, silhouette,
+# animal, or bird) are permitted in AI synthesis (`FLUX` / `Wan 2.2` / thumbnails) per the classical
+# head/face boundary ("الصورة الرأس"), while `studio/religious_content_guard.py` (IMMUTABLE_KERNEL)
+# and `POLICY_RELIGIOUS_MODESTY_GUARD` remain 100% untouched and enforced.
+_MODEST_POSSESSIVE_HAND_PHRASE_RE = re.compile(
+    r"\b(?:(?:an?|the)\s+)?(?:warm\s+|elderly\s+|young\s+|modest\s+|egyptian\s+|arab\s+|weathered\s+|aged\s+|gentle\s+|steady\s+|calloused\s+)*"
+    r"(?:man|person|human|craftsman|carpenter|artisan|worker|father|mother|elder|believer|baker|tailor|scribe)'s\s+"
+    r"(?:warm\s+|weathered\s+|aged\s+|gentle\s+|steady\s+|calloused\s+|modest\s+|open\s+|cupped\s+)*"
+    r"(?:hand|hands|palm|palms|finger|fingers)\b",
+    re.I,
+)
+
+_MODEST_HAND_MENTION_RE = re.compile(
+    r"(?:\b(?:hand|hands|palm|palms|finger|fingers)\b(?!-?(?:drawn|made|crafted|written|woven|painted|carved))|"
+    r"(?<![\u0621-\u064A])(?:[وفبلك]?ال|[وفبل])?(?:يد|يدين|ايدي|أيدي|كف|كفين|اصابع|أصابع)(?![\u0621-\u064A]))",
+    re.I,
+)
+
+AI_HEADED_CREATURE_PROMPT_RE = re.compile(
+    r"(?:\b(?:person|persons|people|human|humans|man|men|woman|women|child|children|boy|boys|girl|girls|"
+    r"baby|babies|mother|mothers|father|fathers|traveler|travelers|shepherd|shepherds|fisherman|fishermen|knight|knights|"
+    r"face|faces|portrait|portraits|head|heads|silhouette|silhouettes|figure|figures|"
+    r"pilgrim|pilgrims|worshipper|worshippers|sheikh|sheikhs|body|bodies|eye|eyes|smile|tears\s+on\s+face|"
+    r"crowd|crowds|family|families|friend|friends|elder|elders|childhood|youth|"
     r"muslim|believer|believers|servant|doctor|teacher|student|neighbor|neighbors|stranger|strangers|"
-    r"fish|fishes|butterfly|butterflies|sparrow|sparrows|falcon|hawk|owl|fox|bear|whale|dolphin|"
-    r"kitten|puppy|wing|wings|feather|feathers|finger|fingers|palm|palms|foot|feet|head|heads|smile|tears\s+on\s+face)\b|"
-    r"(?<![\u0621-\u064A])(?:[وفبلك]?ال|[وفبل])?(?:شخص|انسان|بشري|جار|مسافر|عابد|مصلي|شيخ|عائلة|صديق|شاب|عجوز|عصفور|عصافير|حمام|سمك|فراشة|غزال|ذئب|خيل|خارجية\s+لشخص)(?![\u0621-\u064A]))",
+    r"animal|animals|cat|cats|dog|dogs|bird|birds|dove|doves|eagle|eagles|horse|horses|stallion|sheep|"
+    r"camel|camels|deer|lion|lions|wolf|wolves|fish|fishes|butterfly|butterflies|sparrow|sparrows|"
+    r"falcon|hawk|owl|fox|bear|whale|dolphin|kitten|puppy|wing|wings|feather|feathers|foot|feet|"
+    r"creature|creatures|angel|angels|prophet|prophets|character|characters)\b|"
+    r"(?<![\u0621-\u064A])(?:[وفبلك]?ال|[وفبل])?(?:رجل|امراة|امراه|طفل|اطفال|انسان|اشخاص|شخص|بشر|بشري|وجه|وجوه|راس|رأس|جار|مسافر|عابد|مصلي|شيخ|عائلة|صديق|شاب|عجوز|حيوان|حيوانات|قط|قطة|قطه|كلب|طائر|طيور|حمامة|حمام|عصفور|عصافير|سمك|فراشة|غزال|ذئب|خيل|حصان|جمل|اسد|مخلوق|مخلوقات|كائنات\s+حية|ذوات\s+ارواح|خارجية\s+لشخص)(?![\u0621-\u064A]))",
     re.I,
 )
 
 AI_NO_LIVING_BEINGS_LOCK_EN = (
     "pure atmospheric environment, architecture and nature only, "
-    "strictly NO humans, NO people, NO faces, NO hands, NO silhouettes, "
+    "strictly NO humans, NO people, NO faces, NO heads, NO silhouettes, "
     "NO animals, NO birds, NO living creatures, clean textless cinematic art"
+)
+
+AI_MODEST_HANDS_NO_FACE_LOCK_EN = (
+    "tight hands-and-object framing only, strictly NO faces, NO heads, NO eyes, "
+    "NO full humans, NO silhouettes, NO animals, NO birds, NO living creatures, clean textless cinematic art"
 )
 
 _METAPHOR_RULES: list[tuple[re.Pattern[str], str]] = [
@@ -117,22 +145,33 @@ def channel_forbids_ai_living_beings(
     return False
 
 
+_EXTRA_NEGATED_LOCK_RE = re.compile(
+    r"\b(?:strictly\s+|explicitly\s+)?(?:no|without|zero|never)\s+(?:any\s+)?(?:full\s+|living\s+|human\s+)*(?:heads?|faces?|eyes?|humans?|people|silhouettes?|animals?|birds?|creatures?)\b",
+    re.I,
+)
+
+
 def detect_positive_living_beings_in_prompt(prompt_en: str) -> dict[str, Any]:
-    """Detects positive mentions of humans, faces, hands, silhouettes, animals, or birds
-    while ignoring explicit negation clauses like 'no humans, no animals'."""
+    """Detects positive mentions of headed/full humans, faces, eyes, silhouettes, animals, or birds
+    while ignoring explicit negation clauses ('no humans, no faces, no heads') and permitting Founder-approved
+    Option B modest disembodied hands/palms/fingers without faces or heads."""
     raw = str(prompt_en or "").strip()
     if not raw:
-        return {"has_living_beings": False, "matched_terms": []}
-    positive_only = NEGATED_CREATURE_CLAUSE_RE.sub(" ", raw)
+        return {"has_living_beings": False, "matched_terms": [], "has_modest_hands": False}
+    positive_only = _EXTRA_NEGATED_LOCK_RE.sub(" ", NEGATED_CREATURE_CLAUSE_RE.sub(" ", raw))
+    has_modest_hands = bool(_MODEST_HAND_MENTION_RE.search(positive_only))
+    # Possessive hand phrases (e.g. "carpenter's weathered hands", "man's hands") denote hands only,
+    # NOT a face/head/full person; scrub those phrases before scanning for full/headed beings.
+    headed_scan_text = _MODEST_POSSESSIVE_HAND_PHRASE_RE.sub(" ", positive_only)
     matches: list[str] = []
-    for regex in (CREATURE_PROMPT_RE, EXTRA_AI_LIVING_BEING_RE):
-        for m in regex.finditer(positive_only):
-            tok = m.group(0).strip().lower()
-            if tok and tok not in matches:
-                matches.append(tok)
+    for m in AI_HEADED_CREATURE_PROMPT_RE.finditer(headed_scan_text):
+        tok = m.group(0).strip().lower()
+        if tok and tok not in matches:
+            matches.append(tok)
     return {
         "has_living_beings": len(matches) > 0,
         "matched_terms": matches,
+        "has_modest_hands": has_modest_hands,
     }
 
 
@@ -312,14 +351,16 @@ def route_ai_visual_prompt_smart(
 
     scan = detect_positive_living_beings_in_prompt(raw)
     if not scan["has_living_beings"]:
+        lock_en = AI_MODEST_HANDS_NO_FACE_LOCK_EN if scan.get("has_modest_hands") else AI_NO_LIVING_BEINGS_LOCK_EN
         return {
             "policy": "SMART_AI_LIVING_BEINGS_ROUTER",
             "enforced": True,
             "action": "ALLOW_AI_SCENIC_LOCKED",
-            "prompt_en": f"{raw[:340]}, {AI_NO_LIVING_BEINGS_LOCK_EN}",
+            "prompt_en": f"{raw[:340]}, {lock_en}",
             "reroute_to_stock": False,
             "reframed": False,
             "matched_terms": [],
+            "modest_hands_permitted": bool(scan.get("has_modest_hands")),
         }
 
     purpose_norm = str(purpose or "scene").strip().lower()
