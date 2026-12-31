@@ -7,7 +7,10 @@ import { cairoNow, extractJsonSafe, resolveYouTubeOAuthCredentialsAsync, uid } f
 import { getEmployeeCraftBrief } from "../../_omega-employee-craft-library.js";
 import {
   selectDailyScoutQueries,
+  deriveUploadsPlaylistId,
+  computeChannelBaselineMedianViews,
   computeOutlierRank,
+  detectCrossChannelTrendWaves,
   extractNormalizedArabicTokens,
   extractCompetitorSeoMetadata,
   buildCompetitorSeoDigest,
@@ -96,11 +99,18 @@ export async function watchAndDissectBreakoutVideo(env, video, comments = [], { 
     Array.isArray(video.competitor_hashtags) && video.competitor_hashtags.length ? `هاشتاجات المنافس: ${video.competitor_hashtags.slice(0, 6).join(' ')}` : '',
   ].filter(Boolean).join(' | ');
   const missionHint = missionContract ? buildChannelMissionDirective(missionContract) : '';
+  const baselineHint = video.outlier_basis === 'channel_median_views' && video.channel_median_views
+    ? ` (وسيط مشاهدات القناة المعتاد: ${video.channel_median_views} مشاهدة — أي تفوّق حقيقي ${video.outlier_ratio}x فوق المعتاد!)`
+    : '';
+  const waveHint = video.trend_wave?.distinct_channels_count >= 2
+    ? `🔥 إشارة Trendjacking عبر القنوات (${video.trend_wave.wave_status}): نفس المحور نجح في ${video.trend_wave.distinct_channels_count} قنوات مختلفة الآن (${(video.trend_wave.shared_concepts || []).join('، ')}) — استخلص زاوية جديدة ذات قيمة مضافة لقناتنا لركوب الموجة في مقترحات يوتيوب قبل التشبّع وبدون نسخ!`
+    : '';
   const prompt = [
     marwanCraft?.brief_ar || 'أنت مروان (AGT-02) خبير Growth Hacking وتشريح الفيديوهات الصاعدة.',
     missionHint,
+    waveHint,
     'مهمتك الآن: شاهد واسمع وحلّل هذا الفيديو الصاعد بعمق كخبير يوتيوب ونمو لتكشف «سر نجاحه الحقيقي» وتطرحه على مجلس الفجر وفارس مهندس الصوت وآدم خبير الـ SEO (بدون أي نسخ أو تقليد حرفي — استخلص المعادلة النفسية والبصرية والصوتية في نبرة الإلقاء والوقفات وسرعة الكلام وصياغة العنوان والوسوم فقط، مع تجاهل أي موسيقى تماماً).',
-    `بيانات الفيديو: العنوان: "${video.title}" | القناة: "${video.channel_title}" | المشاهدات: ${video.views} | المشتركون: ${video.subscribers} | معامل الانفجار (Outlier): ${video.outlier_ratio}x | التفاعل: ${video.engagement_pct}%`,
+    `بيانات الفيديو: العنوان: "${video.title}" | القناة: "${video.channel_title}" | المشاهدات: ${video.views} | المشتركون: ${video.subscribers} | معامل الانفجار (Outlier): ${video.outlier_ratio}x${baselineHint} | التفاعل: ${video.engagement_pct}%`,
     seoMetaHint || '',
     commentsSnippet ? `عينة من تعليقات الجمهور الحقيقية:\n${commentsSnippet}` : 'لا توجد تعليقات متاحة.',
     'أرجع JSON صالح فقط بهذه الحقول (كل قيمة عربية مختصرة ودقيقة 8-28 كلمة):',
@@ -312,22 +322,94 @@ export async function runDailyCompetitorVideoScout(db, env, {
 
     const chIds = [...new Set(rawVideos.map((v) => v.channel_id).filter(Boolean))].slice(0, 25);
     const chSubs = {};
+    const chUploadsPlaylists = {};
     if (chIds.length) {
-      const cData = await ytGet(`channels?part=statistics&id=${encodeURIComponent(chIds.join(','))}`, auth, fetchImpl);
+      const cData = await ytGet(`channels?part=statistics,contentDetails&id=${encodeURIComponent(chIds.join(','))}`, auth, fetchImpl);
       for (const ch of (cData?.items || [])) {
         chSubs[ch.id] = Number(ch?.statistics?.subscriberCount || 1000);
+        const upId = deriveUploadsPlaylistId(ch.id, ch?.contentDetails?.relatedPlaylists?.uploads);
+        if (upId) chUploadsPlaylists[ch.id] = upId;
       }
     }
 
-    const ranked = rawVideos.map((v) => {
+    // 3b) True 100x Channel Baseline Median Views (YouTube Insights / vidIQ formula, <=7 quota units total, 100% fail-open!):
+    // Sample top <=6 candidate channels via `playlistItems.list` (1 unit each, NOT 100-unit `search.list`!) + 1 batched `videos.list`.
+    const chBaselineMedians = {};
+    const topBaselineChannelIds = [...new Set(
+      [...rawVideos]
+        .sort((a, b) => (b.views / Math.max(500, chSubs[b.channel_id] || 5000)) - (a.views / Math.max(500, chSubs[a.channel_id] || 5000)) || b.views - a.views)
+        .map((v) => v.channel_id)
+        .filter(Boolean),
+    )].slice(0, 6);
+
+    if (topBaselineChannelIds.length) {
+      const channelRecentIdsMap = new Map();
+      const allBaselineVidIds = new Set();
+      await Promise.all(topBaselineChannelIds.map(async (cid) => {
+        const plId = chUploadsPlaylists[cid] || deriveUploadsPlaylistId(cid);
+        if (!plId) return;
+        const plData = await ytGet(
+          `playlistItems?part=contentDetails&playlistId=${encodeURIComponent(plId)}&maxResults=9`,
+          auth,
+          fetchImpl,
+        );
+        const vids = (plData?.items || [])
+          .map((it) => String(it?.contentDetails?.videoId || '').trim())
+          .filter(Boolean);
+        if (vids.length >= 3) {
+          channelRecentIdsMap.set(cid, vids);
+          for (const vid of vids) {
+            if (allBaselineVidIds.size < 48) allBaselineVidIds.add(vid);
+          }
+        }
+      }));
+
+      if (allBaselineVidIds.size > 0) {
+        const bStats = await ytGet(
+          `videos?part=statistics&id=${encodeURIComponent([...allBaselineVidIds].join(','))}`,
+          auth,
+          fetchImpl,
+        );
+        const viewByVid = new Map();
+        for (const it of (bStats?.items || [])) {
+          if (it?.id) viewByVid.set(it.id, Number(it?.statistics?.viewCount || 0));
+        }
+        for (const [cid, vids] of channelRecentIdsMap.entries()) {
+          const entries = vids
+            .filter((vid) => viewByVid.has(vid))
+            .map((vid) => ({ id: vid, views: viewByVid.get(vid) }));
+          if (entries.length >= 3) chBaselineMedians[cid] = entries;
+        }
+      }
+    }
+
+    const prelimRanked = rawVideos.map((v) => {
       const subscribers = chSubs[v.channel_id] || 5000;
-      const metrics = computeOutlierRank({ ...v, subscribers });
+      const baselineEntries = chBaselineMedians[v.channel_id];
+      const channelMedianViews = baselineEntries
+        ? computeChannelBaselineMedianViews(baselineEntries, { excludeVideoId: v.video_id })
+        : null;
+      const metrics = computeOutlierRank({ ...v, subscribers, channelBaselineViews: channelMedianViews });
       return {
         ...v,
         subscribers,
+        channel_median_views: metrics.channelMedianViews,
+        outlier_basis: metrics.outlierBasis,
+        subscriber_outlier_ratio: metrics.subscriberOutlierRatio,
         outlier_ratio: metrics.outlierRatio,
         engagement_pct: metrics.engagementPct,
         outlier_score: metrics.score,
+      };
+    });
+
+    // 3c) Cross-Channel Trendjacking Wave Detection (>=2 distinct channels succeeding with the same concept cluster!)
+    const waveReport = detectCrossChannelTrendWaves(prelimRanked);
+    const ranked = prelimRanked.map((v) => {
+      const wave = waveReport.byVideoId.get(v.video_id) || null;
+      return {
+        ...v,
+        trend_wave: wave,
+        outlier_score: Number((v.outlier_score + (wave?.wave_score_boost || 0)).toFixed(2)),
       };
     }).sort((a, b) => b.outlier_score - a.outlier_score);
 
@@ -373,9 +455,13 @@ export async function runDailyCompetitorVideoScout(db, env, {
         title: target.title,
         views: target.views,
         subscribers: target.subscribers,
+        channel_median_views: target.channel_median_views || null,
+        outlier_basis: target.outlier_basis || 'subscriber_fallback',
+        subscriber_outlier_ratio: target.subscriber_outlier_ratio ?? target.outlier_ratio,
         outlier_ratio: target.outlier_ratio,
         engagement_pct: target.engagement_pct,
         outlier_score: target.outlier_score,
+        trend_wave: target.trend_wave || null,
         viewing_mode: analysis.viewing_mode,
         model_used: analysis.model_used,
         hook_secret_ar: analysis.hook_secret_ar,
@@ -427,6 +513,8 @@ export async function runDailyCompetitorVideoScout(db, env, {
       excluded_seen_14d: ranked.length - unseenRanked.length,
       secrets_persisted: persistedIds.length,
       signal_ids: persistedIds,
+      trend_waves_detected: waveReport.waves.length,
+      trend_waves: waveReport.waves,
       egypt_popular_titles: egyptPopularTitles,
       dissected: dissectedSummaries,
       cost_usd: 0,
@@ -477,6 +565,9 @@ export async function loadLatestMarwanCompetitorBrief(db, { channelId = 'tamanin
         id: r.id,
         title: String(p.title || '').slice(0, 80),
         outlier_ratio: p.outlier_ratio,
+        outlier_basis: p.outlier_basis || 'subscriber_fallback',
+        channel_median_views: p.channel_median_views || null,
+        trend_wave: p.trend_wave || null,
         viewing_mode: p.viewing_mode,
         hook_secret_ar: p.hook_secret_ar || '',
         visual_and_design_secret_ar: p.visual_and_design_secret_ar || '',

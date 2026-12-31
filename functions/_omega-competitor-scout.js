@@ -5,7 +5,10 @@
 
 export {
   selectDailyScoutQueries,
+  deriveUploadsPlaylistId,
+  computeChannelBaselineMedianViews,
   computeOutlierRank,
+  detectCrossChannelTrendWaves,
   extractNormalizedArabicTokens,
   isCompetitorVideoEligibleForChannel,
 } from "./_domain/analytics/competitor-scout-policies.js";

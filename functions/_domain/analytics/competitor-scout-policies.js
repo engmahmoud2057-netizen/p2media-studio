@@ -86,15 +86,86 @@ export function isCompetitorVideoEligibleForChannel(video, { channelId = 'tamani
   return { eligible: true, reason: 'ELIGIBLE' };
 }
 
+/**
+ * Derive a YouTube channel's deterministic Uploads Playlist ID (`UC...` -> `UU...`)
+ * so baseline views cost 1 quota unit (`playlistItems.list`) instead of 100 (`search.list`)!
+ */
+export function deriveUploadsPlaylistId(channelId = '', explicitUploadsPlaylistId = '') {
+  const explicit = String(explicitUploadsPlaylistId || '').trim();
+  if (/^UU[A-Za-z0-9_-]{10,}$/.test(explicit)) return explicit;
+  const cid = String(channelId || '').trim();
+  if (/^UC[A-Za-z0-9_-]{10,}$/.test(cid)) return `UU${cid.slice(2)}`;
+  return '';
+}
+
+/**
+ * Compute statistical MEDIAN (never mean!) of a channel's recent upload views.
+ * Excludes the candidate breakout video itself when >= 4 recent items are available
+ * so a breakout hit never inflates its own baseline.
+ */
+export function computeChannelBaselineMedianViews(recentItems = [], { excludeVideoId = '' } = {}) {
+  const list = Array.isArray(recentItems) ? recentItems : [];
+  const exId = String(excludeVideoId || '').trim();
+  const normalizeEntry = (entry) => {
+    if (typeof entry === 'number') return { id: '', views: entry };
+    if (entry && typeof entry === 'object') {
+      return {
+        id: String(entry.video_id || entry.id || '').trim(),
+        views: Number(entry.views ?? entry.viewCount ?? NaN),
+      };
+    }
+    return { id: '', views: Number(entry) };
+  };
+  const validAll = list
+    .map(normalizeEntry)
+    .filter((e) => Number.isFinite(e.views) && e.views >= 0);
+  if (validAll.length < 3) return null;
+
+  const withoutTarget = (exId && validAll.length >= 4)
+    ? validAll.filter((e) => e.id !== exId)
+    : validAll;
+  const sample = (withoutTarget.length >= 3 ? withoutTarget : validAll)
+    .map((e) => e.views)
+    .sort((a, b) => a - b);
+
+  const mid = Math.floor(sample.length / 2);
+  const medianRaw = sample.length % 2 === 1
+    ? sample[mid]
+    : (sample[mid - 1] + sample[mid]) / 2;
+  return Math.max(100, Math.round(medianRaw));
+}
+
 export function computeOutlierRank(video) {
   const views = Math.max(0, Number(video?.views || 0));
   const subs = Math.max(500, Number(video?.subscribers || 500));
   const likes = Math.max(0, Number(video?.likes || 0));
   const comments = Math.max(0, Number(video?.comments || 0));
-  const outlierRatio = Number((views / subs).toFixed(2));
+  const baselineMedian = Number(video?.channelBaselineViews ?? video?.channel_median_views ?? 0);
+  const hasTrueMedian = Number.isFinite(baselineMedian) && baselineMedian > 0;
+  const subscriberOutlierRatio = Number((views / subs).toFixed(2));
+  const outlierRatio = hasTrueMedian
+    ? Number((views / Math.max(100, baselineMedian)).toFixed(2))
+    : subscriberOutlierRatio;
+  const outlierBasis = hasTrueMedian ? 'channel_median_views' : 'subscriber_fallback';
   const engagementPct = Number((((likes + comments * 3) / Math.max(1, views)) * 100).toFixed(2));
-  const score = Number((Math.min(25, outlierRatio) * 3.2 + Math.min(20, engagementPct) * 1.5 + Math.log10(Math.max(10, views)) * 4).toFixed(2));
-  return { outlierRatio, engagementPct, score };
+  // Preserve exact legacy linear curve <= 25x while adding logarithmic headroom for 50x-300x true outliers!
+  const superOutlierBonus = (hasTrueMedian && outlierRatio > 25)
+    ? Math.min(28, Math.log10(outlierRatio / 25 + 1) * 18)
+    : 0;
+  const score = Number((
+    Math.min(25, outlierRatio) * 3.2
+    + superOutlierBonus
+    + Math.min(20, engagementPct) * 1.5
+    + Math.log10(Math.max(10, views)) * 4
+  ).toFixed(2));
+  return {
+    outlierRatio,
+    outlierBasis,
+    channelMedianViews: hasTrueMedian ? Math.round(baselineMedian) : null,
+    subscriberOutlierRatio,
+    engagementPct,
+    score,
+  };
 }
 
 
@@ -221,6 +292,116 @@ export function buildCompetitorSeoDigest(items = [], { liveAutocomplete = [] } =
   };
 }
 
+const GENERIC_WAVE_NOISE_TOKENS = new Set([
+  'shorts', 'short', 'viral', 'video', 'videos', 'trending', 'trend', 'story', 'stories',
+  'facts', 'fact', 'explained', 'explain', 'secret', 'secrets', 'amazing', 'mind', 'blowing',
+  'truth', 'real', 'life', 'people', 'world', 'today', 'egypt', 'arabic',
+  'مصر', 'مصري', 'مصريه', 'الشارع', 'المصري', 'رزق', 'الرزق', 'صبر', 'الصبر',
+  'طمانينه', 'مساحه', 'قلب', 'قلبك', 'ربنا', 'الله', 'سبحان', 'شورتس', 'مؤثر', 'مؤثره',
+  'حقيقه', 'معلومه', 'معلومات', 'غريب', 'غريبه', 'اسرار', 'سر', 'عبره', 'حكمه',
+]);
+
+function extractWaveConceptTokens(video = {}) {
+  const tagText = Array.isArray(video.competitor_tags) ? video.competitor_tags.slice(0, 6).join(' ') : '';
+  const hashText = Array.isArray(video.competitor_hashtags)
+    ? video.competitor_hashtags.slice(0, 5).map((h) => String(h || '').replace(/^#/, '')).join(' ')
+    : '';
+  const raw = `${video.title || ''} ${tagText} ${hashText}`;
+  const arTokens = extractNormalizedArabicTokens(raw).filter((t) => !GENERIC_WAVE_NOISE_TOKENS.has(t));
+  const enTokens = (raw.toLowerCase().match(/[a-z]{4,}/g) || [])
+    .filter((w) => !GENERIC_WAVE_NOISE_TOKENS.has(w));
+  return [...new Set([...arTokens, ...enTokens])].slice(0, 18);
+}
+
+/**
+ * Pure Cross-Channel Trendjacking Wave Detector (vidIQ / YouTube Insights Multi-Channel Breakout Signal).
+ * Detects when >= 2 DISTINCT channels succeed simultaneously with the same concrete concept cluster:
+ *   - 2..5 distinct channels -> `TRENDJACK_HOT` (high priority: enter with a fresh value-add angle NOW!)
+ *   - >= 6 distinct channels -> `SATURATING_FAST` (caution: pivot to a contrarian/deeper angle!)
+ */
+export function detectCrossChannelTrendWaves(videos = []) {
+  const list = (Array.isArray(videos) ? videos : []).filter((v) => (
+    v && v.video_id && (Number(v.outlier_ratio || 0) >= 1.5 || Number(v.views || 0) >= 15000)
+  ));
+  if (list.length < 2) return { waves: [], byVideoId: new Map() };
+
+  const tokenized = list.map((v) => ({
+    video: v,
+    channelKey: String(v.channel_id || v.channel_title || v.video_id).trim(),
+    tokens: extractWaveConceptTokens(v),
+  })).filter((x) => x.tokens.length >= 2);
+
+  // Pairwise clustering across DISTINCT channels sharing >= 2 concrete concept tokens
+  const rawClusters = [];
+  for (let i = 0; i < tokenized.length; i += 1) {
+    const a = tokenized[i];
+    const setA = new Set(a.tokens);
+    const members = [a];
+    const channels = new Set([a.channelKey]);
+    const sharedCounter = new Map();
+
+    for (let j = 0; j < tokenized.length; j += 1) {
+      if (i === j) continue;
+      const b = tokenized[j];
+      if (channels.has(b.channelKey)) continue;
+      const shared = b.tokens.filter((t) => setA.has(t));
+      if (shared.length >= 2) {
+        members.push(b);
+        channels.add(b.channelKey);
+        for (const t of shared) sharedCounter.set(t, (sharedCounter.get(t) || 0) + 1);
+      }
+    }
+
+    if (channels.size >= 2) {
+      const topConcepts = [...sharedCounter.entries()]
+        .sort((x, y) => y[1] - x[1])
+        .slice(0, 4)
+        .map(([tok]) => tok);
+      rawClusters.push({
+        concepts: topConcepts,
+        concept_key: [...topConcepts].sort().join('+'),
+        members,
+        distinct_channels_count: channels.size,
+      });
+    }
+  }
+
+  // Deduplicate overlapping clusters, keeping strongest distinct-channel wave first
+  rawClusters.sort((a, b) => b.distinct_channels_count - a.distinct_channels_count || b.members.length - a.members.length);
+  const waves = [];
+  const byVideoId = new Map();
+  const seenClusterKeys = new Set();
+
+  for (const cl of rawClusters) {
+    if (!cl.concept_key || seenClusterKeys.has(cl.concept_key)) continue;
+    seenClusterKeys.add(cl.concept_key);
+    const ratios = cl.members.map((m) => Number(m.video.outlier_ratio || 0));
+    const maxOutlierRatio = Number(Math.max(0, ...ratios).toFixed(2));
+    const waveStatus = cl.distinct_channels_count >= 6 ? 'SATURATING_FAST' : 'TRENDJACK_HOT';
+    const waveScoreBoost = waveStatus === 'TRENDJACK_HOT'
+      ? Math.min(24, 10 + cl.distinct_channels_count * 3 + (maxOutlierRatio >= 20 ? 4 : 0))
+      : 4;
+    const channelTitles = [...new Set(cl.members.map((m) => String(m.video.channel_title || '').trim()).filter(Boolean))].slice(0, 5);
+    const videoIds = cl.members.map((m) => m.video.video_id);
+
+    const waveObj = {
+      wave_status: waveStatus,
+      distinct_channels_count: cl.distinct_channels_count,
+      shared_concepts: cl.concepts,
+      channel_titles: channelTitles,
+      video_ids: videoIds,
+      max_outlier_ratio: maxOutlierRatio,
+      wave_score_boost: waveScoreBoost,
+    };
+    waves.push(waveObj);
+    for (const vid of videoIds) {
+      if (!byVideoId.has(vid)) byVideoId.set(vid, waveObj);
+    }
+  }
+
+  return { waves: waves.slice(0, 5), byVideoId };
+}
+
 /**
  * Fair-Budget Pure Formatter for Marwan (AGT-02) Competitor Brief (Zero-Truncation Guarantee).
  * Allocates a guaranteed per-video character budget BEFORE joining so Video #1 can NEVER starve
@@ -242,7 +423,12 @@ export function formatMarwanCompetitorBrief(items = [], { maxChars = 960 } = {})
 
   const formattedLines = list.map((it, idx) => {
     const ratio = Number.isFinite(Number(it.outlier_ratio)) ? `${Number(it.outlier_ratio)}x` : '?x';
-    const prefix = `${idx + 1}) [${it.id || 'CMP'} | ${ratio}]`;
+    const waveTag = it.trend_wave?.distinct_channels_count >= 2
+      ? (it.trend_wave.wave_status === 'SATURATING_FAST'
+          ? ` | ⚠️متشبع ${it.trend_wave.distinct_channels_count}ق`
+          : ` | 🔥موجة ${it.trend_wave.distinct_channels_count}ق`)
+      : '';
+    const prefix = `${idx + 1}) [${it.id || 'CMP'} | ${ratio}${waveTag}]`;
     const bodyBudget = Math.max(80, perItemBudget - prefix.length - 1);
     const hasVoice = Boolean(it.voice_and_delivery_secret_ar || it.pacing_and_twist_ar);
     const seoRaw = it.seo_and_title_secret_ar
