@@ -269,6 +269,7 @@ export async function runMiniLongformCouncil(env, {
   todaySiblings = [],
   priorNotes = [],
   engineMenuAr = '',
+  savedPitchesCheckpoint = null,
   fetchImpl = null,
 } = {}) {
   const radarBlock = marwanLongformBrief?.brief_ar
@@ -319,32 +320,40 @@ ${siblingBlock}${notesBlock}
   ]
 }`;
 
-  const pitchRes = await callGeminiCreator(env, pitchPrompt, {
-    ...(fetchImpl ? { fetchImpl } : {}),
-    db,
-    channelId,
-    employeeId: 'AGT-01',
-    capability: 'longform_mini_council_pitch',
-    checkpointOnDualFailure: false,
-    temperature: 0.78,
-    jsonMode: true,
-    thinkingLevel: 'low',
-    maxTokens: 3200,
-    preferredModels: CREATIVE_WRITER_MODELS,
-    forbidGroq: true,
-  });
+  let norm = null;
+  let pitchModelUsed = '';
+  if (Array.isArray(savedPitchesCheckpoint?.pitches) && savedPitchesCheckpoint.pitches.length >= 2) {
+    norm = { ok: true, pitches: savedPitchesCheckpoint.pitches };
+    pitchModelUsed = String(savedPitchesCheckpoint.pitch_model || 'checkpoint_resumed');
+  } else {
+    const pitchRes = await callGeminiCreator(env, pitchPrompt, {
+      ...(fetchImpl ? { fetchImpl } : {}),
+      db,
+      channelId,
+      employeeId: 'AGT-01',
+      capability: 'longform_mini_council_pitch',
+      checkpointOnDualFailure: false,
+      temperature: 0.78,
+      jsonMode: true,
+      thinkingLevel: 'low',
+      maxTokens: 3200,
+      preferredModels: CREATIVE_WRITER_MODELS,
+      forbidGroq: true,
+    });
 
-  const pitchParsed = extractJsonSafe(pitchRes?.text);
-  const norm = normalizeMiniLongformPitches(pitchParsed);
-  if (!pitchRes?.model || !norm.ok) {
-    return {
-      ok: false,
-      approved: false,
-      stage: 'pitch',
-      code: pitchRes?.model ? norm.reason : 'MINI_COUNCIL_PITCH_LLM_FAILED',
-      retryable: true,
-      notes_ar: ['تعذر توليد 3 أفكار وثائقية متميزة من المجلس المصغّر.'],
-    };
+    const pitchParsed = extractJsonSafe(pitchRes?.text);
+    norm = normalizeMiniLongformPitches(pitchParsed);
+    if (!pitchRes?.model || !norm.ok) {
+      return {
+        ok: false,
+        approved: false,
+        stage: 'pitch',
+        code: pitchRes?.model ? norm.reason : 'MINI_COUNCIL_PITCH_LLM_FAILED',
+        retryable: true,
+        notes_ar: ['تعذر توليد 3 أفكار وثائقية متميزة من المجلس المصغّر.'],
+      };
+    }
+    pitchModelUsed = String(pitchRes.model);
   }
 
   // Stage 1B — Independent Adversarial Critique & Binding Veto by Khalid (AGT-14)
@@ -413,6 +422,7 @@ ${JSON.stringify(norm.pitches, null, 2)}
       code: 'KHALID_CRITIQUE_LLM_FAILED',
       retryable: true,
       pitches: norm.pitches,
+      pitch_model: pitchModelUsed,
       notes_ar: ['تعذر استلام حكم خالد (AGT-14) المستقل بسبب عطل مزود مؤقت.'],
     };
   }
@@ -426,7 +436,7 @@ ${JSON.stringify(norm.pitches, null, 2)}
     ok: true,
     ...adjudicated,
     pitches_considered: norm.pitches,
-    pitch_model: pitchRes.model,
+    pitch_model: pitchModelUsed,
     khalid_model: khalidRes.model,
     longform_signal_ids: marwanLongformBrief?.signal_ids || [],
   };
@@ -692,14 +702,18 @@ export async function releaseDailyLongformEpisode(rawEnv, {
         todaySiblings,
         priorNotes: prior.notes || [],
         engineMenuAr: unifiedContract.directive_ar,
+        savedPitchesCheckpoint: prior.pitches_checkpoint || null,
         fetchImpl,
       });
       if (!mcRes.approved) {
         const isVetoRevision = ['KHALID_LONGFORM_VETO_ALL', 'KHALID_OR_DETERMINISTIC_ALL_REJECTED', 'INSUFFICIENT_DISTINCT_DOCUMENTARY_PITCHES'].includes(mcRes.code);
+        const preservePitchesCheckpoint = (mcRes.code === 'KHALID_CRITIQUE_LLM_FAILED' && Array.isArray(mcRes.pitches) && mcRes.pitches.length >= 2)
+          ? { pitches: mcRes.pitches, pitch_model: mcRes.pitch_model || '' }
+          : null;
         return await deferLongform(mcRes.code || 'MINI_COUNCIL_FAILED', {
           isContentRevision: isVetoRevision,
           extraNote: (mcRes.notes_ar || []).join(' | '),
-          statePatch: { mini_council: null },
+          statePatch: { mini_council: null, pitches_checkpoint: preservePitchesCheckpoint },
         });
       }
       miniCouncil = {
@@ -722,7 +736,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
         `UPDATE omega_idempotency_keys SET response_json = ?, updated_at = ?
           WHERE idempotency_key = ? AND correlation_id = ?`
       ).bind(
-        JSON.stringify({ ...prior, slot: 'longform_daily', attempts: prevAttempts + 1, mini_council: miniCouncil }),
+        JSON.stringify({ ...prior, slot: 'longform_daily', attempts: prevAttempts + 1, mini_council: miniCouncil, pitches_checkpoint: null }),
         new Date().toISOString(),
         releaseKey,
         corr,

@@ -64,6 +64,7 @@ import {
   utcDateKey,
   sharedPublicOperationsToken,
   sharedSandBaseOpsEnabled,
+  STUDIO_FALLBACK_CAPABILITY_SET,
   computePaidProbeTimeoutMs,
 } from "../../_domain/provider/dual-routing-policies.js";
 import { parseQualifiedGeminiModels } from "../../_infrastructure/providers/provider-runtime-helpers.js";
@@ -286,24 +287,28 @@ export async function executeDualReasoning(db, env = {}, {
   let deepseekEscalationReason = null;
   const activeDsProviderForFirst = resolveDeepSeekProvider(env);
   async function studioFallback(dsResult) {
-    if (['production_workday_episode_release','production_workday_episode_review','longform_mini_council_pitch','longform_mini_council_khalid_veto'].includes(capability)
-        && cleanChannel==='tamanina_space'
+    if (STUDIO_FALLBACK_CAPABILITY_SET.has(capability)
+        && (cleanChannel === 'tamanina_space' || capability.startsWith('longform_mini_council_'))
         && (!dsResult?.provider || dsResult?.provider==='sandbase_deepseek_free')
         && dsResult?.status !== 402 && dsResult?.error_code !== 'DEEPSEEK_PAID_ROUTE_BLOCKED') {
       const code = String(dsResult?.error_code || '');
+      const diag = String(dsResult?.diagnostic_code || '');
+      const errMatch = (re) => re.test(code) || re.test(diag);
       const statusOrReason = [429, 503, 504].includes(dsResult.status)
         ? dsResult.status
         : /^(?:SANDBASE|GEMINI)_HTTP_(?:429|503|504)$/.test(code)
           ? code
-          : (code === 'DEEPSEEK_COOLDOWN_ACTIVE' || /COOLDOWN/i.test(code))
-            ? 'SANDBASE_COOLDOWN_FAST_FAILOVER'
-            : (code === 'GEMINI_VISION_SOFT_RESERVE_PROTECTED' || code === 'SANDBASE_SKIPPED_RESERVE_BUDGET')
-              ? code
-              : (code === 'DUAL_PROVIDERS_UNAVAILABLE')
-                ? 'SANDBASE_HTTP_503'
-                : (/TIMEOUT|ABORT/i.test(code) || code === 'SANDBASE_REQUEST_ERROR')
-                  ? code
-                  : null;
+          : /^(?:SANDBASE|GEMINI)_HTTP_(?:429|503|504)$/.test(diag)
+            ? diag
+            : (code === 'DEEPSEEK_COOLDOWN_ACTIVE' || errMatch(/COOLDOWN/i))
+              ? 'SANDBASE_COOLDOWN_FAST_FAILOVER'
+              : (code === 'GEMINI_VISION_SOFT_RESERVE_PROTECTED' || code === 'SANDBASE_SKIPPED_RESERVE_BUDGET')
+                ? code
+                : (code === 'DUAL_PROVIDERS_UNAVAILABLE')
+                  ? 'SANDBASE_HTTP_503'
+                  : (errMatch(/TIMEOUT|ABORT/i) || code === 'SANDBASE_REQUEST_ERROR' || diag === 'SANDBASE_REQUEST_ERROR')
+                    ? (code || diag)
+                    : null;
       if (!statusOrReason) return null;
       // Founder-mandated ordering: SandBase DeepSeek V4.1 Paid (~$0.002-$0.004, hard $0.20/day D1 cap)
       // -> Google Gemini Backup (gemini-4-hydrogen -> 3.8/3.6/3.7, $0.00) -> (Workers AI only if non-strict).
@@ -425,6 +430,7 @@ export async function executeDualReasoning(db, env = {}, {
           capability,
           maxTokens: capability === 'production_workday_episode_release' ? 4096 : 3072,
           jsonMode,
+          skipGeminiReserve: true,
           fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
         }).catch(() => null);
         if (orBackup?.ok && orBackup.text) {
@@ -474,7 +480,7 @@ export async function executeDualReasoning(db, env = {}, {
     && hasDsKeyForFirst
   ) {
     const dsHealthFirst = await getProviderHealth(db, 'deepseek_free');
-    const isStudioTierFirst = ['production_workday_episode_release', 'production_workday_episode_review', 'longform_mini_council_pitch', 'longform_mini_council_khalid_veto'].includes(capability) && cleanChannel === 'tamanina_space';
+    const isStudioTierFirst = STUDIO_FALLBACK_CAPABILITY_SET.has(capability) && (cleanChannel === 'tamanina_space' || capability.startsWith('longform_mini_council_'));
     const hasStudioReserveBackup = Boolean(
       String(env?.OPENROUTER_API_KEY || '').trim()
       || String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim()

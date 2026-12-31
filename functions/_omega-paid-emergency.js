@@ -34,6 +34,8 @@ export const EMERGENCY_ALLOWED_CAPABILITIES = new Set([
   'live_workday_task',
   'production_workday_episode_release',
   'production_workday_episode_review',
+  'longform_mini_council_pitch',
+  'longform_mini_council_khalid_veto',
   'studio_final_av_qa',
 ]);
 

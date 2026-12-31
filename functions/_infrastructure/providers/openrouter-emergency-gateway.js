@@ -37,6 +37,7 @@ export async function callOpenRouterEmergency(db, env, {
   maxTokens = 4096,
   temperature = 0.3,
   jsonMode = false,
+  skipGeminiReserve = false,
   transformTextFn = null,
   validateTextFn = null,
   fetchImpl = null,
@@ -73,7 +74,7 @@ export async function callOpenRouterEmergency(db, env, {
 
   const liveCtx = requestContext();
   const hasBackupGemini = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
-  const reserveMs = hasBackupGemini ? 22000 : 4000;
+  const reserveMs = (hasBackupGemini && !skipGeminiReserve) ? 22000 : 4000;
   const fetchFn = (fetchImpl && !fetchImpl.__isStudioFreeTransport) ? fetchImpl : globalThis.fetch;
 
   const messages = [];

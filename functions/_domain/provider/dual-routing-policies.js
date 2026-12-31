@@ -322,10 +322,19 @@ export const PRIVATE_TELEGRAM_CAPABILITIES = Object.freeze([
   'telegram_executive_reasoning',
 ]);
 const PRIVATE_TELEGRAM_CAPABILITY_SET = new Set(PRIVATE_TELEGRAM_CAPABILITIES);
+export const STUDIO_FALLBACK_CAPABILITIES = Object.freeze([
+  'production_workday_episode_release',
+  'production_workday_episode_review',
+  'longform_mini_council_pitch',
+  'longform_mini_council_khalid_veto',
+]);
+export const STUDIO_FALLBACK_CAPABILITY_SET = new Set(STUDIO_FALLBACK_CAPABILITIES);
 export const PACED_WORKDAY_CAPABILITIES = Object.freeze([
   'live_workday_council',
   'live_workday_task',
   'live_workday_worker',
+  'longform_mini_council_pitch',
+  'longform_mini_council_khalid_veto',
 ]);
 const PACED_WORKDAY_CAPABILITY_SET = new Set(PACED_WORKDAY_CAPABILITIES);
 const FAST_BACKUP_GEMINI_MODELS = Object.freeze([

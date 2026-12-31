@@ -962,3 +962,134 @@ test('Dec 22 Telegram script inspection: inspect_episode_script returns verbatim
   assert.match(res.data.episodes[0].why_chosen_ar, /احتياج الجمهور/);
   assert.ok(JSON.stringify(res.data).length < 3200, 'script payload must stay cleanly below synthesis TOTAL_CAP=3200');
 });
+
+test('Dec 31 Long-Form Failover Stability: Mini Council joins capped paid emergency + fast paced Flash + OpenRouter skipGeminiReserve unlock + Stage 1A checkpoint', async () => {
+  const { planBackupGeminiEmergencyAttempts } = await import('../functions/_domain/provider/dual-routing-policies.js');
+  const { callOpenRouterEmergency } = await import('../functions/_infrastructure/providers/openrouter-emergency-gateway.js');
+  const { measuredRequest, requestContext } = await import('../functions/_studio-transport.js');
+  const { runMiniLongformCouncil } = await import('../functions/_application/media/release-longform-episode-use-case.js');
+
+  // 1) Long-Form Mini Council Pitch & Khalid Veto inherit the exact same capped Paid Emergency allow-list (inside $0.20/day D1 cap)
+  assert.equal(isEmergencyPaidEnabled(makeProdEnv(), { capability: 'longform_mini_council_pitch', channelId: 'tamanina_space' }), true);
+  assert.equal(isEmergencyPaidEnabled(makeProdEnv(), { capability: 'longform_mini_council_khalid_veto', channelId: 'tamanina_space' }), true);
+  assert.equal(isEmergencyPaidEnabled(makeProdEnv({ P2MEDIA_PREVIEW_ISOLATED: 'true' }), { capability: 'longform_mini_council_pitch', channelId: 'tamanina_space' }), false);
+  assert.equal(isEmergencyPaidEnabled(makeProdEnv(), { capability: 'longform_mini_council_pitch', channelId: 'zozo_crew' }), false);
+
+  // 2) Backup Gemini pacing routes Long-Form Mini Council through fast interleaved k1/k2 Flash (zero slow thinking overhead)
+  const lfPlan = planBackupGeminiEmergencyAttempts({
+    capability: 'longform_mini_council_pitch',
+    budgetLeftMs: 75000,
+    strictStrongOnly: true,
+    backupKeyCount: 2,
+  });
+  assert.equal(lfPlan.mode, 'workday_paced');
+  assert.equal(lfPlan.attempts[0].model, 'gemini-3.8-flash');
+  assert.equal(lfPlan.attempts[1].keyIndex, 1);
+  assert.equal(lfPlan.shouldUseThinking('gemini-3.8-flash', 75000), false);
+  assert.ok(lfPlan.computeAttemptTimeoutMs(75000, 'gemini-3.8-flash') <= 20000);
+
+  // 3) OpenRouter skipGeminiReserve=true unlocks remaining Worker budget when running AFTER Gemini Backup already finished
+  const tightStart = Date.now() - 83000; // ~18.5s remaining before 101.5s budget ceiling (< 22s Gemini reserve!)
+  let orCalls = 0;
+  const mockOrFetch = async (_url, init) => {
+    orCalls += 1;
+    const b = JSON.parse(init.body);
+    return Response.json({
+      id: 'gen-or-after-gem-ok',
+      model: b.model,
+      choices: [{ message: { content: '{"ok":true,"note":"تم الإنقاذ بنجاح"}' } }],
+      usage: { prompt_tokens: 80, completion_tokens: 30, total_tokens: 110, cost: 0 },
+    });
+  };
+  const envWithBoth = {
+    P2MEDIA_RUNTIME_ENV: 'production',
+    DB: { prepare: () => ({ bind: () => ({ first: async () => null, run: async () => ({ success: true }) }), first: async () => null, run: async () => ({ success: true }) }) },
+    OPENROUTER_API_KEY: 'sk-or-v1-test-key-000000000',
+    GEMINI_API_KEY_BACKUP: 'AIzaTestBackupKey',
+  };
+  const skippedRes = await measuredRequest(envWithBoth, () => {
+    requestContext().start = tightStart;
+    return callOpenRouterEmergency(null, envWithBoth, {
+      prompt: 'اختبار حجز 22 ثانية',
+      jsonMode: true,
+      skipGeminiReserve: false,
+      fetchImpl: mockOrFetch,
+    });
+  });
+  assert.equal(skippedRes, null, 'Default skipGeminiReserve=false must still reserve 22s for Gemini Backup');
+  assert.equal(orCalls, 0);
+
+  const unlockedRes = await measuredRequest(envWithBoth, () => {
+    requestContext().start = tightStart;
+    return callOpenRouterEmergency(null, envWithBoth, {
+      prompt: 'اختبار فك الحجز بعد جيميناي',
+      jsonMode: true,
+      skipGeminiReserve: true,
+      fetchImpl: mockOrFetch,
+    });
+  });
+  assert.equal(unlockedRes?.ok, true, 'skipGeminiReserve=true must execute cleanly after Gemini Backup already finished');
+  assert.equal(orCalls, 1);
+
+  // 4) Stage 1A pitches_checkpoint resumes directly at Stage 1B (Khalid) with 0 Stage 1A LLM calls
+  const savedPitches = [
+    {
+      title_ar: 'الليلة التي غيّرت خريطة الطريق كله',
+      topic_ar: 'رحلة تخطيط وتوكل عملية في السيرة',
+      hook_ar: 'لماذا اتجه القافلة جنوباً حين كان الهدف شمالاً؟',
+      why_longform_not_stretched_short_ar: 'قوس سردي من 6 محطات مترابطة يستحق 7 دقائق كاملة.',
+      chapter_outline_ar: ['الفصل 1', 'الفصل 2', 'الفصل 3', 'الفصل 4', 'الفصل 5', 'الفصل 6'],
+      visual_angle_ar: 'خرائط تضاريس ومشاهد ليلية سينمائية',
+      recommended_engine: 'engine_athar_cinema',
+    },
+    {
+      title_ar: 'كيف تصنع الطمأنينة في قلب الضجيج اليومي',
+      topic_ar: 'تجربة عملية لهدوء النفس في شوارع القاهرة',
+      hook_ar: 'في وسط الزحام، لحظة صمت واحدة بتكشف الحقيقة.',
+      why_longform_not_stretched_short_ar: 'تحليل عملي متعدد الفصول.',
+      chapter_outline_ar: ['الفصل 1', 'الفصل 2', 'الفصل 3', 'الفصل 4', 'الفصل 5', 'الفصل 6'],
+      visual_angle_ar: 'لقطات مدينة حقيقية وإضاءة فجر',
+      recommended_engine: 'engine_d_hybrid',
+    },
+  ];
+  const khalidFetchCalls = [];
+  const resFromCheckpoint = await runMiniLongformCouncil(
+    { GEMINI_API_KEY: 'AIzaTestDirectKey', P2MEDIA_RUNTIME_ENV: 'test', P2MEDIA_DUAL_INTELLIGENCE_MODE: 'off' },
+    {
+      db: null,
+      channelId: 'tamanina_space',
+      chRow: { id: 'tamanina_space', name: 'مساحة طمأنينة' },
+      lfPolicy: { chapters_min: 6, chapters_max: 8 },
+      missionDirectiveAr: 'هدف القناة: حسنات وطمأنينة',
+      recentTitles: [],
+      savedPitchesCheckpoint: { pitches: savedPitches, pitch_model: 'deepseek/deepseek-v4.1-flash' },
+      fetchImpl: async (url) => {
+        khalidFetchCalls.push(String(url));
+        return Response.json({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  verdict: 'SELECT',
+                  winning_index: 0,
+                  winning_score: 91,
+                  summary_ar: 'الفكرة الأولى أعمق وتستحق 7 دقائق حقيقية.',
+                  pitch_audits: [
+                    { pitch_index: 0, score: 91, decision: 'SELECT', is_stretched_short: false, is_preachy_or_boring: false, critique_ar: 'قوية ومشوقة' },
+                    { pitch_index: 1, score: 74, decision: 'VETO', is_stretched_short: false, is_preachy_or_boring: false, critique_ar: 'أقل عمقاً' },
+                  ],
+                  vetoed_reasons_ar: ['الفكرة الثانية أقل عمقاً'],
+                  required_structural_fixes_ar: [],
+                }),
+              }],
+            },
+          }],
+        });
+      },
+    },
+  );
+  assert.equal(resFromCheckpoint.ok, true);
+  assert.equal(resFromCheckpoint.approved, true);
+  assert.equal(resFromCheckpoint.pitch_model, 'deepseek/deepseek-v4.1-flash');
+  assert.equal(khalidFetchCalls.length, 1, 'Resuming from Stage 1A checkpoint must make ONLY 1 LLM call (Stage 1B Khalid), never re-running Stage 1A');
+});
