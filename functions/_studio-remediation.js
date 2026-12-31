@@ -37,8 +37,7 @@ function effectiveRevisionAttempts(record) {
 
 export function revisionCode(result) {
   if (result?.error?.terminal || effectiveRevisionAttempts(result) >= MAX_REVISIONS) return null;
-  if (result?.code === 'ANTI_REPETITION_BLOCKED'
-      && result.reasons?.some(r => /^REPEATED_(?:VERSE|TOPIC)_(?:14|30)D:/.test(r))) return result.code;
+  if (result?.code === 'ANTI_REPETITION_BLOCKED') return result.code;
   if (['COUNCIL_AYAH_LOCK','REJECT_IDEA','STUDIO_STEP_INTERRUPTED','MISSING_SURAH_AYAH_REF','VERSE_MODE_CONFLICT','UNVERIFIED_RECITATION','AGT07_REVISION_REQUIRED','SHARIA_REVIEW_REJECTED'].includes(result?.code)) return result.code;
   return null;
 }

@@ -416,7 +416,21 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     ).bind(releaseKey).first().catch(() => null);
 
     const prior = extractJsonSafe(existingClaim?.response_json) || {};
-    if (prior.code==='REJECT_IDEA'||prior.initial_rejection?.code==='REJECT_IDEA') replacement=true;
+    const khalidReview = mtgDec?.council_context?.khalid_critic_review || null;
+    const unappliedKhalidSlotVeto = Boolean(
+      !extra
+      && khalidReview
+      && khalidReview.approved === false
+      && !khalidReview.skipped
+      && khalidReview.revised_applied !== true
+      && ['REVISE', 'REJECT', 'REJECT_IDEA'].includes(String(khalidReview[`${slot}_verdict`] || 'REVISE').toUpperCase())
+    );
+    const priorWasTopicRepetition = [prior.code, prior.initial_rejection?.code].includes('ANTI_REPETITION_BLOCKED')
+      && [prior.reasons, prior.initial_rejection?.reasons].flat().some((r) => /^(?:REPEATED_TOPIC|DUPLICATE_)/.test(String(r || '')));
+    const priorWasHajarIdeaRepetition = [prior.code, prior.initial_rejection?.code].includes('AGT07_REVISION_REQUIRED')
+      && Array.isArray(prior.notes)
+      && prior.notes.some((n) => /(?:فكرة\s+مكررة|موضوع\s+مكرر|تكرار\s+الموضوع|ابتكر[يو]?\s+فكرة\s+جديدة|استبدل[يو]?\s+الفكرة|REJECT_IDEA)/iu.test(String(n || '')));
+    if (prior.code==='REJECT_IDEA'||prior.initial_rejection?.code==='REJECT_IDEA'||unappliedKhalidSlotVeto||priorWasTopicRepetition||priorWasHajarIdeaRepetition) replacement=true;
     if(extra && replacement) {released.push({slot,rejected:true,status:'REJECT_IDEA'});continue;}
     const persistentOpts = { allowPersistentTransient: env?.P2MEDIA_RUNTIME_ENV === 'production' && env?.P2MEDIA_PERSISTENT_TASK_RETRY !== 'false' };
     const revising = canRevise && eligibleStudioRevision(existingClaim?.status,prior,slot,persistentOpts);
@@ -571,7 +585,10 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     }
     const effTopic = handoff.topic_resolution.effective_topic_ar;
     const specialistBriefAr = handoff.specialist_brief_ar;
-    const slotReviewNotes = [...new Set([...(state?.notes || reviews), ...handoff.reviewer_handoff_notes])];
+    const khalidVetoNotes = unappliedKhalidSlotVeto
+      ? [`توجيه إلزامي من الناقد خالد (AGT-14) — الفكرة الأولية («${String(originalSlot.topic_ar || '').slice(0, 80)}») مرفوضة للتكرار؛ ابتكري فكرة وموضوعاً وعنواناً جديدين تماماً بعيداً عنها: ${String(khalidReview?.critique_ar || '').slice(0, 260)} | ${String(khalidReview?.revision_guidance_ar || '').slice(0, 260)}`]
+      : [];
+    const slotReviewNotes = [...new Set([...(state?.notes || reviews), ...khalidVetoNotes, ...handoff.reviewer_handoff_notes])];
 
     // Phase 3 Genuine Autonomous Release Adjudication (never hardcode approval=true, never bypass failed/unverified mandatory reviews!)
     const preGate = evaluateAutonomousWorkdayReleaseDecision({
@@ -609,7 +626,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     const proposal = verseChoice(channelId,mtgSlot,parseValidSurahAyahRef);
     const recentRepWindow = await loadRecent14DayTopicsAndVerses(db, channelId, wdDate, { excludeMeetingId:effectiveMeetingId, forEpisodeRelease:true });
     if (!state) {
-      if (replacement) {await reject({status:'REJECT_IDEA',code:'REJECT_IDEA'});continue;}
+      if (replacement) {await reject({status:'REJECT_IDEA',code:'REJECT_IDEA'}, khalidVetoNotes);continue;}
       if (proposal.error) {
         await reject({status:proposal.error,code:proposal.error});
         continue;

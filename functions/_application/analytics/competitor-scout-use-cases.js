@@ -898,6 +898,15 @@ export async function loadLatestSalmaSelfAuditBrief(db, {
   if (!row?.payload_json) return null;
   const p = extractJsonSafe(row.payload_json);
   if (!p?.channel_proven_win_formula_ar) return null;
+  const recent48hRows = await db.prepare(
+    `SELECT title_ar FROM creator_episodes
+      WHERE channel_id = ?
+        AND publish_status NOT IN ('cancelled','qa_exhausted_escalated')
+        AND publish_status NOT LIKE 'archived%'
+        AND datetime(created_at) >= datetime('now', '-48 hours')
+      ORDER BY created_at DESC LIMIT 6`
+  ).bind(channelId).all().catch(() => ({ results: [] }));
+  const recent48hTitles = (recent48hRows?.results || []).map((r) => String(r?.title_ar || '').trim()).filter(Boolean);
   const lines = [
     `🔬 تشريح سلمى ويارا البصري لفيديوهات قناتنا نفسها (${p.viewing_mode || 'OBSERVED'} — رابح: «${String(p.winner_title_ar || p.winner_video_id).slice(0, 48)}» CTR=${p.winner_ctr_pct}%/احتفاظ=${p.winner_avg_pct_viewed}%${p.loser_video_id ? ` مقابل أضعف: «${String(p.loser_title_ar || p.loser_video_id).slice(0, 40)}» CTR=${p.loser_ctr_pct}%` : ''}):`,
     `• سر نجاح الرابح بصرياً: ${p.winner_visual_hook_secret_ar || ''}`,
@@ -905,6 +914,7 @@ export async function loadLatestSalmaSelfAuditBrief(db, {
     `• معادلة النجاح المثبتة لجمهورنا: ${p.channel_proven_win_formula_ar}`,
     p.stop_doing_immediately_ar ? `• نوقفه فوراً: ${p.stop_doing_immediately_ar}` : '',
     p.recommended_next_experiment_ar ? `• التجربة المقترحة: ${p.recommended_next_experiment_ar}` : '',
+    recent48hTitles.length ? `• أحدث حلقات آخر 48 ساعة في القناة (ممنوع تكرار عالمها أو زاويتها اليوم): ${recent48hTitles.join(' | ')}` : '',
   ].filter(Boolean);
   return {
     signal_ids: [row.id],

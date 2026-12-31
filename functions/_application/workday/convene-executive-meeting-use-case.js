@@ -314,9 +314,19 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         loadLatestKhalidRetrospectiveBrief(db, { channelId, maxChars: 700 }).catch(() => khalidRetroBrief),
       ]);
     }
+    const freshD1EpRows = (scheduled || founderFollowup)
+      ? await db.prepare(
+          `SELECT title_ar FROM creator_episodes
+            WHERE channel_id = ?
+              AND publish_status NOT IN ('cancelled','qa_exhausted_escalated')
+              AND publish_status NOT LIKE 'archived%'
+            ORDER BY created_at DESC LIMIT 12`
+        ).bind(channelId).all().catch(() => ({ results: [] }))
+      : { results: [] };
+    const freshD1Titles = (freshD1EpRows?.results || []).map((r) => String(r?.title_ar || '').trim()).filter(Boolean);
     const antiRepetitionContext = {
       google: inputs?.google, youtube: inputs?.youtube, audience:inputs?.audience,metrics:inputs?.metrics,channelFallback:inputs?.channelFallback,
-      recentTitles: Array.from(new Set([...(inputs?.rows || []).map(m=>m.published_title), ...(recent14d.last_5_published_titles || []), ...(recent14d.topics || [])])).filter(Boolean).slice(0, 15),
+      recentTitles: Array.from(new Set([...(inputs?.rows || []).map(m=>m.published_title), ...freshD1Titles, ...(recent14d.last_5_published_titles || []), ...(recent14d.topics || [])])).filter(Boolean).slice(0, 22),
       blockedVerses14d: recent14d.verses_14d || [],
       blockedVerses30d: Array.isArray(recent14d.verses_30d) ? recent14d.verses_30d : [],
       blockedSurahs14d: Array.isArray(recent14d.surahs_14d) ? recent14d.surahs_14d : [],
@@ -396,25 +406,34 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         khalidRetroBriefAr: antiRepetitionContext.khalidRetroBrief,
       }).catch(() => ({ approved: true, skipped: true }));
       const remAfterCriticMs = requestContext() ? (104000 - (Date.now() - requestContext().start)) : 60000;
-      if (khalidCriticReview && khalidCriticReview.approved === false && khalidCriticReview.revision_guidance_ar && remAfterCriticMs >= 18000) {
-        const revResult = await executePublicCouncilDecision(db, env, {
-          councilDate: cairo.date,
-          ...source.counts,
-          recoveryReceiptId,
-          founderFollowup,
-          resumeScheduledCouncil: true,
-          khalidRevisionRound: 1,
-          antiRepetitionContext: {
-            ...antiRepetitionContext,
-            khalidCriticFeedback: `${khalidCriticReview.critique_ar} | التوجيه: ${khalidCriticReview.revision_guidance_ar}`,
-          },
-        }).catch(() => null);
-        const revProposed = revResult?.ok ? parsePublicCouncilDecision(revResult, channelId) : null;
-        if (revProposed && revResult?.provider_response?.response_id) {
-          // Adopt Khalid's revised editorial proposal while keeping canonical primary Council provenance trace_id synced
-          proposed = revProposed;
-          khalidCriticReview.revised_applied = true;
-          khalidCriticReview.revision_trace_id = revResult.trace_id || null;
+      if (khalidCriticReview && khalidCriticReview.approved === false && khalidCriticReview.revision_guidance_ar) {
+        khalidCriticReview.revised_applied = false;
+        if (remAfterCriticMs >= 10000) {
+          const revResult = await executePublicCouncilDecision(db, env, {
+            councilDate: cairo.date,
+            ...source.counts,
+            recoveryReceiptId,
+            founderFollowup,
+            resumeScheduledCouncil: true,
+            khalidRevisionRound: 1,
+            preferFastBackup: Boolean(result?.failover_triggered) || remAfterCriticMs < 32000,
+            antiRepetitionContext: {
+              ...antiRepetitionContext,
+              khalidCriticFeedback: `${khalidCriticReview.critique_ar} | التوجيه: ${khalidCriticReview.revision_guidance_ar}`,
+            },
+          }).catch(() => null);
+          const revProposed = revResult?.ok ? parsePublicCouncilDecision(revResult, channelId) : null;
+          if (revProposed && revResult?.provider_response?.response_id) {
+            // Adopt Khalid's revised editorial proposal while keeping canonical primary Council provenance trace_id synced
+            proposed = revProposed;
+            khalidCriticReview.revised_applied = true;
+            khalidCriticReview.unapplied_critic_veto = false;
+            khalidCriticReview.revision_trace_id = revResult.trace_id || null;
+          } else {
+            khalidCriticReview.unapplied_critic_veto = true;
+          }
+        } else {
+          khalidCriticReview.unapplied_critic_veto = true;
         }
       }
     }

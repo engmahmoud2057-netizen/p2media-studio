@@ -63,7 +63,7 @@ import { normalizeBackupCouncilJson, publicCouncilPrompt } from "./dual-prompt-a
 import { executeDualReasoning } from "./execute-dual-reasoning-use-case.js";
 
 async function executePublicNumericTask(db, env = {}, {
-  task, founderFollowup = false, councilDate = null, recoveryReceiptId = null, resumeScheduledCouncil = false, resumeWorkdayPlanning = false, resumeWorkdayId = null, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, writerBrief = '', roleContext = null, councilMetrics = null, antiRepetitionContext = null,
+  task, founderFollowup = false, councilDate = null, recoveryReceiptId = null, resumeScheduledCouncil = false, resumeWorkdayPlanning = false, resumeWorkdayId = null, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, writerBrief = '', roleContext = null, councilMetrics = null, antiRepetitionContext = null, preferFastBackup = false,
   channelId, idempotencyKey, publicSubscribers, publicVideoCount, publicGoogleResultCount, publicYouTubeViews, correlationId,
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
@@ -474,7 +474,7 @@ async function executePublicNumericTask(db, env = {}, {
       const safeTitles = (Array.isArray(antiRepetitionContext.recentTitles) ? antiRepetitionContext.recentTitles : [])
         .map((t) => cleanPubItem(t, 75))
         .filter((t) => t && !containsCredentialPattern(t))
-        .slice(0, 15);
+        .slice(0, 22);
       const safeVerses = (Array.isArray(antiRepetitionContext.blockedVerses30d) ? antiRepetitionContext.blockedVerses30d : [])
         .map((v) => String(v || '').trim())
         .filter((v) => /^\d{1,3}:\d{1,3}$/.test(v));
@@ -758,12 +758,18 @@ async function executePublicNumericTask(db, env = {}, {
   // A new text-only turn has a separate claim and deadline. Never fall through to
   // the original provider, including when qualification or free quota is missing.
   const timeoutCode='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED';
+  const fastKhalidBackupEligible = Boolean(
+    isCouncil && preferFastBackup && khalidRevSuffix && prodBackupEnabled && canExecuteCouncilBackup && !continuation && !timeoutPrior
+  );
   let result = continuation
     ? (prodBackupEnabled && await backupProposal(timeoutCode,continuation.trace_id).catch(()=>null))
       || {ok:false,status:'WORKDAY_PROTECTED_BACKUP_UNVERIFIED',llm_calls:null}
     : timeoutPrior
     ? await backupProposal(timeoutPrior.error.classification,timeoutPrior.trace_id).catch(()=>null)
         || {ok:false,status:'COUNCIL_PROTECTED_BACKUP_UNVERIFIED',llm_calls:null}
+    : fastKhalidBackupEligible
+    ? (await backupProposal('SANDBASE_PRIOR_FAILOVER_FAST_PATH', claim.correlation_id).catch(()=>null))
+        || (single ? await withSandBaseBackoff(run, async ()=>{}, undefined, hasSpare, strictStrongOnly ? { maxAttempts: 1, minRemainingMsForRetry: 66000 } : {}) : await run(0))
     : single ? await withSandBaseBackoff(run, async ()=>{}, undefined, hasSpare, strictStrongOnly ? { maxAttempts: 2, minRemainingMsForRetry: 66000 } : {}) : await run(0);
   const workdayTimeout=liveWorkday && result?.deepseek_failure?.reconcile_before_retry
     && result.deepseek_failure.error_code==='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED'
@@ -872,11 +878,11 @@ export function executePublicTrendAnalysis(db, env = {}, { publicGoogleResultCou
     idempotencyKey: `telegram-public-trends:${updateId}`, publicGoogleResultCount, publicYouTubeViews, councilDate: hostedCairoDate });
 }
 
-export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId, founderFollowup = false, resumeScheduledCouncil = false, antiRepetitionContext = null, khalidRevisionRound = 0, fetchImpl = undefined } = {}) {
+export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId, founderFollowup = false, resumeScheduledCouncil = false, antiRepetitionContext = null, khalidRevisionRound = 0, preferFastBackup = false, fetchImpl = undefined } = {}) {
   const revSuffix = Number(khalidRevisionRound) > 0 ? `:khalid-rev-${Math.floor(Number(khalidRevisionRound))}` : '';
   return executePublicNumericTask(db, env, {
     task: 'council', founderFollowup, councilDate, channelId: 'tamanina_space', idempotencyKey: `council-public:${councilDate}${revSuffix}`,
-    publicSubscribers, publicVideoCount, recoveryReceiptId, resumeScheduledCouncil, antiRepetitionContext, fetchImpl,
+    publicSubscribers, publicVideoCount, recoveryReceiptId, resumeScheduledCouncil, antiRepetitionContext, preferFastBackup, fetchImpl,
   });
 }
 
