@@ -642,7 +642,8 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       }
     }
     const lessonIds=[];
-    const brief = await writerContext(db,channelId,wdDate,recentRepWindow,state?.notes || reviews,state?.attempts,lessonIds)
+    const writerNotes = [...new Set([...(state?.notes || reviews), ...khalidVetoNotes])];
+    const brief = await writerContext(db,channelId,wdDate,recentRepWindow,writerNotes,state?.attempts,lessonIds)
       +(versePolicy(channelId)==='OPTIONAL'?'\nCouncil lock: REFLECTION_ONLY or only the council-authorized reference if present: '+JSON.stringify(originalSlot.surah_ayah_ref||null):'');
     const effMode = String(mtgSlot?.motion_mode || '').trim();
     const effEngine = String(mtgSlot?.visual_engine || 'engine_d_hybrid').trim();
@@ -745,8 +746,13 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     const siblingSlotTopicAr = slot === 'secondary'
       ? String(mtgDec?.today_primary_slot?.topic_ar || '').trim()
       : '';
-    const secondaryIsolationHintAr = siblingSlotTopicAr
-      ? `\nتنبيه عزل الخانة الثانية (secondary): هذه الحلقة مخصّصة حصراً لموضوع الخانة الثانية («${effTopic}»)، وممنوع تماماً كتابة أو تكرار موضوع الخانة الأولى («${siblingSlotTopicAr}»).`
+    const releasedPrimaryTitleAr = slot === 'secondary'
+      ? String(released.find((r) => r.slot === 'primary' && r.title_ar)?.title_ar || '').trim()
+      : '';
+    const secondaryIsolationHintAr = slot === 'secondary' && (siblingSlotTopicAr || releasedPrimaryTitleAr)
+      ? (replacement
+          ? `\nتنبيه عزل الخانة الثانية (secondary): ابتكري للخانة الثانية فكرة مستقلة ومختلفة تماماً عن موضوع الخانة الأولى (${[siblingSlotTopicAr, releasedPrimaryTitleAr].filter(Boolean).map((x) => `«${x}»`).join(' / ')}) وعن المقترح المرفوض.`
+          : `\nتنبيه عزل الخانة الثانية (secondary): هذه الحلقة مخصّصة حصراً لموضوع الخانة الثانية («${effTopic}»)، وممنوع تماماً كتابة أو تكرار موضوع الخانة الأولى («${siblingSlotTopicAr}»).`)
       : '';
 
     const builtPrompt = buildBoundedStudioWriterPrompt({
