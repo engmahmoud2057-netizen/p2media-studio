@@ -5,6 +5,7 @@
 
 import { finishDraft } from '../../_short-closing.js';
 import { parseChannelMissionContract, buildChannelMissionDirective } from '../../_domain/channel/mission-contract-policies.js';
+import { detectSameDaySiblingWorldCollision } from '../../_domain/context/scoped-context-projector.js';
 import { releasePolicy } from '../../_studio-reserve.js';
 import { verifyFirstDraftLessonCompliance } from '../../_omega-learning-verifier.js';
 import { getEmployeeCraftBrief } from '../../_omega-employee-craft-library.js';
@@ -702,33 +703,54 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
           AND json_valid(script_json)
         ORDER BY created_at DESC LIMIT 3`
     ).bind(channelId).all().catch(() => ({ results: [] }));
-    // Cross-heartbeat sibling visibility: read primary's live uncommitted checkpoint or released record
-    // so secondary NEVER duplicates primary's topic, workshop/metaphor, font, palette, or voice across separate heartbeats!
+    // Bidirectional deadlock-free cross-heartbeat sibling visibility:
+    // - A COMMITTED sibling (`COMPLETED` / `episode_id`) is ALWAYS authoritative for the remaining slot (`primary` OR `secondary`).
+    // - An UNCOMMITTED checkpoint sibling is authoritative ONLY when `slot === 'secondary'` (`primary` wins ties -> zero symmetric livelock!).
+    const siblingSlotName = slot === 'primary' ? 'secondary' : 'primary';
     let siblingLiveTitleAr = '';
     let siblingLiveTopicAr = '';
+    let siblingLiveHookAr = '';
     let siblingLiveScriptJson = '';
-    if (slot === 'secondary' && !excId) {
-      const siblingKey = `studio-workday-release:${channelId}:${wdDate}:primary`;
+    let siblingEpisodeSnapshot = null;
+    let siblingIsAuthoritative = false;
+    if (!excId) {
+      const siblingKey = `studio-workday-release:${channelId}:${wdDate}:${siblingSlotName}`;
       const siblingRow = await db.prepare(
         `SELECT status, response_json FROM omega_idempotency_keys
           WHERE idempotency_key = ? AND scope = 'studio_workday_release' LIMIT 1`
       ).bind(siblingKey).first().catch(() => null);
       const siblingJson = extractJsonSafe(siblingRow?.response_json) || {};
-      const siblingEpObj = siblingJson?.checkpoint?.episode || null;
-      siblingLiveTitleAr = String(siblingEpObj?.title_ar || siblingJson?.title_ar || '').trim();
-      siblingLiveTopicAr = String(siblingEpObj?.script?.topic_ar || '').trim();
-      if (siblingEpObj?.script && typeof siblingEpObj.script === 'object') {
-        try { siblingLiveScriptJson = JSON.stringify(siblingEpObj.script); } catch {}
-      }
-      if (!siblingLiveTitleAr && siblingJson?.episode_id) {
-        const sibEpRow = await db.prepare(
-          `SELECT title_ar, script_json FROM creator_episodes WHERE id = ? AND channel_id = ? LIMIT 1`
-        ).bind(siblingJson.episode_id, channelId).first().catch(() => null);
-        if (sibEpRow) {
-          siblingLiveTitleAr = String(sibEpRow.title_ar || '').trim();
-          siblingLiveScriptJson = String(sibEpRow.script_json || '');
-          siblingLiveTopicAr = String(extractJsonSafe(sibEpRow.script_json)?.topic_ar || '').trim();
+      const siblingCommitted = siblingRow?.status === 'COMPLETED' || Boolean(siblingJson?.episode_id);
+      if (siblingCommitted || slot === 'secondary') {
+        const siblingEpObj = siblingJson?.checkpoint?.episode || null;
+        if (siblingEpObj) {
+          siblingEpisodeSnapshot = siblingEpObj;
+          siblingLiveTitleAr = String(siblingEpObj?.title_ar || siblingJson?.title_ar || '').trim();
+          siblingLiveHookAr = String(siblingEpObj?.hook_ar || '').trim();
+          siblingLiveTopicAr = String(siblingEpObj?.script?.topic_ar || siblingEpObj?.topic_ar || '').trim();
+          if (siblingEpObj?.script && typeof siblingEpObj.script === 'object') {
+            try { siblingLiveScriptJson = JSON.stringify(siblingEpObj.script); } catch {}
+          }
         }
+        if (siblingJson?.episode_id) {
+          const sibEpRow = await db.prepare(
+            `SELECT title_ar, hook_ar, script_json FROM creator_episodes WHERE id = ? AND channel_id = ? LIMIT 1`
+          ).bind(siblingJson.episode_id, channelId).first().catch(() => null);
+          if (sibEpRow) {
+            const parsedSibScript = extractJsonSafe(sibEpRow.script_json) || {};
+            siblingLiveTitleAr = String(sibEpRow.title_ar || siblingLiveTitleAr).trim();
+            siblingLiveHookAr = String(sibEpRow.hook_ar || parsedSibScript?.hook_ar || siblingLiveHookAr).trim();
+            siblingLiveScriptJson = String(sibEpRow.script_json || siblingLiveScriptJson);
+            siblingLiveTopicAr = String(parsedSibScript?.topic_ar || siblingLiveTopicAr).trim();
+            siblingEpisodeSnapshot = {
+              title_ar: siblingLiveTitleAr,
+              hook_ar: siblingLiveHookAr,
+              topic_ar: siblingLiveTopicAr,
+              script: parsedSibScript,
+            };
+          }
+        }
+        siblingIsAuthoritative = Boolean(siblingLiveTitleAr || siblingLiveTopicAr || siblingEpisodeSnapshot);
       }
     }
     const mergedRecentStyleRows = [
@@ -798,20 +820,27 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
 
     const siblingSlotTopicAr = slot === 'secondary'
       ? String(mtgDec?.today_primary_slot?.topic_ar || '').trim()
-      : '';
-    const releasedPrimaryTitleAr = slot === 'secondary'
-      ? String(released.find((r) => r.slot === 'primary' && r.title_ar)?.title_ar || siblingLiveTitleAr || '').trim()
-      : '';
+      : (siblingIsAuthoritative ? siblingLiveTopicAr : '');
+    const releasedSiblingTitleAr = String(
+      released.find((r) => r.slot === siblingSlotName && r.title_ar)?.title_ar || siblingLiveTitleAr || ''
+    ).trim();
     const siblingForbiddenTerms = [...new Set([
       siblingLiveTitleAr,
       siblingLiveTopicAr,
-      releasedPrimaryTitleAr,
-      siblingSlotTopicAr,
+      siblingLiveHookAr,
+      releasedSiblingTitleAr,
+      ...(slot === 'secondary' ? [siblingSlotTopicAr] : []),
     ].filter(Boolean))];
-    const secondaryIsolationHintAr = slot === 'secondary' && siblingForbiddenTerms.length > 0
+    const siblingPropPreview = siblingEpisodeSnapshot
+      ? detectSameDaySiblingWorldCollision({}, siblingEpisodeSnapshot).sibling_concrete_props
+      : [];
+    const siblingPropsBanHint = siblingPropPreview.length
+      ? ` وتجنّبي تماماً العناصر والأدوات البصرية المستهلكة في الحلقة الشقيقة (${siblingPropPreview.slice(0, 6).join('، ')}) حتى لو وردت كمثال في ملاحظات سابقة`
+      : '';
+    const secondaryIsolationHintAr = (siblingIsAuthoritative || slot === 'secondary') && siblingForbiddenTerms.length > 0
       ? (replacement
-          ? `\nتنبيه عزل الخانة الثانية (secondary): ابتكري للخانة الثانية عالماً وموضوعاً ومهنةً وصوتاً وألواناً وخطاً مختلفين تماماً عن الخانة الأولى (${siblingForbiddenTerms.map((x) => `«${x}»`).join(' / ')}) وعن المقترح المرفوض — ممنوع تماماً تكرار نفس المكان أو المهنة أو فكرة الغلطة/الورشة!`
-          : `\nتنبيه عزل الخانة الثانية (secondary): هذه الحلقة مخصّصة حصراً لموضوع الخانة الثانية («${effTopic}»)، وممنوع تماماً كتابة أو تكرار موضوع الخانة الأولى (${siblingForbiddenTerms.map((x) => `«${x}»`).join(' / ')}).`)
+          ? `\nتنبيه عزل الخانة (${slot}) عن الحلقة الشقيقة (${siblingSlotName}): الحلقة الشقيقة حجزت بالفعل (${siblingForbiddenTerms.slice(0, 3).map((x) => `«${x}»`).join(' / ')}) — ابتكري لهذه الخانة عالماً وموضوعاً وأداةً بصريةً وصوتاً وألواناً وخطاً مختلفين تماماً من باب آخر من أبواب هدف القناة${siblingPropsBanHint}!`
+          : `\nتنبيه عزل الخانة (${slot}): هذه الحلقة مخصّصة حصراً لموضوع («${effTopic}»)، وممنوع تماماً كتابة أو تكرار موضوع أو عالم الخانة الشقيقة (${siblingForbiddenTerms.slice(0, 3).map((x) => `«${x}»`).join(' / ')})${siblingPropsBanHint}.`)
       : '';
 
     const builtPrompt = buildBoundedStudioWriterPrompt({
@@ -1099,9 +1128,10 @@ ${shariaRules}
       await reject({status:'ANTI_REPETITION_BLOCKED',code:'ANTI_REPETITION_BLOCKED',reasons:post.reasons});
       continue;
     }
-    // Cross-heartbeat twin-slot detector: if secondary's draft/checkpoint duplicates primary's live uncommitted
-    // or released episode (same focal concept or same topic/world), discard the twin and loop for a distinct world!
-    if (slot === 'secondary' && (siblingLiveTitleAr || siblingLiveTopicAr)) {
+    // Bidirectional cross-heartbeat twin-slot & opening-prop detector (on autonomous replacement episodes
+    // or secondary-vs-primary twins): whether `primary` or `secondary` committed first, a replacement slot
+    // MUST NOT duplicate the sibling's topic, focal axis, or concrete physical prop/setting (e.g. two wood-piece episodes!).
+    if (siblingIsAuthoritative && (replacement || slot === 'secondary') && (siblingLiveTitleAr || siblingLiveTopicAr || siblingEpisodeSnapshot)) {
       const twinCheck = detect14DayMeetingRepetition({
         today_primary_slot: {
           topic_ar: siblingLiveTopicAr || siblingLiveTitleAr,
@@ -1112,10 +1142,20 @@ ${shariaRules}
           hook_ar: resolvedTitle.title_ar,
         },
       }, { verses: [], topics: [] });
-      if (twinCheck.repeated) {
+      const worldCollision = (replacement && siblingEpisodeSnapshot)
+        ? detectSameDaySiblingWorldCollision(
+            { title_ar: resolvedTitle.title_ar, topic_ar: selectedTopic, hook_ar: pTam.hook_ar, script: pTam.script },
+            siblingEpisodeSnapshot,
+          )
+        : { collided: false, reasons: [], shared_world_tokens: [] };
+      if (twinCheck.repeated || worldCollision.collided) {
+        const combinedReasons = [...(twinCheck.reasons || []), ...(worldCollision.reasons || [])];
+        const sharedHint = worldCollision.shared_world_tokens?.length
+          ? ` (عناصر مشتركة مرفوضة: ${worldCollision.shared_world_tokens.join('، ')})`
+          : '';
         await reject(
-          { status: 'ANTI_REPETITION_BLOCKED', code: 'ANTI_REPETITION_BLOCKED', reasons: twinCheck.reasons },
-          [`رفض تشابه فوري مع الخانة الأولى («${siblingLiveTitleAr || siblingLiveTopicAr}»): ابتكري للخانة الثانية عالماً وموضوعاً وصوتاً وألواناً مختلفين تماماً عن الخانة الأولى.`],
+          { status: 'ANTI_REPETITION_BLOCKED', code: 'ANTI_REPETITION_BLOCKED', reasons: combinedReasons },
+          [`رفض تشابه فوري مع الحلقة الشقيقة المسجّلة اليوم («${siblingLiveTitleAr || siblingLiveTopicAr}»)${sharedHint}: ابتكري عالماً وموقفاً وأداةً بصريةً من باب مختلف تماماً (مثل بر الوالدين، السيرة، جبر الخواطر، أو تفكّر علمي) بعيداً تماماً عن عالم الحلقة الشقيقة.`],
         );
         continue;
       }

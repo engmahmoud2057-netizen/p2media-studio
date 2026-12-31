@@ -334,3 +334,95 @@ export function filterActiveBiTemporalLessons(rows = [], { maxRules = 8, nowIso 
   }
   return active;
 }
+
+// Generic discourse/temporal/invocation fillers excluded when comparing concrete physical props/settings
+// between two episodes scheduled on the EXACT SAME DAY.
+const SAME_DAY_DISCOURSE_FILLERS = new Set([
+  'ثانيه', 'ثواني', 'دقيقه', 'ساعه', 'ساعات', 'يوم', 'ايام', 'سنه', 'سنين', 'زمان', 'بدري', 'متاخر',
+  'واحد', 'واحده', 'اول', 'اخر', 'تاني', 'مره', 'مرات', 'كتير', 'قليل', 'صغير', 'صغيره', 'كبير', 'كبيره',
+  'حقيقه', 'حياه', 'يومي', 'يوميه', 'شغل', 'شغلنا', 'حياتنا', 'ناس', 'انسان', 'نفس', 'نفسي', 'نفسنا',
+  'حاجات', 'حاجه', 'طريق', 'لحظه', 'دايما', 'احيانا', 'ممكن', 'عشان', 'فاكرين', 'محدش', 'شايف', 'باين',
+  'اللهم', 'صلي', 'وسلم', 'سيدنا', 'نبينا', 'محمد', 'الله', 'عليه', 'ربنا', 'خير', 'باب', 'حساب', 'حساباتي',
+  'معني', 'كتاب', 'سؤال', 'جواب', 'اختبار', 'نتيجه', 'بدايه', 'نهايه', 'قوي', 'قويه', 'بسيط', 'بسيطه',
+  'غير', 'كنت', 'كانوا', 'نكون', 'يكون', 'تكون', 'بقي', 'بقيت', 'بقت', 'لسه', 'خلاص', 'فعلا', 'والله',
+  'عايز', 'عايزه', 'محتاج', 'محتاجه', 'لازم', 'اكتر', 'اقل', 'احسن', 'افضل', 'انفع', 'اصعب', 'اسهل',
+  'طلع', 'طلعت', 'نزل', 'نزلت', 'دخل', 'دخلت', 'خرج', 'خرجت', 'قالي', 'قالت', 'قال', 'اقول', 'بقول',
+  'بيقول', 'بيقولي', 'سمع', 'اسمع', 'سمعت', 'لقيت', 'لقيتها', 'الاقي', 'خلي', 'خلتني', 'تخلي',
+  'منه', 'منها', 'منك', 'مني', 'معاه', 'معاها', 'معاك', 'معايا', 'عنده', 'عندها', 'عندك', 'عندي',
+  'فوق', 'تحت', 'جوه', 'بره', 'وسط', 'نص', 'طول', 'قدام', 'ورا', 'جنب', 'حول', 'بدل', 'بسبب', 'سبب',
+  'عمر', 'عمري', 'عمره', 'كلها', 'كله', 'بعض', 'حتي', 'كمان', 'برضه', 'اصلا', 'فجاه', 'بسرعه', 'بهدوء',
+  'غلط', 'غلظه', 'غلطه', 'خطا', 'صح', 'مقصود', 'متوقع', 'يكشف', 'تكشف', 'علمتني', 'علمني', 'قالهالي',
+  'تلاوه', 'خاشعه', 'قران', 'ايه', 'ايات', 'تفكير', 'دماغك', 'بالليل', 'النوم', 'كفايه', 'وعدك',
+  'seconds', 'second', 'minute', 'moment', 'people', 'person', 'always', 'never', 'every', 'thing', 'things',
+]);
+
+function normalizeAxisStem(word = '') {
+  let w = String(word || '').trim();
+  // Unify common Arabic comparative elative "أرزق -> رزق", "أصدق -> صدق"
+  if (w.length === 4 && w.startsWith('ا')) {
+    const stripped = w.slice(1);
+    if (['رزق', 'صدق', 'نفع', 'قرب', 'حفظ', 'ستر'].includes(stripped)) return stripped;
+  }
+  return w;
+}
+
+function extractOpeningWorldTokens(ep = {}) {
+  const obj = ep && typeof ep === 'object' ? ep : {};
+  const script = obj.script && typeof obj.script === 'object' ? obj.script : obj;
+  const nonRecitationScenes = (Array.isArray(script.scenes) ? script.scenes : [])
+    .filter((s) => !s?.is_quran_recitation && s?.scene_role !== 'verified_quran_ayah')
+    .slice(0, 2);
+  const sceneText = nonRecitationScenes
+    .map((s) => String(s?.voiceover || ''))
+    .join(' ');
+  const fullOpening = `${obj.title_ar || ''} ${obj.topic_ar || script.topic_ar || ''} ${obj.hook_ar || script.hook_ar || ''} ${sceneText}`;
+  const titleOnly = `${obj.title_ar || ''} ${obj.topic_ar || script.topic_ar || ''}`;
+
+  const rawAr = extractNormalizedArabicTokens(fullOpening);
+  const rawEn = (fullOpening.toLowerCase().match(/[a-z]{4,}/g) || [])
+    .filter((w) => !['shorts', 'short', 'story', 'video', 'about', 'with', 'from', 'that', 'this'].includes(w));
+
+  const concreteWorldTokens = [...new Set([...rawAr, ...rawEn])]
+    .filter((t) => !CHANNEL_GENERIC_STOP_TOKENS.has(t) && !SAME_DAY_DISCOURSE_FILLERS.has(t));
+
+  const titleStems = [...new Set(extractNormalizedArabicTokens(titleOnly).map(normalizeAxisStem))];
+  return {
+    concreteWorldTokens,
+    titleStems,
+  };
+}
+
+/**
+ * Senior Pure-Domain Same-Day Sibling World & Prop Collision Detector (Zero Hardcoded Word Bans).
+ * Catches when `primary` and `secondary` on the SAME day reuse the same physical prop/setting/metaphor
+ * in their title, hook, or first 2 scenes (e.g. both opening on «قطعة الخشب» + «الرزق/أرزق»),
+ * even if their abstract topic descriptions were phrased differently!
+ */
+export function detectSameDaySiblingWorldCollision(candidateEpisode = {}, siblingEpisode = {}) {
+  const cand = extractOpeningWorldTokens(candidateEpisode);
+  const sib = extractOpeningWorldTokens(siblingEpisode);
+  if (!cand.concreteWorldTokens.length || !sib.concreteWorldTokens.length) {
+    return { collided: false, reasons: [], shared_world_tokens: [], sibling_concrete_props: sib.concreteWorldTokens.slice(0, 8) };
+  }
+
+  const sibWorldSet = new Set(sib.concreteWorldTokens);
+  const sharedWorld = cand.concreteWorldTokens.filter((t) => sibWorldSet.has(t));
+
+  const sibTitleSet = new Set(sib.titleStems);
+  const sharedTitleAxis = cand.titleStems.filter((t) => sibTitleSet.has(t) && !SAME_DAY_DISCOURSE_FILLERS.has(t));
+
+  const reasons = [];
+  if (sharedWorld.length >= 2) {
+    reasons.push(`DUPLICATE_SIBLING_OPENING_PROP_OR_WORLD:${sharedWorld.slice(0, 4).join('+')}`);
+  } else if (sharedWorld.length >= 1 && sharedTitleAxis.length >= 1) {
+    reasons.push(`DUPLICATE_SIBLING_AXIS_AND_PROP:${sharedTitleAxis[0]}+${sharedWorld[0]}`);
+  }
+
+  return {
+    collided: reasons.length > 0,
+    reasons,
+    shared_world_tokens: sharedWorld,
+    shared_title_axes: sharedTitleAxis,
+    sibling_concrete_props: sib.concreteWorldTokens.slice(0, 8),
+  };
+}
