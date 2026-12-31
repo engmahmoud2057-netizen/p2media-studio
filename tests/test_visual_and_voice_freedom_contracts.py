@@ -8,8 +8,12 @@ if str(REPO_ROOT) not in sys.path:
 
 from studio.engine_b_stock_footage import generate_segment_search_queries
 from studio.engine_c_motion_board import (
+    _build_overlay_html_for_scene,
+    _render_scene_html,
     assess_custom_svg_richness,
     build_safe_custom_thumbnail_markup,
+    infer_thumbnail_placement_from_prompt,
+    resolve_modern_arabic_font,
     sanitize_svg_subtitle_safe_zone,
 )
 from studio.engines.registry import (
@@ -187,6 +191,83 @@ class TestVisualAndVoiceFreedomContracts(unittest.TestCase):
         )
         self.assertEqual(dead_cover_blocked["verdict"], "NEEDS_POLISH")
         self.assertFalse(dead_cover_blocked["can_export_publish"])
+
+    def test_arabic_font_registry_supports_curated_and_dynamic_google_fonts_with_display_block(self):
+        for fam in ("Tajawal", "Alexandria", "El Messiri", "Reem Kufi", "Aref Ruqaa", "Lalezar", "Beiruti"):
+            canon, link, stack = resolve_modern_arabic_font(fam)
+            self.assertEqual(canon, fam)
+            self.assertIn("display=block", link)
+            self.assertNotIn("display=swap", link)
+            self.assertTrue(stack.startswith(f'"{fam}"'))
+        # Dynamic unlisted Google Font chosen freely by Yara MUST NOT silently revert to Cairo
+        dyn_canon, dyn_link, dyn_stack = resolve_modern_arabic_font("Harmattan")
+        self.assertEqual(dyn_canon, "Harmattan")
+        self.assertIn("family=Harmattan", dyn_link)
+        self.assertIn("display=block", dyn_link)
+        self.assertTrue(dyn_stack.startswith('"Harmattan"'))
+
+    def test_thumbnail_placement_respects_explicit_and_prompt_negative_space_zero_bottom_lock(self):
+        self.assertEqual(infer_thumbnail_placement_from_prompt("top", "right", "", "curiosity_spotlight"), ("top", "right"))
+        self.assertEqual(infer_thumbnail_placement_from_prompt("center", "center", "", "modern_minimal_clean"), ("center", "center"))
+        self.assertEqual(
+            infer_thumbnail_placement_from_prompt(None, None, "warm dawn window, clean negative space at top right for bold Arabic headline", "curiosity_spotlight"),
+            ("top", "right"),
+        )
+        self.assertEqual(
+            infer_thumbnail_placement_from_prompt(None, None, "clean negative space in the upper third for bold Arabic headline", "bold_contrast_card"),
+            ("top", "center"),
+        )
+
+    def test_timed_video_overlay_honors_layout_position_align_and_custom_html_without_fixed_box(self):
+        html_top = _build_overlay_html_for_scene({
+            "body_ar": "لقطة سينمائية بدون صندوق ثابت",
+            "headline_ar": "",
+            "graphic_style": "editorial_luxury",
+            "text_position": "top",
+            "text_align": "right",
+            "font_family": "El Messiri",
+            "accent_hex": "#D4A373",
+        })
+        self.assertIn("justify-content:flex-start", html_top)
+        self.assertIn("text-align:right", html_top)
+        self.assertIn("El Messiri", html_top)
+        self.assertNotIn("rgba(6,14,22,0.72)", html_top, "Default editorial video captions must NOT force a fixed dark box")
+
+        html_custom = _build_overlay_html_for_scene({
+            "body_ar": "كلام المشهد",
+            "custom_scene_html": "<section class='yara-free'>{{CAPTION}}</section>",
+            "font_family": "Reem Kufi",
+        })
+        self.assertIn("yara-free", html_custom)
+        self.assertIn("كلام المشهد", html_custom)
+        self.assertIn("Reem Kufi", html_custom)
+
+        # Progress bar is strictly opt-in (zero unrequested bars on scenes!)
+        html_scene = _render_scene_html({
+            "mode": "arabic_kinetic_typography",
+            "duration_sec": 4.0,
+            "eyebrow_ar": "",
+            "headline_ar": "",
+            "body_ar": "اختبار نظيف",
+            "citation_ar": "",
+            "accent_hex": "#D4A373",
+            "bg_hex": "#101820",
+            "font_family": "Alexandria",
+            "text_position": "top",
+            "text_align": "right",
+            "scenes_total": 4,
+            "scene_index": 1,
+        }, 1080, 1920, 0.5)
+        self.assertIn("justify-content:flex-start", html_scene)
+        self.assertNotIn("bottom:68px", html_scene)
+
+    def test_zero_forced_cta_badge_and_fonts_ready_awaited(self):
+        board_src = (REPO_ROOT / "studio" / "engine_c_motion_board.py").read_text(encoding="utf-8")
+        render_src = (REPO_ROOT / "studio" / "render_episode.py").read_text(encoding="utf-8")
+        self.assertIn("document.fonts.ready", board_src)
+        self.assertNotIn('("🤍 صلِّ على النبي ﷺ" if (idx == len(raw_scenes) - 1', render_src)
+        self.assertNotIn("show_badge = bool(sc.get(\"thumbnail_show_badge\")) if \"thumbnail_show_badge\" in sc else (not is_modern_minimal)", render_src)
+        self.assertIn("text_position=thumb_text_pos", render_src)
 
 
 if __name__ == "__main__":

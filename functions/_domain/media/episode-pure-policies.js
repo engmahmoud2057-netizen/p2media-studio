@@ -315,6 +315,7 @@ export function buildRecentVisualVoiceAntiCloneDirective(recentEpisodeRows = [])
     const layout = String(sc.graphic_style || sc.layout_style || '').trim() || null;
     const thumb = String(sc.thumbnail_style || '').trim() || null;
     const font = String(sc.font_family || '').trim() || null;
+    const thumbPos = String(sc.thumbnail_text_position || sc.text_position || '').trim() || null;
     const bgHex = sc.palette && typeof sc.palette === 'object' && !Array.isArray(sc.palette) ? String(sc.palette.bg || '').trim() : '';
     const bgFamily = classifyPaletteBgFamilyAr(bgHex) || null;
     let prayerPos = null;
@@ -324,37 +325,42 @@ export function buildRecentVisualVoiceAntiCloneDirective(recentEpisodeRows = [])
       else if (hitIdx > 0 && hitIdx < scenes.length - 1) prayerPos = 'middle';
       else if (hitIdx === scenes.length - 1) prayerPos = 'closing';
     }
-    parsed.push({ voice, layout, thumb, font, bgHex, bgFamily, prayerPos });
+    parsed.push({ voice, layout, thumb, font, thumbPos, bgHex, bgFamily, prayerPos });
   }
   if (!parsed.length) {
-    return { directive_ar: '', last_voice: null, last_layout: null, last_thumb_style: null, last_bg_family: null, last_prayer_position: null };
+    return { directive_ar: '', last_voice: null, last_layout: null, last_thumb_style: null, last_font: null, last_thumb_pos: null, last_bg_family: null, last_prayer_position: null };
   }
   const latest = parsed[0];
   const recentVoices = [...new Set(parsed.map((p) => p.voice).filter(Boolean))];
   const recentThumbs = [...new Set(parsed.map((p) => p.thumb).filter(Boolean))];
   const recentLayouts = [...new Set(parsed.map((p) => p.layout).filter(Boolean))];
+  const recentFonts = [...new Set(parsed.map((p) => p.font).filter(Boolean))];
   const parts = [];
   if (latest.voice) parts.push(`الصوت الأخير: ${latest.voice}`);
-  if (latest.layout) parts.push(`القالب الأخير: ${latest.layout}`);
+  if (latest.layout) parts.push(`تخطيط الفيديو الأخير: ${latest.layout}`);
   if (latest.thumb) parts.push(`الغلاف الأخير: ${latest.thumb}`);
+  if (latest.thumbPos) parts.push(`موضع نص الغلاف الأخير: ${latest.thumbPos}`);
   if (latest.bgFamily) parts.push(`فصيلة الألوان الأخيرة: ${latest.bgFamily}${latest.bgHex ? ` (${latest.bgHex})` : ''}`);
   if (latest.font) parts.push(`الخط الأخير: ${latest.font}`);
   const prayerHint = latest.prayerPos === 'closing'
     ? ' كما أن الحلقة السابقة وضعت الصلاة على النبي ﷺ في الخاتمة — جرّبوا إن ناسَب السياق توظيفها طبيعياً في نقطة التحول بالمنتصف أو البداية لتنويع الإيقاع.'
     : '';
   const directive_ar = parts.length
-    ? `\nبصمة منع الاستنساخ البصري والصوتي لآخر الحلقات (بحريتكم الإبداعية الكاملة): [${parts.join(' | ')}]. لتجنب تكرار القالب الآمن نفسه، اختاروا لهذه الحلقة صوتاً مختلفاً عن (${recentVoices.slice(0, 2).join('، ') || 'السابق'}) وقالب عرض/غلاف وفصيلة ألوان مغايرة (مثل الألوان النهارية الدافئة أو الزيتونية أو الطينية أو الفحمية النحاسية بدلاً من تكرار الكحلي الداكن فقط)، وشجّعوا يارا على استخدام custom_thumbnail_html أو custom_svg_art متى خدم الابتكار.${prayerHint}`
+    ? `\nبصمة منع الاستنساخ البصري والصوتي لآخر الحلقات (بحريتكم الإبداعية الكاملة): [${parts.join(' | ')}]. لتجنب تكرار نفس الشكل أو نفس موضع النص أو نفس الخط: اختاروا لهذه الحلقة صوتاً مختلفاً عن (${recentVoices.slice(0, 2).join('، ') || 'السابق'}) وخطاً عربياً مختلفاً عن (${recentFonts.slice(0, 2).join('، ') || 'السابق'})، وغيّروا موضع عنوان الغلاف (thumbnail_text_position: top | center | bottom وthumbnail_text_align: right | center | left) وتخطيط الكابشن وأسلوب الغلاف (أو صمّمي الغلاف بالكامل في custom_thumbnail_html) وفصيلة الألوان بحرية تامة.${prayerHint}`
     : '';
   return {
     directive_ar,
     last_voice: latest.voice,
     last_layout: latest.layout,
     last_thumb_style: latest.thumb,
+    last_font: latest.font,
+    last_thumb_pos: latest.thumbPos,
     last_bg_family: latest.bgFamily,
     last_prayer_position: latest.prayerPos,
     recent_voices: recentVoices,
     recent_layouts: recentLayouts,
     recent_thumbs: recentThumbs,
+    recent_fonts: recentFonts,
   };
 }
 

@@ -4331,9 +4331,16 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     str(s["eyebrow_ar"]) if "eyebrow_ar" in s else (str(sc["eyebrow_ar"]) if "eyebrow_ar" in sc else ""),
                     fallback="",
                 ),
-                "headline_ar": cinema_director.strip_internal_debug_brand_text(
-                    sync_subtitle_typos_to_spoken_line(str(s.get("on_screen_title_ar") or line[:56]), line),
-                    fallback=line[:56],
+                "headline_ar": (
+                    ""
+                    if (
+                        not str(s.get("on_screen_title_ar") or "").strip()
+                        or str(s.get("on_screen_title_ar") or "").strip()[:36] == line[:36]
+                    )
+                    else cinema_director.strip_internal_debug_brand_text(
+                        sync_subtitle_typos_to_spoken_line(str(s.get("on_screen_title_ar") or ""), line),
+                        fallback="",
+                    )
                 ),
                 "body_ar": cinema_director.strip_internal_debug_brand_text(
                     sync_subtitle_typos_to_spoken_line(str(s.get("on_screen_subtitle_ar") or line), line),
@@ -4342,18 +4349,18 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "spoken_caption_ar": line,
                 "caption_phrases": scene_caption_phrases,
                 "citation_ar": str(s.get("citation_ar") or ""),
-                "cta_ar": str(s["cta_ar"]) if "cta_ar" in s else ("🤍 صلِّ على النبي ﷺ" if (idx == len(raw_scenes) - 1 and ch_id == "tamanina_space") else (str(sc["cta_ar"]) if "cta_ar" in sc else "")),
+                "cta_ar": str(s["cta_ar"]) if "cta_ar" in s else (str(sc["cta_ar"]) if "cta_ar" in sc else ""),
                 "font_family": str(s.get("font_family") or ep_font_family or "Cairo"),
                 "layout_style": str(s.get("graphic_style") or s.get("layout_style") or ep_layout_style),
                 "graphic_style": str(s.get("graphic_style") or s.get("layout_style") or ep_layout_style),
                 "highlight_keywords_ar": s.get("highlight_keywords_ar") or ep_highlight_keywords,
                 "highlight_mode": s.get("highlight_mode") or sc.get("highlight_mode"),
-                "show_progress_bar": s.get("show_progress_bar", sc.get("show_progress_bar", True)),
+                "show_progress_bar": bool(s.get("show_progress_bar", sc.get("show_progress_bar", False))),
                 "scene_index": idx,
                 "scenes_total": len(raw_scenes),
                 "is_opening_hook": idx == 0,
-                "text_position": str(s.get("text_position") or sc.get("text_position") or "center"),
-                "text_align": str(s.get("text_align") or sc.get("text_align") or "center"),
+                "text_position": str(s.get("text_position") or sc.get("text_position") or "").strip().lower(),
+                "text_align": str(s.get("text_align") or sc.get("text_align") or "").strip().lower(),
                 "card_opacity": s.get("card_opacity") if s.get("card_opacity") is not None else sc.get("card_opacity"),
                 "scrim_opacity": s.get("scrim_opacity") if s.get("scrim_opacity") is not None else sc.get("scrim_opacity"),
                 "show_ornament": bool(s["show_ornament"]) if "show_ornament" in s else (bool(sc["show_ornament"]) if "show_ornament" in sc else False),
@@ -5075,8 +5082,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         fallback="مساحة طمأنينة",
     )
     modern_style = str(sc.get("thumbnail_style") or ep_thumb_style or "modern_minimal_clean").strip().lower()
-    is_modern_minimal = modern_style in ("modern_minimal_clean", "asymmetric_editorial", "bold_contrast_card")
-    show_badge = bool(sc.get("thumbnail_show_badge")) if "thumbnail_show_badge" in sc else (not is_modern_minimal)
+    show_badge = bool(sc.get("thumbnail_show_badge", False))
     channel_badge_ar = cinema_director.strip_internal_debug_brand_text(
         str(sc.get("thumbnail_badge_ar") or ("مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else str(episode.get("channel_name_ar") or ch_id))).strip(),
         fallback="مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else ch_id,
@@ -5085,6 +5091,9 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     thumb_show_ornament = bool(sc["show_ornament"]) if "show_ornament" in sc else False
     custom_thumb_html = str(sc.get("custom_thumbnail_html") or "").strip()
     preserve_thumb_photo = bool(thumb_flux_prompt) and str(sc.get("thumbnail_bg_mode") or "").strip().lower() != "graphic_only"
+    thumb_text_pos = str(sc.get("thumbnail_text_position") or "").strip().lower() or None
+    thumb_text_align = str(sc.get("thumbnail_text_align") or "").strip().lower() or None
+    thumb_hsize = sc.get("thumbnail_headline_size_px")
     try:
         render_tamanina_viral_thumbnail_jpg(
             headline_ar=viral_headline,
@@ -5105,6 +5114,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             font_family=ep_font_family or "Cairo",
             custom_thumbnail_html=custom_thumb_html or None,
             preserve_requested_photo=preserve_thumb_photo,
+            text_position=thumb_text_pos,
+            text_align=thumb_text_align,
+            headline_size_px=thumb_hsize,
+            bg_prompt_hint_en=thumb_flux_prompt,
         )
     except Exception as thumb_err:
         print(f"[WARN] Tamanina viral thumbnail render fallback to video frame: {thumb_err}")
@@ -5241,8 +5254,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             render_motion_board_mp4(
                                 {
                                     "title_ar": str(episode.get("title_ar") or ch_id),
-                                    "width": 1080,
-                                    "height": 1920,
+                                    "width": vid_w,
+                                    "height": vid_h,
                                     "fps": 24,
                                     "music_allowed": music_allowed,
                                     "illustrations_allowed": illustrations_allowed,
@@ -5265,6 +5278,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         text_hex=str(palette.get("text") or "#FFFFFF"),
                         bg_image_path=raw_frame_jpg if raw_frame_jpg.exists() else None,
                         output_jpg=thumb_jpg,
+                        width=thumb_w,
+                        height=thumb_h,
                         thumbnail_style=modern_style,
                         highlight_keywords_ar=ep_highlight_keywords,
                         cta_badge_ar=thumb_cta_ar,
@@ -5273,6 +5288,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         font_family=ep_font_family or "Cairo",
                         custom_thumbnail_html=custom_thumb_html or None,
                         preserve_requested_photo=preserve_thumb_photo,
+                        text_position=thumb_text_pos,
+                        text_align=thumb_text_align,
+                        headline_size_px=thumb_hsize,
+                        bg_prompt_hint_en=thumb_flux_prompt,
                     )
                     art_review["upgraded"] = True
                     print(f"[AGT-05 YARA AUTO-UPGRADE DONE] style={ep_layout_style} | thumb={ep_thumb_style} | accent={accent_hex}")
@@ -5408,8 +5427,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     render_motion_board_mp4(
                         {
                             "title_ar": str(episode.get("title_ar") or ch_id),
-                            "width": 1080,
-                            "height": 1920,
+                            "width": vid_w,
+                            "height": vid_h,
                             "fps": 24,
                             "music_allowed": music_allowed,
                             "illustrations_allowed": illustrations_allowed,
@@ -5433,6 +5452,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 text_hex=str(palette.get("text") or "#FFFFFF"),
                 bg_image_path=raw_frame_jpg if raw_frame_jpg.exists() else None,
                 output_jpg=thumb_jpg,
+                width=thumb_w,
+                height=thumb_h,
                 thumbnail_style=modern_style,
                 highlight_keywords_ar=ep_highlight_keywords,
                 cta_badge_ar=thumb_cta_ar,
@@ -5441,6 +5462,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 font_family=ep_font_family or "Cairo",
                 custom_thumbnail_html=custom_thumb_html or None,
                 preserve_requested_photo=preserve_thumb_photo,
+                text_position=thumb_text_pos,
+                text_align=thumb_text_align,
+                headline_size_px=thumb_hsize,
+                bg_prompt_hint_en=thumb_flux_prompt,
             )
             cs_png = _build_4frame_contact_sheet_png(out_mp4, work / f"{ep_clean}_cinema_cs_{iter_num}.png")
             return {"mp4": out_mp4, "thumb_jpg": thumb_jpg, "contact_sheet_png": cs_png}
