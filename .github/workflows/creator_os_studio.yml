@@ -97,31 +97,31 @@ jobs:
           # Install local .ttf copies of modern Arabic Google Fonts so Chromium ALWAYS renders Yara's chosen font (zero Noto fallback!)
           mkdir -p "$HOME/.local/share/fonts/p2media_arabic"
           if [ "$(find "$HOME/.local/share/fonts/p2media_arabic" -name '*.ttf' 2>/dev/null | wc -l)" -lt 8 ]; then
-            python3 - <<'PYFONTS'
-import urllib.request, re, pathlib
-out = pathlib.Path.home() / ".local/share/fonts/p2media_arabic"
-out.mkdir(parents=True, exist_ok=True)
-fams = [
-    "Cairo:wght@500;700;800;900", "Tajawal:wght@500;700;800;900",
-    "Alexandria:wght@500;700;800;900", "IBM+Plex+Sans+Arabic:wght@500;600;700",
-    "Readex+Pro:wght@500;600;700", "Almarai:wght@400;700;800",
-    "El+Messiri:wght@500;700", "Changa:wght@500;700;800",
-    "Rubik:wght@500;700;800;900", "Lalezar", "Marhey:wght@500;700",
-    "Reem+Kufi:wght@500;700", "Aref+Ruqaa:wght@400;700",
-    "Noto+Kufi+Arabic:wght@500;700;800;900", "Beiruti:wght@500;700;800;900",
-]
-for idx, fam in enumerate(fams):
-    try:
-        req = urllib.request.Request(f"https://fonts.googleapis.com/css2?family={fam}", headers={"User-Agent": "Mozilla/5.0"})
-        css = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore")
-        for j, url in enumerate(re.findall(r"url\((https://fonts\.gstatic\.com/[^\)]+\.ttf)\)", css)):
-            fp = out / f"f{idx:02d}_{j:02d}.ttf"
-            if not fp.exists():
-                urllib.request.urlretrieve(url, fp)
-    except Exception:
-        pass
-print("Installed local Arabic .ttf files:", len(list(out.glob("*.ttf"))))
-PYFONTS
+            python3 -c '
+          import urllib.request, re, pathlib
+          out = pathlib.Path.home() / ".local/share/fonts/p2media_arabic"
+          out.mkdir(parents=True, exist_ok=True)
+          fams = [
+              "Cairo:wght@500;700;800;900", "Tajawal:wght@500;700;800;900",
+              "Alexandria:wght@500;700;800;900", "IBM+Plex+Sans+Arabic:wght@500;600;700",
+              "Readex+Pro:wght@500;600;700", "Almarai:wght@400;700;800",
+              "El+Messiri:wght@500;700", "Changa:wght@500;700;800",
+              "Rubik:wght@500;700;800;900", "Lalezar", "Marhey:wght@500;700",
+              "Reem+Kufi:wght@500;700", "Aref+Ruqaa:wght@400;700",
+              "Noto+Kufi+Arabic:wght@500;700;800;900", "Beiruti:wght@500;700;800;900",
+          ]
+          for idx, fam in enumerate(fams):
+              try:
+                  req = urllib.request.Request(f"https://fonts.googleapis.com/css2?family={fam}", headers={"User-Agent": "Mozilla/5.0"})
+                  css = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore")
+                  for j, url in enumerate(re.findall(r"url\((https://fonts\.gstatic\.com/[^\)]+\.ttf)\)", css)):
+                      fp = out / f"f{idx:02d}_{j:02d}.ttf"
+                      if not fp.exists():
+                          urllib.request.urlretrieve(url, fp)
+              except Exception:
+                  pass
+          print("Installed local Arabic .ttf files:", len(list(out.glob("*.ttf"))))
+          '
           fi
           fc-cache -f "$HOME/.local/share/fonts" || true
 
