@@ -2150,11 +2150,13 @@ def resolve_youtube_publish_schedule(
                 target_dt = target_dt.replace(tzinfo=datetime.timezone.utc)
             target_utc = target_dt.astimezone(datetime.timezone.utc)
             delta_min = (target_utc - now).total_seconds() / 60.0
-            # If the pre-computed ISO slot passed before render finished, roll the employee's chosen Cairo HH:MM to tomorrow!
-            if delta_min < min_lead_minutes and rec_cairo and re.match(r"^(?:[01]?\d|2[0-3]):[0-5]\d$", rec_cairo):
+            # If the pre-computed ISO slot passed before render/QA finished (e.g. revived after outage),
+            # roll cleanly to the next future occurrence of the employee's chosen Cairo HH:MM (or original slot HH:MM)!
+            if delta_min < min_lead_minutes:
                 cairo_tz = datetime.timezone(datetime.timedelta(hours=2))
                 cairo_now = now.astimezone(cairo_tz)
-                hh, mm = [int(x) for x in rec_cairo.split(":")]
+                eff_hhmm = rec_cairo if (rec_cairo and re.match(r"^(?:[01]?\d|2[0-3]):[0-5]\d$", rec_cairo)) else target_utc.astimezone(cairo_tz).strftime("%H:%M")
+                hh, mm = [int(x) for x in eff_hhmm.split(":")]
                 cand = cairo_now.replace(hour=hh, minute=mm, second=0, microsecond=0).astimezone(datetime.timezone.utc)
                 if (cand - now).total_seconds() < (min_lead_minutes * 60):
                     cand = cand + datetime.timedelta(days=1)
@@ -3064,22 +3066,40 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                     with open_request(req, timeout=85) as r:
                         d = json.loads(r.read().decode("utf-8"))
                         response_id = d.get("responseId") or r.headers.get("x-request-id")
-                    if qualified_model and (d.get("modelVersion") != model
-                            or not isinstance(response_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response_id)
-                            or (d.get("candidates") or [{}])[0].get("finishReason") != "STOP"):
-                        print("[AGT-11] Complete response or exact Gemini provider receipt missing.")
-                        return {
-                            "agent": f"AGT-11 ليلى ({model} receipt unverified)",
-                            "score": None,
-                            "verdict": "QA_UNVERIFIED",
-                            "can_export_publish": False,
-                            "model": model,
-                            "verifying_model": None,
-                            "models_attempted": attempted_models,
-                            "artifact_sha256": artifact_sha256,
-                            "issues": ["Complete response or exact Gemini provider receipt missing."],
-                            "summary_ar": "تعذر التحقق من إيصال مزود Gemini للجودة النهائية.",
-                        }
+                    if qualified_model:
+                        cand0 = (d.get("candidates") or [{}])[0]
+                        finish_reason = cand0.get("finishReason")
+                        bad_identity = (
+                            d.get("modelVersion") != model
+                            or not isinstance(response_id, str)
+                            or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response_id)
+                        )
+                        if bad_identity:
+                            print("[AGT-11] Complete response or exact Gemini provider receipt missing.")
+                            return {
+                                "agent": f"AGT-11 ليلى ({model} receipt unverified)",
+                                "score": None,
+                                "verdict": "QA_UNVERIFIED",
+                                "can_export_publish": False,
+                                "model": model,
+                                "verifying_model": None,
+                                "models_attempted": attempted_models,
+                                "artifact_sha256": artifact_sha256,
+                                "issues": ["Complete response or exact Gemini provider receipt missing."],
+                                "summary_ar": "تعذر التحقق من إيصال مزود Gemini للجودة النهائية.",
+                            }
+                        if finish_reason != "STOP":
+                            provider_errors.append({
+                                "model": model,
+                                "key_idx": key_idx + 1,
+                                "attempt": attempt_idx + 1,
+                                "status": f"incomplete_{finish_reason or 'NONE'}",
+                                "error": "IncompleteFinishReason",
+                            })
+                            print(f"[WARN] AGT-11 QA ({model}, key#{key_idx + 1}) incomplete finishReason={finish_reason!r} — continuing to next model/bridge")
+                            if key_idx + 1 < len(active_qa_keys):
+                                rotated_next_key = True
+                            break
                     txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
                     parsed = extract_json_obj(txt)
                     if (type(parsed.get("score")) not in (int, float) or not 0 <= parsed["score"] <= 100

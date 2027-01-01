@@ -213,6 +213,22 @@ export async function callEmergencyPaidSandBase(db, env, {
     return deny('EMERGENCY_REQUEST_BUDGET_EXHAUSTED');
   }
   const dayUtc = new Date().toISOString().slice(0, 10);
+  // Per-Capability Paid Timeout Circuit Breaker:
+  // If this exact capability already logged >=2 UNKNOWN_OUTCOME timeouts in the last 30 minutes,
+  // trip the fuse at $0.00 so studioFallback jumps straight to FREE Backup Gemini / OpenRouter
+  // instead of burning the daily cap on repeated slow monolithic timeouts.
+  const fuseCutoffIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+  const recentUnknown = await db.prepare(
+    `SELECT COUNT(*) AS cnt FROM omega_emergency_spend_ledger
+      WHERE day_utc = ? AND capability = ? AND status = 'UNKNOWN_OUTCOME' AND created_at >= ?`
+  ).bind(dayUtc, capability, fuseCutoffIso).first().catch(() => null);
+  if (Number(recentUnknown?.cnt || 0) >= 2) {
+    return deny('EMERGENCY_CONSECUTIVE_TIMEOUT_FUSE', {
+      capability,
+      recent_unknown_outcomes: Number(recentUnknown.cnt),
+      window_minutes: 30,
+    });
+  }
   const capUsd = resolveEmergencyDailyCapUsd(env);
   const estUsd = hasMultimodal ? Number(Math.max(0.008, estimateWorstCaseEmergencyUsd(prompt || 'av_qa', maxTokens)).toFixed(6)) : estimateWorstCaseEmergencyUsd(prompt, maxTokens);
   const idemKey = String(idempotencyKey || `emg-paid:${dayUtc}:${capability}:${correlationId || crypto.randomUUID()}`).slice(0, 200);

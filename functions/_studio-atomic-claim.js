@@ -121,7 +121,7 @@ export async function claimStudioEpisode(db, env, {
               old.qa_recovery?.remediation_cycles
               ?? (old.qa_recovery && old.qa_recovery?.mode !== 'qa_recheck_only' ? (old.qa_recovery?.cycle || 1) : 0)
             );
-            return old.outcome === 'qa_recheck_pending' ? priorRecheck < 3 : priorRemediation < 2;
+            return old.outcome === 'qa_recheck_pending' ? priorRecheck < 9 : priorRemediation < 2;
           })()) {
         const priorRecheck = Number(
           old.qa_recovery?.recheck_cycles

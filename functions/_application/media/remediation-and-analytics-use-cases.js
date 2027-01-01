@@ -520,16 +520,133 @@ ${remMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى:\n${
  *  2) `qa_blocked_needs_fix` (substantive QA rejection): runs `remediateBlockedEpisodes`
  *     (max 2 bounded cycles + zero-progress guard -> `qa_exhausted_escalated`).
  */
+/**
+ * Senior Self-Healing Revival for Purely Technical QA Escalations ($0.00, Zero Re-Render):
+ * Revives episodes stranded in `qa_exhausted_escalated` ONLY because of transient external
+ * QA provider outages (e.g. Gemini 503/429 during `TECHNICAL_QA_RECHECK_EXHAUSTED_*`),
+ * never substantive visual/religious/policy rejections. Reuses the verified rendered MP4
+ * artifact pointer and enforces a hard cap of `maxTechnicalRevivalsPerEpisode` (default 2)
+ * plus a >=60m cooldown window & live Gemini provider health check.
+ */
+export async function reviveTechnicalQaExhaustedEpisodes(env, {
+  channelId = 'tamanina_space',
+  maxRevivals = 2,
+  minEscalationAgeMinutes = 60,
+  maxTechnicalRevivalsPerEpisode = 2,
+} = {}) {
+  const db = env?.DB;
+  if (!db) return { ok: false, channel_id: channelId, revived_count: 0, revived: [] };
+  await ensureCreatorTables(db);
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+
+  // Do not revive while Gemini / Vision QA provider is actively in cooldown
+  let geminiInCooldown = false;
+  try {
+    const cdRow = await db.prepare(
+      `SELECT provider, cooldown_until FROM omega_provider_health
+        WHERE provider IN ('gemini', 'gemini_vision_qa', 'gemini_free')
+          AND cooldown_until IS NOT NULL AND cooldown_until > ?
+        LIMIT 1`
+    ).bind(now).first();
+    if (cdRow?.cooldown_until) geminiInCooldown = true;
+  } catch {
+    geminiInCooldown = false;
+  }
+  if (geminiInCooldown) {
+    return { ok: true, channel_id: channelId, revived_count: 0, skipped_reason: 'GEMINI_PROVIDER_COOLDOWN_ACTIVE', revived: [] };
+  }
+
+  const escRows = (await db.prepare(
+    `SELECT id, title_ar, qa_report_json, remediation_count, created_at, updated_at
+       FROM creator_episodes
+      WHERE channel_id = ? AND publish_status = 'qa_exhausted_escalated'
+        AND NULLIF(TRIM(youtube_video_id), '') IS NULL
+        AND COALESCE(remediation_count, 0) = 0
+        AND created_at >= datetime('now', '-48 hours')
+      ORDER BY updated_at ASC LIMIT ?`
+  ).bind(channelId, Math.max(1, Math.min(4, Number(maxRevivals || 2)))).all().catch(() => ({ results: [] }))).results || [];
+
+  const revived = [];
+  for (const row of escRows) {
+    const qa = (() => { try { return JSON.parse(row.qa_report_json || '{}'); } catch { return {}; } })();
+    const escReason = String(qa?.escalation_reason || '').trim();
+    if (!escReason.startsWith('TECHNICAL_QA_RECHECK_EXHAUSTED')) continue;
+
+    const isTechKind = qa?.qa_failure_kind === 'technical_provider_unavailable'
+      || qa?.is_technical_qa_failure === true
+      || String(qa?.verdict || '').toUpperCase() === 'QA_UNVERIFIED';
+    if (!isTechKind) continue;
+    if (qa?.unresolvable_policy === true || qa?.defect_category === 'policy_compliance') continue;
+
+    const prevRevivals = Number(qa?.technical_revivals || 0);
+    if (prevRevivals >= Math.max(1, Number(maxTechnicalRevivalsPerEpisode || 2))) continue;
+
+    const hasArtifact = Boolean(
+      qa?.qa_recheck?.artifact_pointer
+      || qa?.artifact_pointer
+      || qa?.qa_recheck?.artifact_sha256
+      || qa?.artifact_sha256
+    );
+    if (!hasArtifact) continue;
+
+    const escTs = Date.parse(String(qa?.escalated_at || row.updated_at || ''));
+    const ageMin = Number.isFinite(escTs) ? ((nowMs - escTs) / 60000) : 0;
+    if (ageMin < Math.max(0, Number(minEscalationAgeMinutes ?? 60))) continue;
+
+    const nextQa = {
+      ...qa,
+      previous_escalation_reason: escReason,
+      escalation_reason: null,
+      technical_revivals: prevRevivals + 1,
+      last_technical_revival_at: now,
+      qa_recheck: {
+        ...(qa?.qa_recheck || {}),
+        artifact_sha256: qa?.qa_recheck?.artifact_sha256 || qa?.artifact_sha256 || null,
+        artifact_pointer: qa?.qa_recheck?.artifact_pointer || qa?.artifact_pointer || null,
+        retries: 0,
+        max_retries: 3,
+        last_dispatched_at: null,
+        revived_from_technical_exhaustion: true,
+      },
+    };
+    const upd = await db.prepare(
+      `UPDATE creator_episodes
+          SET publish_status = 'qa_recheck_pending', qa_report_json = ?, updated_at = ?
+        WHERE id = ? AND publish_status = 'qa_exhausted_escalated'`
+    ).bind(JSON.stringify(nextQa), now, row.id).run().catch(() => null);
+    if (upd?.success && Number(upd?.meta?.changes || 0) === 1) {
+      revived.push({
+        episode_id: row.id,
+        title_ar: row.title_ar,
+        revival_cycle: prevRevivals + 1,
+        reused_artifact_sha256: nextQa.qa_recheck.artifact_sha256,
+      });
+    }
+  }
+
+  return { ok: true, channel_id: channelId, revived_count: revived.length, revived };
+}
+
 export async function runQaAutoRemediationSweep(env, {
   channelId = 'tamanina_space',
   fetchImpl = fetch,
   maxRechecks = 2,
   maxSubstantive = 2,
+  respectBackoff = null,
 } = {}) {
   const db = env?.DB;
-  if (!db) return { ok: false, rechecks_dispatched: 0, rechecks_escalated: 0, substantive: null };
+  if (!db) return { ok: false, rechecks_dispatched: 0, rechecks_escalated: 0, technical_revivals: 0, substantive: null };
   await ensureCreatorTables(db);
   const now = new Date().toISOString();
+  const isProdEnv = String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production';
+  const applyBackoff = respectBackoff !== null ? Boolean(respectBackoff) : isProdEnv;
+
+  // Step 0: Self-heal any purely technical QA exhaustion (>60m old, 0 substantive defects, healthy Gemini)
+  const revivalRes = await reviveTechnicalQaExhaustedEpisodes(env, {
+    channelId,
+    maxRevivals: maxRechecks,
+  }).catch(() => ({ ok: false, revived_count: 0, revived: [] }));
 
   const recheckRows = (await db.prepare(
     `SELECT id, title_ar, qa_report_json, updated_at
@@ -549,7 +666,15 @@ export async function runQaAutoRemediationSweep(env, {
     const recheck = qa?.qa_recheck || {};
     const retries = Number(recheck.retries || 0);
     const maxRetries = Math.min(3, Math.max(1, Number(recheck.max_retries || 3)));
+    const lastDispMs = recheck.last_dispatched_at ? Date.parse(String(recheck.last_dispatched_at)) : NaN;
+    const minsSinceLastDispatch = Number.isFinite(lastDispMs) ? ((Date.now() - lastDispMs) / 60000) : Infinity;
+
     if (retries >= maxRetries) {
+      // In production, give the final retry run at least 20 minutes to finish on GitHub Actions before declaring exhaustion
+      if (applyBackoff && Number.isFinite(lastDispMs) && minsSinceLastDispatch < 20) {
+        recheckDetails.push({ episode_id: row.id, action: 'WAITING_FINAL_RETRY_COMPLETION', retries });
+        continue;
+      }
       const escQa = {
         ...qa,
         escalation_reason: `TECHNICAL_QA_RECHECK_EXHAUSTED_${maxRetries}`,
@@ -562,6 +687,20 @@ export async function runQaAutoRemediationSweep(env, {
       rechecksEscalated += 1;
       recheckDetails.push({ episode_id: row.id, action: 'ESCALATED_QA_EXHAUSTED', retries });
       continue;
+    }
+
+    // Production progressive backoff (15m -> 30m -> 60m) so one 45m provider outage never burns all 3 retries!
+    if (applyBackoff && retries > 0 && Number.isFinite(lastDispMs)) {
+      const cooldownMin = retries === 1 ? 15 : (retries === 2 ? 30 : 60);
+      if (minsSinceLastDispatch < cooldownMin) {
+        recheckDetails.push({
+          episode_id: row.id,
+          action: 'DEFERRED_TECHNICAL_BACKOFF',
+          retries,
+          cooldown_minutes: cooldownMin,
+        });
+        continue;
+      }
     }
 
     // Increment bounded retry count & dispatch QA-recheck-only (zero re-render!) if GitHub dispatch token is present
@@ -578,7 +717,6 @@ export async function runQaAutoRemediationSweep(env, {
     };
     let dispatched = false;
     let skipActiveRun = false;
-    const isProdEnv = String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production';
     if (ghToken && isProdEnv) {
       // Fail-closed active GitHub run check so heartbeats never stack overlapping QA_RECHECK_ONLY runs.
       try {
@@ -664,6 +802,8 @@ export async function runQaAutoRemediationSweep(env, {
   return {
     ok: true,
     channel_id: channelId,
+    technical_revivals: revivalRes.revived_count || 0,
+    technical_revival_details: revivalRes.revived || [],
     rechecks_checked: recheckRows.length,
     rechecks_dispatched: rechecksDispatched,
     rechecks_escalated: rechecksEscalated,

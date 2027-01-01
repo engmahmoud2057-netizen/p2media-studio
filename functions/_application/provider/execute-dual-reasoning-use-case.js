@@ -332,6 +332,10 @@ export async function executeDualReasoning(db, env = {}, {
         }
       }
       let paidTerminalFailure = null;
+      const studioMaxTok = Math.min(
+        8192,
+        Math.max(Number(maxTokens) || 0, capability === 'production_workday_episode_release' ? 4096 : 3072),
+      );
       const tryPaidStudio = async () => {
         try {
           const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import("../../_omega-paid-emergency.js");
@@ -353,7 +357,7 @@ export async function executeDualReasoning(db, env = {}, {
               capability,
               correlationId: corr,
               idempotencyKey: `emg:${capability}:${corr}`,
-              maxTokens: capability === 'production_workday_episode_release' ? 4096 : 3072,
+              maxTokens: studioMaxTok,
               jsonMode,
               thinkingLevel: studioThinking,
               // Never pass studioCall's free-only outbound() wrapper into the Founder-approved capped paid path;
@@ -403,7 +407,7 @@ export async function executeDualReasoning(db, env = {}, {
           channelId: cleanChannel,
           employeeId: canonEmp.id,
           capability,
-          maxTokens: capability === 'production_workday_episode_release' ? 4096 : 3072,
+          maxTokens: studioMaxTok,
           jsonMode,
           fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
         }).catch(() => null);
@@ -428,7 +432,7 @@ export async function executeDualReasoning(db, env = {}, {
           channelId: cleanChannel,
           employeeId: canonEmp.id,
           capability,
-          maxTokens: capability === 'production_workday_episode_release' ? 4096 : 3072,
+          maxTokens: studioMaxTok,
           jsonMode,
           skipGeminiReserve: true,
           fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,

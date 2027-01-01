@@ -35,6 +35,9 @@ import {
 import {
   normalizeMiniLongformPitches,
   adjudicateMiniLongformCouncilSelection,
+  planLongformSagaWaves,
+  extractLongformSagaContinuity,
+  assembleLongformSagaDraft,
 } from '../../_domain/media/longform-council-policy.js';
 import { loadRecent14DayTopicsAndVerses } from '../../_infrastructure/d1/repetition-repository.js';
 import { hydrateEnvConfig } from '../../_omega-env-config.js';
@@ -544,6 +547,8 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       revision_attempts: nextRev,
       code: reasonCode,
       ...(prior.mini_council ? { mini_council: prior.mini_council } : {}),
+      ...(prior.pitches_checkpoint ? { pitches_checkpoint: prior.pitches_checkpoint } : {}),
+      ...(prior.wave_2a_checkpoint ? { wave_2a_checkpoint: prior.wave_2a_checkpoint } : {}),
       ...(prior.draft_checkpoint ? { draft_checkpoint: prior.draft_checkpoint } : {}),
       ...statePatch,
       notes: [...new Set([...(Array.isArray(prior.notes) ? prior.notes.slice(-4) : []), extraNote].filter(Boolean))],
@@ -815,7 +820,19 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       totalWords = Number(prior.draft_checkpoint.totalWords || 0);
       genModelUsed = String(prior.draft_checkpoint.genModelUsed || 'checkpoint_resumed');
     } else {
-      const prompt = `${IMMUTABLE_HARD_RED_LINES_AR}
+      const wavePlan = planLongformSagaWaves(winningPitch, lfPolicy);
+      const act1OutlineStr = wavePlan.act1_outlines.map((c, idx) => `${idx + 1}) ${c}`).join(' | ');
+      const act2OutlineStr = wavePlan.act2_outlines.map((c, idx) => `${wavePlan.act1_count + idx + 1}) ${c}`).join(' | ');
+
+      // Stage 2A (Multi-Wave Saga v2): Packaging + Act I (chapters 1..act1_count) — bounded ~1,800-2,400 output tokens!
+      let wave2a = (prior.wave_2a_checkpoint?.wave2a?.title_ar && Array.isArray(prior.wave_2a_checkpoint?.wave2a?.script?.scenes) && prior.wave_2a_checkpoint.wave2a.script.scenes.length >= 2)
+        ? prior.wave_2a_checkpoint.wave2a
+        : null;
+      let wave2aResumed = Boolean(wave2a);
+      if (wave2a) {
+        genModelUsed = String(prior.wave_2a_checkpoint.genModelUsed || 'wave2a_resumed');
+      } else {
+        const prompt2a = `${IMMUTABLE_HARD_RED_LINES_AR}
 أنت الفريق الإبداعي المتكامل لقناة «${chRow.name}» (${chRow.handle}): نور الكاتبة (AGT-04) + يارا المصممة (AGT-05) + فارس مخرج الصوت (AGT-06) + آدم خبير الـ SEO (AGT-08) + جنى مهندسة المجتمع (AGT-09) + مازن محرر الإيقاع (AGT-12) + مالك المخرج السينمائي (AGT-15) + يوسف عالم النفس السلوكي (AGT-16).
 ${missionDirectiveAr}
 ${miniCouncilMandateBlock}
@@ -827,13 +844,14 @@ ${unifiedContract.directive_ar}
 ${podCraft.directive_ar}
 عناوين سابقة ممنوع تكرارها: ${recentTitles.slice(0, 12).join(' | ') || 'لا يوجد'}${siblingBlock}${priorNotesBlock}
 
-المطلوب: تنفيذ وكتابة **الحلقة الطويلة المعتمدة أعلاه من المجلس المصغّر وخالد (format: "long"، أبعاد 16:9 أفقية 1920x1080، مدتها ${lfPolicy.target_minutes_min} إلى ${lfPolicy.target_minutes_max} دقائق)** بحرية إخراجية وصوتية وبصرية كاملة 100% (اختيار حر للمحرك: \`engine_athar_cinema\`، أو \`engine_d_hybrid\`، أو \`stock\`، أو \`flux_ai_scenic\`، أو \`modern_parallax_canvas\`، أو \`engine_c_motion_board\`، أو المزج بينها بحرية فصل بفصل — بدون أي محرك أو صوت أو لون مفروض!).
-قواعد بناء الحلقة الطويلة (5–10 دقائق بصفر تكلفة):
-1) التزم بفكرة وقوس الفصول المعتمد من خالد، وقسّم الحلقة إلى **${lfPolicy.chapters_min} إلى ${lfPolicy.chapters_max} فصول سردية عميقة (\`scenes\`)**؛ كل فصل يمثّل دقيقة تقريباً (**90 إلى 155 كلمة عربية غنية ومشوّقة في \`voiceover\`**، بإجمالي **620 إلى 1150 كلمة للحلقة كاملة** لتحقيق مدة 5–10 دقائق حقيقية!).
-2) لكل فصل ضع \`"chapter_title_ar"\` جذاب (2–5 كلمات لبناء فصول يوتيوب \`00:00\` تلقائياً)، ووجّه البصريات بحرية كاملة:
-   - إن اخترت **«أثَر-أومني V3»** لأي فصل أو لقطة، استخدم \`"sub_shots"\` (2–3 لقطات/فصل) وركّب بحرية: \`cinema_plate\` (\`cam\`: \`push|pull|pan_left|pan_right|tilt_up|tilt_down|orbit\` + \`fx\`: \`none|rays|lanterns|stars|embers|rain|descent|sea_caustics\` + \`light_x/y\` + \`flux_prompt_en\`)، أو \`map_duel\` / \`relief_map_*\`، أو \`force_ratio\`، أو \`symbols\` (\`star|crescent|shield|drop\`, \`0..12\`)، مع \`line_ar\` و\`hero_ar\` و\`hero_style\`.
-   - وإن اخترت محركاً آخر (\`stock\` / \`flux_ai_scenic\` / \`engine_d_hybrid\` / \`modern_parallax_canvas\` / \`custom_scene_html\` / \`custom_svg_art\`) فمرّر حقوله بحرية (\`stock_query_en\` أو \`flux_prompt_en\` أو \`custom_scene_html\` أو \`custom_svg_art\` أو \`custom_engine_id\`) بدون أي إلزام بـ \`sub_shots\`.
-3) التزم بضوابط الشرع: صفر موسيقى (\`music_allowed: false\`)، صفر أحاديث ضعيفة أو غير موثقة، وفي \`REFLECTION_ONLY\` اترك \`surah_ayah_ref: null\` بدون كتابة آيات في \`voiceover\` (أو في \`AYAH_ANCHORED\` اجعل فصل الآية \`is_quran_recitation: true, voiceover: "", reciter_edition: "ar.alafasy"\` برقم \`سورة:آية\` دقيق).
+المطلوب (الموجة الأولى 2A من بناء الحلقة الطويلة — \`format: "long"\` أبعاد 16:9 أفقية \`1920x1080\`، إجمالي الحلقة ${wavePlan.total_chapters} فصول بمدة ${lfPolicy.target_minutes_min}–${lfPolicy.target_minutes_max} دقائق):
+اكتبي **التغليف الكامل للحلقة + فصول النصف الأول فقط (الفصول 1 إلى ${wavePlan.act1_count} من أصل ${wavePlan.total_chapters})**: ${act1OutlineStr}.
+*(ستُكتب فصول النصف الثاني ${wavePlan.act1_count + 1} إلى ${wavePlan.total_chapters} في الموجة التالية 2B تلقائياً بنفس الصوت والهوية لضمان أعلى عمق وسرعة بدون قص!)*
+قواعد الموجة الأولى (2A):
+1) اكتبي **${wavePlan.act1_count} فصول سردية عميقة في \`scenes\`**؛ كل فصل يمثّل دقيقة تقريباً (**95 إلى 150 كلمة عربية غنية ومشوّقة في \`voiceover\`**).
+2) لكل فصل ضع \`"chapter_title_ar"\` جذاب (2–5 كلمات لبناء فصول يوتيوب \`00:00\` تلقائياً)، ووجّه البصريات بحرية 100% (اختيار حر للمحرك: \`engine_athar_cinema\` بمكونات Omni V3 أو \`engine_d_hybrid\` أو \`stock\` أو \`flux_ai_scenic\` أو \`modern_parallax_canvas\` أو \`engine_c_motion_board\` — بدون أي محرك أو صوت أو لون مفروض!):
+   - إن اخترت **«أثَر-أومني V3»** لفصل فمرّر \`"sub_shots"\` (2 لقطات/فصل) وركّب بحرية \`cinema_plate\` / \`map_duel\` / \`force_ratio\` / \`symbols\`؛ وإن اخترت محركاً آخر فمرّر \`stock_query_en\` أو \`flux_prompt_en\` أو \`custom_scene_html\` بحرية.
+3) التزم بضوابط الشرع والدقة التاريخية: صفر موسيقى (\`music_allowed: false\`)، صفر أحاديث ضعيفة، وفي القصص التاريخية والسيرة التزم بالثابت في المصادر الموثوقة ولا تخترع أعماراً أو تواريخ رقمية غير مؤكدة. في \`REFLECTION_ONLY\` اترك \`surah_ayah_ref: null\` بدون كتابة آيات في \`voiceover\` (أو في \`AYAH_ANCHORED\` اجعل فصل الآية \`is_quran_recitation: true, voiceover: "", reciter_edition: "ar.alafasy"\` برقم \`سورة:آية\` دقيق).
 4) غلاف يوتيوب عريض 16:9 (\`1280x720\`) عالي الـ CTR في \`thumbnail_flux_prompt_en\` + \`thumbnail_hook_ar\` (2–4 كلمات خاطفة) + هاشتاجات بحثية قوية **بدون \`#shorts\`**.
 
 أرجع JSON صالح فقط:
@@ -888,26 +906,116 @@ ${podCraft.directive_ar}
   }
 }`;
 
-      const genRes = await callGeminiCreator(env, prompt, {
-        ...(fetchImpl ? { fetchImpl } : {}),
-        db,
-        channelId,
-        employeeId: 'AGT-04',
-        capability: 'production_workday_episode_release',
-        checkpointOnDualFailure: false,
-        temperature: 0.72,
-        jsonMode: true,
-        thinkingLevel: 'low',
-        maxTokens: 8192,
-        preferredModels: CREATIVE_WRITER_MODELS,
-        forbidGroq: true,
-      });
+        const genRes2a = await callGeminiCreator(env, prompt2a, {
+          ...(fetchImpl ? { fetchImpl } : {}),
+          db,
+          channelId,
+          employeeId: 'AGT-04',
+          capability: 'production_workday_episode_release',
+          checkpointOnDualFailure: false,
+          temperature: 0.72,
+          jsonMode: true,
+          thinkingLevel: 'low',
+          maxTokens: 4096,
+          preferredModels: CREATIVE_WRITER_MODELS,
+          forbidGroq: true,
+        });
 
-      const draft = extractJsonSafe(genRes?.text);
-      if (!genRes?.model || !draft?.title_ar || !Array.isArray(draft?.script?.scenes)) {
-        return await deferLongform('LLM_CALL_FAILED', { statePatch: { mini_council: miniCouncil } });
+        wave2a = extractJsonSafe(genRes2a?.text);
+        if (!genRes2a?.model || !wave2a?.title_ar || !Array.isArray(wave2a?.script?.scenes) || wave2a.script.scenes.length < 2) {
+          return await deferLongform('LLM_CALL_FAILED', { statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: null } });
+        }
+        genModelUsed = genRes2a.model;
       }
-      genModelUsed = genRes.model;
+
+      // Zero-Regression Short-Circuit: if Wave 2A already produced all >=chapters_min chapters cleanly, skip Wave 2B!
+      let draft = null;
+      const minRequiredChapters = Math.max(5, Number(lfPolicy.chapters_min || 6));
+      if (wave2a.script.scenes.length >= minRequiredChapters) {
+        draft = wave2a;
+      } else {
+        // Persist Wave 2A checkpoint immediately so any transient Stage 2B error resumes straight at Wave 2B!
+        const wave2aCheckpoint = { wave2a, genModelUsed };
+        if (!wave2aResumed) {
+          await db.prepare(
+            `UPDATE omega_idempotency_keys SET response_json = ?, updated_at = ?
+              WHERE idempotency_key = ? AND correlation_id = ?`
+          ).bind(
+            JSON.stringify({
+              ...prior,
+              slot: 'longform_daily',
+              attempts: prevAttempts + 1,
+              mini_council: miniCouncil,
+              wave_2a_checkpoint: wave2aCheckpoint,
+            }),
+            new Date().toISOString(),
+            releaseKey,
+            corr,
+          ).run().catch(() => {});
+        }
+
+        const continuity = extractLongformSagaContinuity(wave2a.script.scenes);
+        const lockedVoice = String(wave2a.script?.voice_name || 'Charon').trim();
+        const lockedDialect = String(wave2a.script?.dialect || wave2a.dialect || 'egyptian').trim();
+        const lockedEngine = String(wave2a.script?.production_engine || winningPitch.recommended_engine || lfPolicy.preferred_engine).trim();
+        const prompt2b = `${IMMUTABLE_HARD_RED_LINES_AR}
+أنت نور الكاتبة (AGT-04) + مالك المخرج السينمائي (AGT-15) لقناة «${chRow.name}».
+هذه هي **الموجة الثانية والأخيرة (2B)** لاستكمال نفس الحلقة الطويلة بدون أي تكرار للفصول السابقة:
+• العنوان المثبّت: «${wave2a.title_ar}»
+• الموضوع: ${wave2a.topic_ar || winningPitch.topic_ar}
+• اللهجة المثبّتة: \`${lockedDialect}\` | الصوت المثبّت: \`${lockedVoice}\` | المحرك المثبّت: \`${lockedEngine}\` | وضع الآيات: \`${wave2a.script?.verse_mode || 'REFLECTION_ONLY'}\`
+• الفصول المكتوبة بالفعل في النصف الأول (ممنوع تكرارها): ${continuity.act1_chapter_titles_ar.join(' ← ')}
+• نهاية آخر جملة في النصف الأول للاستكمال السلس: «${continuity.last_voiceover_tail_ar}»
+• الفصول المطلوب كتابتها الآن (${wavePlan.act2_count} فصول متبقية بالترتيب حتى الخاتمة العميقة): ${act2OutlineStr}
+${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات خالد (AGT-14) الملزمة: ${miniCouncil.required_structural_fixes_ar.join(' | ')}` : ''}
+
+قواعد الموجة الثانية (2B):
+1) اكتبي **${wavePlan.act2_count} فصول سردية عميقة في \`scenes\`**؛ كل فصل **95 إلى 150 كلمة عربية** متصلة عضوياً بما قبله وتُغلق الحلقة بخاتمة مؤثرة غير وعظية (بدون قفز أو تلخيص سريع).
+2) حافظي على نفس الصوت (\`${lockedVoice}\`) ونفس المحرك والأسلوب البصري (ولكل فصل \`chapter_title_ar\` و\`visual_source\` و\`sub_shots\` أو \`flux_prompt_en\`/\`stock_query_en\` بحرية مع الالتزام الكامل بالحشمة: صفر وجوه/رؤوس/حيوانات/موسيقى).
+3) الدقة التاريخية والشرعية: التزمي بالثابت في المصادر الموثوقة ولا تخترعي أعماراً أو تواريخ رقمية غير مؤكدة؛ وفي \`REFLECTION_ONLY\` لا تكتبي آيات داخل \`voiceover\`.
+
+أرجع JSON صالح فقط بهذا الشكل:
+{
+  "scenes": [
+    {
+      "scene_role": "chapter_${wavePlan.act1_count + 1}",
+      "chapter_title_ar": "عنوان الفصل التالي",
+      "visual_source": "athar_cinema | stock | flux | motion_board",
+      "voice_name": "${lockedVoice}",
+      "locked_voice": "${lockedVoice}",
+      "voice_acting_style_en": "Performance direction matching Act I",
+      "on_screen_title_ar": "عنوان الفصل",
+      "on_screen_subtitle_ar": "مطابق للنص المنطوق",
+      "voiceover": "نص سردي غني من 95 إلى 150 كلمة يكمل القصة حتى الخاتمة..."
+    }
+  ]
+}`;
+
+        const genRes2b = await callGeminiCreator(env, prompt2b, {
+          ...(fetchImpl ? { fetchImpl } : {}),
+          db,
+          channelId,
+          employeeId: 'AGT-04',
+          capability: 'production_workday_episode_release',
+          checkpointOnDualFailure: false,
+          temperature: 0.7,
+          jsonMode: true,
+          thinkingLevel: 'low',
+          maxTokens: 4096,
+          preferredModels: CREATIVE_WRITER_MODELS,
+          forbidGroq: true,
+        });
+
+        const wave2b = extractJsonSafe(genRes2b?.text);
+        const assembled = assembleLongformSagaDraft(wave2a, wave2b, { winningPitch, lfPolicy });
+        if (!genRes2b?.model || !assembled.ok || !assembled.draft) {
+          return await deferLongform('LLM_CALL_FAILED_STAGE_2B', {
+            statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: wave2aCheckpoint },
+          });
+        }
+        draft = assembled.draft;
+        genModelUsed = genModelUsed === genRes2b.model ? genModelUsed : `${genModelUsed}+${genRes2b.model}`;
+      }
       draft.format = 'long';
 
       const scenes = draft.script.scenes;
@@ -916,7 +1024,7 @@ ${podCraft.directive_ar}
         return await deferLongform('LONGFORM_SCRIPT_TOO_SHORT', {
           isContentRevision: true,
           extraNote: `النص الحالي قصير جداً (${scenes.length} فصول، ${totalWords} كلمة فقط) — يجب أن يكون ${lfPolicy.chapters_min}–${lfPolicy.chapters_max} فصول بإجمالي 620–1150 كلمة لتحقيق فيديو وثائقي 5–10 دقائق.`,
-          statePatch: { mini_council: miniCouncil, draft_checkpoint: null },
+          statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: null, draft_checkpoint: null },
         });
       }
 
@@ -925,7 +1033,7 @@ ${podCraft.directive_ar}
         return await deferLongform('CROSS_CHANNEL_CONTAMINATION_BLOCKED', {
           isContentRevision: true,
           extraNote: 'أزل أي إشارة أو كلمة تخص قناة أخرى.',
-          statePatch: { mini_council: miniCouncil, draft_checkpoint: null },
+          statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: null, draft_checkpoint: null },
         });
       }
       const modesty = detectReligiousModestyViolation(draft, { channelId });
@@ -933,7 +1041,7 @@ ${podCraft.directive_ar}
         return await deferLongform('POLICY_RELIGIOUS_MODESTY_GUARD', {
           isContentRevision: true,
           extraNote: 'التزم بضابط الحشمة الشرعية الكامل في كل الأوصاف البصرية.',
-          statePatch: { mini_council: miniCouncil, draft_checkpoint: null },
+          statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: null, draft_checkpoint: null },
         });
       }
       const checked = await validateDraft(channelId, draft, parseValidSurahAyahRef);
@@ -941,7 +1049,7 @@ ${podCraft.directive_ar}
         return await deferLongform(checked.error, {
           isContentRevision: true,
           extraNote: `اضبط ضابط الآيات بدقة (${checked.error}): إما REFLECTION_ONLY بدون أي آية، أو AYAH_ANCHORED بتلاوة بشرية معتمدة.`,
-          statePatch: { mini_council: miniCouncil, draft_checkpoint: null },
+          statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: null, draft_checkpoint: null },
         });
       }
 
@@ -959,7 +1067,7 @@ ${podCraft.directive_ar}
           extraNote: siblingCollision
             ? `الفكرة تتشابه مع حلقة شورت اليوم («${siblingCollision.title_ar}») — ابتكر موضوعاً وعالماً وثائقياً مختلفاً تماماً.`
             : `تجنب تكرار مواضيع/آيات آخر 14 يوماً (${(repCheck.reasons || []).join(', ')}).`,
-          statePatch: { mini_council: null, draft_checkpoint: null },
+          statePatch: { mini_council: null, wave_2a_checkpoint: null, draft_checkpoint: null },
         });
       }
 
@@ -1036,7 +1144,7 @@ ${podCraft.directive_ar}
         return await deferLongform('YPP_GATE_REVISION_REQUIRED', {
           isContentRevision: true,
           extraNote: 'تأكد من أصالة العنوان والوصف وخلوهما من أي عبارات مضللة لسياسات YPP.',
-          statePatch: { mini_council: miniCouncil, draft_checkpoint: null },
+          statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: null, draft_checkpoint: null },
         });
       }
 
@@ -1050,6 +1158,7 @@ ${podCraft.directive_ar}
           slot: 'longform_daily',
           attempts: prevAttempts + 1,
           mini_council: miniCouncil,
+          wave_2a_checkpoint: null,
           draft_checkpoint: { finalEp, seoFinal, ypp, totalWords, genModelUsed },
         }),
         new Date().toISOString(),
@@ -1069,6 +1178,7 @@ ${podCraft.directive_ar}
         extraNote: items,
         statePatch: {
           mini_council: miniCouncil,
+          wave_2a_checkpoint: null,
           draft_checkpoint: isDeferred ? { finalEp, seoFinal, ypp, totalWords, genModelUsed } : null,
         },
       });

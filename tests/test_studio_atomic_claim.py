@@ -258,6 +258,52 @@ class StudioAtomicRuntime(unittest.TestCase):
                 self.assertEqual(res_br['model'], 'deepseek/deepseek-v4.1-flash:free')
                 self.assertEqual(res_br['response_id'], 'sb-resp-ds-01')
 
+    def test_qa_incomplete_finish_reason_falls_through_while_spoofed_model_fails_closed(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'GEMINI_API_KEY': 'offline-key', 'STUDIO_QA_RETRY_DELAY_SEC': '0'}):
+            folder = Path(root)
+            video = folder / 'output.mp4'
+            video.write_bytes(b'fixture-video-finish-reason')
+            verdict = {'score': 91, 'verdict': 'PASS', 'lip_sync_ok': True, 'pronunciation_ok': True,
+                       'captions_ok': True, 'issues_ar': [], 'summary_ar': 'passed after MAX_TOKENS fallback'}
+            truncated_38 = {'modelVersion': 'gemini-3.8-flash', 'responseId': 'resp-38-trunc',
+                            'candidates': [{'finishReason': 'MAX_TOKENS', 'content': {'parts': [{'text': '{"score":9'}]}}]}
+            ok_h4 = {'modelVersion': 'gemini-4-hydrogen', 'responseId': 'resp-h4-ok',
+                     'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(verdict)}]}}]}
+            def open_seq(req, timeout=85):
+                if 'gemini-3.8-flash' in req.full_url:
+                    return Response(truncated_38)
+                return Response(ok_h4)
+            with patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
+                    patch.object(renderer.urllib.request, 'build_opener') as opener:
+                opener.return_value.open.side_effect = open_seq
+                res = renderer.audit_rendered_video_qa(video, EP, 40, folder, qualified_model='gemini-3.8-flash')
+                self.assertTrue(res['can_export_publish'])
+                self.assertEqual(res['model'], 'gemini-4-hydrogen')
+                self.assertEqual(res['models_attempted'], ['gemini-3.8-flash', 'gemini-4-hydrogen'])
+
+            # Spoofed modelVersion MUST still fail closed immediately without falling through!
+            spoofed_38 = {'modelVersion': 'spoofed-model', 'responseId': 'resp-38-spoof',
+                          'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(verdict)}]}}]}
+            with patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
+                    patch.object(renderer.urllib.request, 'build_opener') as opener:
+                opener.return_value.open.return_value = Response(spoofed_38)
+                res_spoof = renderer.audit_rendered_video_qa(video, EP, 40, folder, qualified_model='gemini-3.8-flash')
+                self.assertFalse(res_spoof['can_export_publish'])
+                self.assertEqual(res_spoof['verdict'], 'QA_UNVERIFIED')
+                self.assertEqual(res_spoof['models_attempted'], ['gemini-3.8-flash'])
+                self.assertIn('Complete response or exact Gemini provider receipt missing.', res_spoof['issues'])
+
+    def test_resolve_youtube_publish_schedule_rolls_past_iso_without_rec_cairo(self):
+        import datetime as _dt
+        now_utc = _dt.datetime(2027, 1, 1, 20, 0, tzinfo=_dt.timezone.utc)
+        sched = renderer.resolve_youtube_publish_schedule(
+            {'script': {'scheduled_publish_at': '2027-01-01T04:15:00Z'}},
+            now_utc=now_utc,
+        )
+        self.assertEqual(sched['publish_mode'], 'scheduled_publishAt')
+        self.assertEqual(sched['privacy_status'], 'private')
+        self.assertEqual(sched['publish_at_utc'], '2027-01-02T04:15:00Z')
+
     def test_pre_upload_settlement_failure_sets_upload_not_started(self):
         with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
             self.setup_run(Path(root), stack, env={**ENV, 'PUBLISH_YOUTUBE': 'false'})

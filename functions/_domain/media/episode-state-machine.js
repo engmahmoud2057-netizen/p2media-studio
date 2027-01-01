@@ -89,7 +89,7 @@ export const EPISODE_ALLOWED_TRANSITIONS = Object.freeze({
     'failed',
     'cancelled',
   ]),
-  qa_exhausted_escalated: Object.freeze(['remediated_ready_to_rerender', 'cancelled']),
+  qa_exhausted_escalated: Object.freeze(['remediated_ready_to_rerender', 'qa_recheck_pending', 'cancelled']),
   blocked_by_religious_guard: Object.freeze(['remediated_ready_to_rerender', 'cancelled']),
   evergreen_reserved: Object.freeze(['ypp_approved_ready_to_render', 'rendered_artifact_ready', 'cancelled']),
   youtube_upload_scheduled: Object.freeze(['published_youtube_verified', 'youtube_upload_not_public_verified', 'failed']),

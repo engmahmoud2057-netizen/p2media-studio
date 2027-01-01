@@ -191,3 +191,124 @@ export function adjudicateMiniLongformCouncilSelection(pitches = [], khalidRaw =
     pitch_audits: pitchAudits,
   };
 }
+
+/**
+ * Pure Multi-Wave Saga v2 Planner (Zero-I/O):
+ * Splits an approved 6–9 chapter Long-Form documentary outline into two bounded
+ * generation waves (Act I + Packaging, Act II Continuity) so neither LLM call
+ * ever exceeds Cloudflare Worker latency or 4096-token output caps.
+ */
+export function planLongformSagaWaves(winningPitch = {}, lfPolicy = {}) {
+  const minCh = Math.max(5, Math.min(9, Number(lfPolicy?.chapters_min || 6)));
+  const maxCh = Math.max(minCh, Math.min(10, Number(lfPolicy?.chapters_max || 9)));
+  const rawOutline = Array.isArray(winningPitch?.chapter_outline_ar)
+    ? winningPitch.chapter_outline_ar.map((c) => String(c || '').trim()).filter(Boolean)
+    : [];
+  const totalChapters = Math.max(minCh, Math.min(maxCh, rawOutline.length || minCh));
+  const paddedOutline = Array.from({ length: totalChapters }, (_, idx) =>
+    rawOutline[idx] || `الفصل ${idx + 1}`,
+  );
+  const act1Count = Math.max(3, Math.min(totalChapters - 2, Math.ceil(totalChapters / 2)));
+  const act2Count = Math.max(2, totalChapters - act1Count);
+  return {
+    total_chapters: totalChapters,
+    act1_count: act1Count,
+    act2_count: act2Count,
+    act1_outlines: paddedOutline.slice(0, act1Count),
+    act2_outlines: paddedOutline.slice(act1Count, act1Count + act2Count),
+  };
+}
+
+/**
+ * Extracts a compact continuity bridge from Act I so Act II continues the exact
+ * narrative arc, emotional register, and voice without repeating earlier chapters.
+ */
+export function extractLongformSagaContinuity(act1Scenes = []) {
+  const list = Array.isArray(act1Scenes) ? act1Scenes.filter((s) => s && typeof s === 'object') : [];
+  const titles = list.map((s, idx) => `${idx + 1}) ${String(s.chapter_title_ar || s.on_screen_title_ar || `الفصل ${idx + 1}`).trim()}`);
+  const lastScene = list[list.length - 1] || {};
+  const lastVoiceover = String(lastScene.voiceover || '').trim();
+  const tailText = lastVoiceover.length > 260 ? `…${lastVoiceover.slice(-260).trim()}` : lastVoiceover;
+  return {
+    act1_chapter_titles_ar: titles,
+    last_chapter_title_ar: String(lastScene.chapter_title_ar || lastScene.on_screen_title_ar || '').trim(),
+    last_voiceover_tail_ar: tailText,
+  };
+}
+
+/**
+ * Deterministic assembler that merges Stage 2A (Packaging + Act I) and Stage 2B (Act II)
+ * into a single coherent Long-Form draft with locked voice/dialect/engine continuity.
+ */
+export function assembleLongformSagaDraft(wave2a, wave2b, { winningPitch = null, lfPolicy = null } = {}) {
+  if (!wave2a || typeof wave2a !== 'object' || !Array.isArray(wave2a?.script?.scenes)) {
+    return { ok: false, code: 'SAGA_WAVE_2A_INVALID', draft: null };
+  }
+  const act1Scenes = wave2a.script.scenes.filter((s) => s && typeof s === 'object');
+  const rawAct2 = Array.isArray(wave2b?.scenes)
+    ? wave2b.scenes
+    : (Array.isArray(wave2b?.script?.scenes) ? wave2b.script.scenes : []);
+  const act2Scenes = rawAct2.filter((s) => s && typeof s === 'object');
+  if (act1Scenes.length < 2 || act2Scenes.length < 1) {
+    return {
+      ok: false,
+      code: act1Scenes.length < 2 ? 'SAGA_WAVE_2A_TOO_FEW_SCENES' : 'SAGA_WAVE_2B_EMPTY',
+      draft: null,
+    };
+  }
+
+  const lockedVoice = String(wave2a.script.voice_name || act1Scenes[0]?.voice_name || '').trim();
+  const lockedDialect = String(wave2a.script.dialect || wave2a.dialect || '').trim();
+  const defaultVisualSource = String(act1Scenes[0]?.visual_source || '').trim();
+  const seenVoiceovers = new Set(
+    act1Scenes.map((s) => String(s.voiceover || '').trim().replace(/\s+/g, ' ')).filter(Boolean),
+  );
+
+  const normalizedAct2 = [];
+  for (let i = 0; i < act2Scenes.length; i += 1) {
+    const raw = act2Scenes[i];
+    const voNorm = String(raw.voiceover || '').trim().replace(/\s+/g, ' ');
+    if (voNorm && seenVoiceovers.has(voNorm)) continue;
+    if (voNorm) seenVoiceovers.add(voNorm);
+    const chNum = act1Scenes.length + normalizedAct2.length + 1;
+    normalizedAct2.push({
+      ...raw,
+      scene_role: String(raw.scene_role || `chapter_${chNum}`).trim(),
+      chapter_title_ar: String(raw.chapter_title_ar || raw.on_screen_title_ar || `الفصل ${chNum}`).trim(),
+      ...(lockedVoice ? { voice_name: raw.voice_name || lockedVoice, locked_voice: raw.locked_voice || lockedVoice } : {}),
+      ...(defaultVisualSource && !raw.visual_source ? { visual_source: defaultVisualSource } : {}),
+    });
+  }
+
+  const maxCh = Math.max(6, Math.min(12, Number(lfPolicy?.chapters_max || 9) + 1));
+  const mergedScenes = [...act1Scenes, ...normalizedAct2].slice(0, maxCh);
+
+  const mergedDraft = {
+    ...wave2a,
+    format: 'long',
+    ...(lockedDialect ? { dialect: lockedDialect } : {}),
+    topic_ar: String(wave2a.topic_ar || winningPitch?.topic_ar || wave2a.title_ar || '').trim(),
+    ...(wave2b?.pinned_comment_ar && !wave2a.pinned_comment_ar ? { pinned_comment_ar: wave2b.pinned_comment_ar } : {}),
+    script: {
+      ...wave2a.script,
+      ...(lockedDialect ? { dialect: lockedDialect } : {}),
+      ...(lockedVoice ? { voice_name: lockedVoice } : {}),
+      scenes: mergedScenes,
+      saga_multi_wave: {
+        mode: 'two_wave_checkpointed_v2',
+        act1_chapters: act1Scenes.length,
+        act2_chapters: normalizedAct2.length,
+        total_chapters: mergedScenes.length,
+      },
+    },
+  };
+
+  return {
+    ok: mergedScenes.length >= 5,
+    code: mergedScenes.length >= 5 ? 'SAGA_DRAFT_ASSEMBLED' : 'SAGA_MERGED_TOO_FEW_CHAPTERS',
+    draft: mergedDraft,
+    act1_chapters: act1Scenes.length,
+    act2_chapters: normalizedAct2.length,
+    total_chapters: mergedScenes.length,
+  };
+}
