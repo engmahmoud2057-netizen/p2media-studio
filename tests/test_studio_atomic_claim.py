@@ -281,6 +281,25 @@ class StudioAtomicRuntime(unittest.TestCase):
                 self.assertEqual(res['model'], 'gemini-4-hydrogen')
                 self.assertEqual(res['models_attempted'], ['gemini-3.8-flash', 'gemini-4-hydrogen'])
 
+            # Versioned official suffix (-001 / -preview-*) MUST be accepted while -lite & spoofed MUST fail closed!
+            versioned_37 = {'modelVersion': 'gemini-3.7-flash-001', 'responseId': 'resp-37-ver',
+                            'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(verdict)}]}}]}
+            with patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
+                    patch.object(renderer.urllib.request, 'build_opener') as opener:
+                opener.return_value.open.return_value = Response(versioned_37)
+                res_ver = renderer.audit_rendered_video_qa(video, EP, 40, folder, qualified_model='gemini-3.7-flash')
+                self.assertTrue(res_ver['can_export_publish'])
+                self.assertEqual(res_ver['verifying_model'], 'gemini-3.7-flash')
+
+            lite_37 = {'modelVersion': 'gemini-3.7-flash-lite', 'responseId': 'resp-37-lite',
+                       'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(verdict)}]}}]}
+            with patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
+                    patch.object(renderer.urllib.request, 'build_opener') as opener:
+                opener.return_value.open.return_value = Response(lite_37)
+                res_lite = renderer.audit_rendered_video_qa(video, EP, 40, folder, qualified_model='gemini-3.7-flash')
+                self.assertFalse(res_lite['can_export_publish'])
+                self.assertEqual(res_lite['verdict'], 'QA_UNVERIFIED')
+
             # Spoofed modelVersion MUST still fail closed immediately without falling through!
             spoofed_38 = {'modelVersion': 'spoofed-model', 'responseId': 'resp-38-spoof',
                           'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(verdict)}]}}]}

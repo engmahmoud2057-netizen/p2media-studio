@@ -2780,6 +2780,21 @@ def evaluate_final_visual_coupling(render_meta: dict[str, Any] | None, qa_verdic
     return out
 
 
+def _matches_qualified_gemini_model(returned_model: Any, expected_model: str) -> bool:
+    """Matches exact Gemini model IDs and official versioned suffixes (-001, -preview-*, -exp-*, -latest),
+    strictly rejecting spoofed models and weak variants like -lite (parity with JS matchesQualifiedGeminiModel)."""
+    clean = re.sub(r"^models/", "", str(returned_model or "").strip(), flags=re.IGNORECASE)
+    base = re.sub(r"^models/", "", str(expected_model or "").strip(), flags=re.IGNORECASE)
+    if not clean or not base:
+        return False
+    if clean == base:
+        return True
+    if not clean.startswith(f"{base}-"):
+        return False
+    suffix = clean[len(base) + 1:]
+    return bool(re.fullmatch(r"(?:\d{3,}|preview(?:-[0-9-]+)?|exp(?:-[0-9-]+)?|latest)", suffix))
+
+
 def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float, work_dir: Path, render_meta: dict[str, Any] | None = None, *, qualified_model: str | None = None) -> dict[str, Any]:
     """AGT-11 (ليلى): STRICT Multimodal Video, Lip-Sync & Egyptian Pronunciation QA Gatekeeper — ZERO rubber-stamping!"""
     # 1. Deterministic Hard Gates (Audio, Pacing, Frozen-Mouth Talking Portraits, Robotic TTS Fallback)
@@ -3065,17 +3080,21 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                     open_request = urllib.request.build_opener(_NoRedirects).open if qualified_model else urllib.request.urlopen
                     with open_request(req, timeout=85) as r:
                         d = json.loads(r.read().decode("utf-8"))
-                        response_id = d.get("responseId") or r.headers.get("x-request-id")
+                        response_id = d.get("responseId") or r.headers.get("x-request-id") or r.headers.get("x-goog-request-id")
                     if qualified_model:
                         cand0 = (d.get("candidates") or [{}])[0]
                         finish_reason = cand0.get("finishReason")
+                        returned_mv = d.get("modelVersion")
                         bad_identity = (
-                            d.get("modelVersion") != model
+                            not _matches_qualified_gemini_model(returned_mv, model)
                             or not isinstance(response_id, str)
                             or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response_id)
                         )
                         if bad_identity:
-                            print("[AGT-11] Complete response or exact Gemini provider receipt missing.")
+                            print(
+                                f"[AGT-11] Complete response or exact Gemini provider receipt missing "
+                                f"(expected={model}, got_modelVersion={returned_mv!r}, has_resp_id={bool(response_id)})."
+                            )
                             return {
                                 "agent": f"AGT-11 ليلى ({model} receipt unverified)",
                                 "score": None,
