@@ -327,7 +327,7 @@ test('One rule decides which saved receipts are approved, in code and in SQL', a
 
 test('The site says plainly whether Grok has a key, and never shows the key', () => {
   const health = (grokKeyPresent) => buildAstraProviderHealth({ healthRows: [{ provider: 'gemini', status: 'HEALTHY' }], grokKeyPresent });
-  assert.equal(health(true).grok.tone, 'green');
+  assert.equal(health(true).grok.label, 'جاهز، لسه متطلبش', 'a key alone is not a working writer');
   assert.equal(health(false).grok.label, 'المفتاح لسه متضافش');
   assert.ok(!('grok' in health()));
 });
@@ -381,4 +381,20 @@ test('When Google cannot review, the site transcribes and judges the film inside
   assert.equal((await post(look)).body.error, 'EMERGENCY_DAILY_CAP_REACHED');
   d1.sql.exec("UPDATE omega_control_state SET kill_switch_active = 1 WHERE id = 'global'");
   assert.equal((await post(listen)).body.error, 'OMEGA_KILL_SWITCH_OR_DISABLED');
+});
+
+test('The dashboard reports what Grok last did, not only that a key exists', () => {
+  const grok = (paidCalls, grokKeyPresent = true) => buildAstraProviderHealth({ emergencySpend: { used_usd: 0 }, grokKeyPresent, paidCalls }).grok.tone;
+  const call = (status, cost_source) => [{ model: 'deepseek/x', status: 'SETTLED' }, { model: 'grok-4.7', status, cost_source }];
+  assert.deepEqual([grok([], false), grok([]), grok(call('SETTLED', 'PROVIDER_REPORTED')), grok(call('SETTLED', 'PROVIDER_REPORTED_UNUSABLE')), grok(call('FAILED', 'HTTP_403'))],
+    ['warn', 'muted', 'green', 'warn', 'warn']);
+});
+
+test('A refusal keeps the provider’s reason and never the key', async () => {
+  const d1 = await setup();
+  const answer = await callPaidGrok(d1.db, prodEnv(d1.db), {
+    prompt: 'اكتب', channelId: 'tamanina_space', employeeId: 'AGT-04', capability: WRITER,
+    fetchImpl: async (url) => (String(url).endsWith('/language-models') ? Response.json({ models: [GROK_47] }) : new Response('no credits for xai-abc123', { status: 403 })),
+  });
+  assert.deepEqual([answer.error_code, answer.detail], ['GROK_HTTP_403', 'no credits for [key]']);
 });

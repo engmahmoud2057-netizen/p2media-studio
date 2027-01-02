@@ -312,7 +312,7 @@ export async function executeDualReasoning(db, env = {}, {
       }
       await writeOmegaAuditLog(db, {
         actor: canonEmp.id, action: 'STUDIO_PAID_SKIPPED', channelId: cleanChannel, correlationId: corr, outcome: grok?.error_code || 'PAID_CALL_EXCEPTION',
-        detail: { capability, trigger: 'GROK_FIRST' },
+        detail: { capability, trigger: 'GROK_FIRST', why: grok?.detail || null },
       }).catch(() => null);
       return null;
     }

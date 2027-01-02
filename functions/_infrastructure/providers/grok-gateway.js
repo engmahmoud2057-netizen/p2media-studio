@@ -127,7 +127,8 @@ export async function callPaidGrok(db, env, {
   if (!response.ok) {
     await close('FAILED', 0, `HTTP_${response.status}`).catch(() => null);
     await note(response.status, `HTTP_${response.status}`, 'REPORTED_ZERO', response.status === 429 ? 'RATE_LIMITED' : 'UNVERIFIED');
-    return deny(`GROK_HTTP_${response.status}`);
+    const why = (await response.text().catch(() => '')).replace(/xai-\S+/g, '[key]').slice(0, 200);
+    return deny(`GROK_HTTP_${response.status}`, { detail: why });
   }
 
   const cost = paidGrokCost(data?.usage) || { usd: estUsd, source: 'TOKEN_ESTIMATED' };
@@ -139,7 +140,10 @@ export async function callPaidGrok(db, env, {
   if (Number(saved?.meta?.changes || 0) !== 1) {
     return deny('EMERGENCY_PAID_SETTLEMENT_PERSISTENCE_FAILED', { settlement_failed: true, cost_usd: cost.usd, response_id: responseId });
   }
-  if (!text) return deny('GROK_UNUSABLE_ANSWER', { cost_usd: cost.usd });
+  if (!text) {
+    const why = `status=${data?.status} model=${served} reason=${data?.incomplete_details?.reason || ''} output=${(Array.isArray(data?.output) ? data.output : []).map((item) => item?.type)}`;
+    return deny('GROK_UNUSABLE_ANSWER', { cost_usd: cost.usd, detail: why.slice(0, 200) });
+  }
   await db.prepare(`INSERT INTO omega_audit_log (id, actor, action, channel_id, correlation_id, outcome, detail_json, created_at)
     VALUES (?, ?, 'PAID_GROK_USED', ?, ?, 'OK', ?, ?)`).bind(
     `OMG-AUD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`, employeeId || 'AGT-10', channelId, correlationId || resId,
