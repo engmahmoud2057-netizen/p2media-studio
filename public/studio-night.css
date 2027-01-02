@@ -1,0 +1,40 @@
+/* Studio keeps its dark appearance. Shared local typography and landscape with Astra. */
+@font-face{font-family:Vazir;src:url(/astra/assets/vazir.woff2);font-weight:100 900;font-display:swap}
+@font-face{font-family:Manrope;src:url(/astra/assets/manrope.woff2);font-weight:200 800;font-display:swap}
+:root{
+ --bg-deep:#10142e;--bg-base:#151931;
+ --glass-bg:linear-gradient(140deg,#222c53df,#171d3de6);
+ --glass-row:#dce3ff0c;--glass-row-hover:#dce3ff18;
+ --glass-border:#e2e7ff21;--glass-border-strong:#a8abf8a1;
+ --shadow-card:0 16px 38px #090f2d33;--radius-xl:28px;
+ --text-muted:#b7c1e2;--text-secondary:#dae1ff;--violet-soft:#c6c8ff;
+}
+html,body,button,input,textarea,select,.brand-name,.brand-sub,.kpi-num{font-family:Manrope,Vazir,sans-serif}
+.ambient-bg{background:linear-gradient(180deg,#1219378c,#111935e0 49%,#10142e 95%),url('/astra/assets/lake.jpg') 30% top/auto max(590px,54vw) no-repeat}
+.ambient-bg .orb{opacity:.16}
+.studio-header{padding:8px 2px 12px}
+.app-shell{gap:18px}
+.glass-card,.glass-modal-box,.glass-disclosure{backdrop-filter:blur(23px) saturate(130%);-webkit-backdrop-filter:blur(23px) saturate(130%)}
+.desktop-nav,.founder-pill,.mobile-dock{background:#161d40d6;border-color:#ffffff38;border-radius:36px}
+.nav-tab.active,.dock-tab.active{border-radius:40px;background:#e9edff;color:#292862}
+.nav-tab.active svg,.dock-tab.active svg{color:inherit}
+.glass-modal::backdrop{background:#070e29a1;backdrop-filter:blur(10px)}
+.glass-modal-box{background:linear-gradient(145deg,#242d52,#161b38);border-color:#ffffff30}
+.founder-avatar{background:#b1b9f3}
+#astraLink:not([hidden]){display:inline-flex;align-items:center;justify-content:center;min-height:41px;padding:7px 18px;border-radius:30px;font-size:14px;font-weight:700;text-decoration:none;background:#edefff;color:#292862}
+#astraLink:hover{background:white}
+#activeChannelProtected:empty{display:none}
+.glass-card,.tab-panel,.panel-col,.active-channel-meta,.active-channel-info{min-width:0;overflow-wrap:anywhere}
+@media(max-width:720px){
+ .studio-header,.active-channel-bar{flex-wrap:wrap}
+ .active-channel-bar .channel-select-wrap{max-width:100%}
+ .brand-lockup,.header-actions{gap:6px}
+ .two-col-fields{grid-template-columns:minmax(0,1fr)}
+ .glass-modal-box :is(input,textarea,select){font-size:16px;min-width:0}
+}
+@media(prefers-contrast:more),(prefers-reduced-transparency:reduce){.glass-card,.mobile-dock,.desktop-nav{background:#151931}.ambient-bg{background:#10142e}}
+.active-channel-title-row{flex-wrap:wrap}
+.active-channel-title-row strong{white-space:normal;overflow-wrap:anywhere;font-family:inherit}
+.provider-meta{min-width:0}
+.provider-row .chip{white-space:normal}
+@media(max-width:410px){.header-actions{flex-wrap:wrap}.section-head{flex-wrap:wrap}.channel-cards-grid{grid-template-columns:minmax(0,1fr)}.kpi-sub{overflow-wrap:anywhere}}

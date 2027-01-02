@@ -5,10 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#090912" />
   <title>P2Media Studio — استوديو الإنتاج الذكي</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/studio-night.css" />
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -68,10 +66,10 @@
           </svg>
           <span id="notifDot" class="notif-dot hidden" aria-hidden="true"></span>
         </button>
-        <button id="btnAutopilot" class="founder-pill on" type="button" title="التحكم في التشغيل التلقائي 24/7">
+        <button id="btnAutopilot" class="founder-pill" type="button" title="التحكم في التشغيل التلقائي 24/7">
           <span class="status-pulse" aria-hidden="true"></span>
-          <span id="autopilotLabel">24/7 نشط</span>
-          <img class="founder-avatar" src="/characters/zozo.jpg" alt="حساب المؤسس" />
+          <span id="autopilotLabel">جارٍ التحقق</span>
+          <img class="founder-avatar" src="/astra/assets/pose.png" alt="" />
         </button>
       </div>
     </header>
@@ -79,16 +77,16 @@
     <!-- Active Channel Selector Glass Bar (Exact Reference Pattern) -->
     <section class="active-channel-bar glass-card glow-violet" aria-label="القناة النشطة">
       <div class="active-channel-info">
-        <img id="activeChannelArt" class="channel-thumb" src="/characters/family_group.jpg" alt="صورة القناة النشطة" />
+        <img id="activeChannelArt" class="channel-thumb" src="/astra/assets/lake.jpg" alt="صورة القناة النشطة" />
         <div class="active-channel-meta">
           <span class="micro-label">القناة النشطة</span>
           <div class="active-channel-title-row">
-            <strong id="activeChannelName">Zozo &amp; Crew</strong>
-            <span id="activeChannelProtected" class="chip emerald">محمية</span>
+            <strong id="activeChannelName">جارٍ تحميل القناة</strong>
+            <span id="activeChannelProtected" class="chip emerald"></span>
           </div>
         </div>
       </div>
-      <a id="astraLink" hidden>مساحة العمل</a>
+      <a id="astraLink" hidden>فتح Astra</a>
       <div class="channel-select-wrap">
         <select id="channelSelect" aria-label="اختيار القناة النشطة"></select>
         <svg class="select-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
@@ -128,7 +126,7 @@
           </span>
           <strong id="kpiEmployees" class="kpi-num">—</strong>
           <span class="kpi-caption">الموظفون</span>
-          <small id="kpiBudgetChip" class="kpi-sub">الميزانية: <bdi dir="ltr">$0.00</bdi></small>
+          <small id="kpiBudgetChip" class="kpi-sub">ميزانية إضافية مستهدفة <bdi dir="ltr">$0</bdi></small>
         </article>
       </section>
 
@@ -140,7 +138,7 @@
             <div class="section-head">
               <div>
                 <h2 id="todayHeading" class="section-title">اليوم</h2>
-                <p id="todaySubtitle" class="section-sub">ما أنجزه فريق P2Media اليوم (بيانات D1 حية)</p>
+                <p id="todaySubtitle" class="section-sub">آخر نشاط مسجّل للقناة</p>
               </div>
               <span class="head-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
@@ -157,7 +155,7 @@
             <div class="section-head">
               <div>
                 <h2 id="channelsHomeHeading" class="section-title">القنوات</h2>
-                <p class="section-sub">الموظفون يديرون القناة النشطة وفق الموارد المتاحة (<bdi dir="ltr">$0.00</bdi>)</p>
+                <p class="section-sub">حالة الإعداد وآخر بيانات الاستخدام</p>
               </div>
               <button class="text-link-btn" data-jump-tab="channels" type="button">عرض التفاصيل</button>
             </div>
@@ -464,9 +462,9 @@
             <div class="section-head">
               <div>
                 <h2 class="section-title">الموارد والاتصالات (مدير الموارد الموحد)</h2>
-                <p class="section-sub">تشفير AES-256-GCM على السيرفر • بدون إعادة نشر • حماية حصة زوزو (<bdi dir="ltr">$0.00</bdi>)</p>
+                <p class="section-sub">إعداد الاتصال لا يضمن توفر الخدمة أو الحصة المجانية.</p>
               </div>
-              <span class="chip emerald"><bdi dir="ltr">$0.00</bdi> / شهر</span>
+              <span class="chip violet">الموارد</span>
             </div>
             <div id="resourcesDetailList" class="provider-list"></div>
             <details class="glass-disclosure" open>
@@ -542,17 +540,17 @@
           <article class="glass-card">
             <div class="section-head">
               <div>
-                <h2 class="section-title">إعدادات الحماية والمرحلة الحالية</h2>
-                <p class="section-sub">Phase 1 &amp; 2 — الميزات المستقبلية معطّلة لحماية الإنتاج</p>
+                <h2 class="section-title">ضوابط التشغيل</h2>
+                <p class="section-sub">مرجع الإعدادات. حالة التفعيل الفعلية غير متاحة في هذه اللوحة.</p>
               </div>
             </div>
             <details class="glass-disclosure">
-              <summary>عرض حالة أقفال الحماية (Feature Flags)</summary>
+              <summary>عرض قائمة الضوابط</summary>
               <div class="disclosure-body flags-list">
-                <div class="flag-row"><span>حماية قناة Zozo &amp; Crew والأصوات الـ 4</span><span class="chip emerald">مفعّل</span></div>
-                <div class="flag-row"><span>قفل الميزانية الصفرية (<bdi dir="ltr">$0.00</bdi> Fail-Closed)</span><span class="chip emerald">مفعّل</span></div>
-                <div class="flag-row"><span>CHANNEL_FACTORY &amp; RESOURCE_MANAGER</span><span class="chip emerald">جاهز (المرحلة 3)</span></div>
-                <div class="flag-row"><span>MULTI_PRODUCTION_MODES (تشغيل القنوات الجديدة)</span><span class="chip muted-chip">OFF (المرحلة 4)</span></div>
+                <div class="flag-row"><span>حماية قناة Zozo &amp; Crew والأصوات الـ 4</span></div>
+                <div class="flag-row"><span>قفل الميزانية الصفرية (<bdi dir="ltr">$0.00</bdi> Fail-Closed)</span></div>
+                <div class="flag-row"><span>CHANNEL_FACTORY &amp; RESOURCE_MANAGER</span></div>
+                <div class="flag-row"><span>MULTI_PRODUCTION_MODES (تشغيل القنوات الجديدة)</span></div>
               </div>
             </details>
           </article>

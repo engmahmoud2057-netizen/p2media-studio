@@ -11,7 +11,7 @@ form.addEventListener('submit', async event => {
       body: JSON.stringify(Object.fromEntries(new FormData(form))),
     });
     if (res.status === 204) {
-      location.replace('/');
+      location.replace(new URLSearchParams(location.search).get('from')==='astra'?'/astra/':'/');
       return;
     }
     msg.textContent = res.status === 401 ? 'اسم المستخدم أو كلمة المرور غير صحيحة.' : 'تعذّر فتح الجلسة. حاول مرة أخرى.';

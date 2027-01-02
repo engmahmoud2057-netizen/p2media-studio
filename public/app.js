@@ -58,6 +58,7 @@ function formatCairoShortTime(isoStr) {
 }
 
 function formatArabicCount(num) {
+  if(num==null||num==='')return '—';
   const n = Number(num);
   if (!Number.isFinite(n)) return '—';
   return n.toLocaleString('en-US');
@@ -184,7 +185,7 @@ function renderChannelCards(channels, activeId, targetEl) {
   const cards = (channels || []).map((c) => {
     const isZozo = c.id === 'zozo_crew';
     const isTamanina = c.id === 'tamanina_space';
-    const art = isZozo ? '/characters/zozo.jpg' : '/characters/family_group.jpg';
+    const art = isZozo ? '/characters/zozo.jpg' : '/astra/assets/lake.jpg';
     const mode = isZozo ? 'AI Cinema' : (isTamanina ? 'Motion + Stock (0 GPU)' : (c.character_bible?.production_engine || 'Adaptive Studio'));
     const activeBadge = Number(c.auto_pilot_enabled) === 1 ? 'نشطة تلقائياً' : 'متوقفة مؤقتاً';
     const badge = `${formatArabicCount(c.subscribers)} مشترك • ${activeBadge}`;
@@ -232,8 +233,8 @@ function renderTodayTimeline(d, ops) {
   const incidents = ops?.incidents_and_accountability || [];
   const latestInc = incidents[0] || null;
 
-  const p1 = dec?.today_primary_slot?.recommended_publish_time_cairo || dec?.publish_time_optimizer?.recommended_primary_cairo || '18:30';
-  const p2 = dec?.today_secondary_slot?.recommended_publish_time_cairo || dec?.publish_time_optimizer?.recommended_secondary_cairo || '21:30';
+  const p1 = dec?.today_primary_slot?.recommended_publish_time_cairo || dec?.publish_time_optimizer?.recommended_primary_cairo || '';
+  const p2 = dec?.today_secondary_slot?.recommended_publish_time_cairo || dec?.publish_time_optimizer?.recommended_secondary_cairo || '';
 
   const rows = [];
 
@@ -249,13 +250,13 @@ function renderTodayTimeline(d, ops) {
           <span>${escapeHtml(mtg ? (dec.meeting_summary_ar || `${mtg.id} (${mtg.model_used || 'AI'})`) : 'لا يوجد اجتماع مسجّل بعد في D1.')}</span>
         </div>
       </div>
-      <span class="tl-time">${escapeHtml(mtg ? formatCairoShortTime(mtg.created_at) : '09:00 ص')}</span>
+      <span class="tl-time">${escapeHtml(mtg ? formatCairoShortTime(mtg.created_at) : '—')}</span>
     </button>
   `);
 
   // 2. Current Production / Latest Real Episode
   const epStatusLabel = latestEp
-    ? (latestEp.publish_status === 'published_youtube_verified' ? 'نُشر لايف على يوتيوب' : (latestEp.publish_status === 'ypp_approved_ready_to_render' ? 'جاهز للنشر: فيديو جديد' : `حالة الإنتاج: ${latestEp.publish_status}`))
+    ? (latestEp.publish_status === 'published_youtube_verified' ? 'نُشر لايف على يوتيوب' : (latestEp.publish_status === 'ypp_approved_ready_to_render' ? 'جاهز لتجهيز الفيديو' : `حالة الإنتاج: ${latestEp.publish_status}`))
     : 'لا توجد حلقات جديدة مسجلة';
   rows.push(`
     <button class="timeline-row" data-jump-tab="production" type="button">
@@ -296,8 +297,8 @@ function renderTodayTimeline(d, ops) {
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
           </span>
           <div class="tl-copy">
-            <strong>حالة الاستقرار: صفر أعطال مفتوحة</strong>
-            <span>حارس المراقبة الاستباقية لم يرصد مشاكل حرجة في D1 اليوم.</span>
+            <strong>${Array.isArray(ops?.incidents_and_accountability)?'لا توجد أعطال في السجل المعروض':'حالة الأعطال غير متاحة'}</strong>
+            <span>عرض الموارد وسجل المتابعة</span>
           </div>
         </div>
         <span class="tl-time">الآن</span>
@@ -313,8 +314,8 @@ function renderTodayTimeline(d, ops) {
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
         </span>
         <div class="tl-copy">
-          <strong>مواعيد النشر القادمة (publishAt)</strong>
-          <span>جدولة YouTube التلقائية اليوم: ${escapeHtml(p1)} و ${escapeHtml(p2)} القاهرة • التقرير المسائي 11:00 م</span>
+          <strong>مواعيد النشر المقترحة</strong>
+          <span>${p1||p2?escapeHtml([p1,p2].filter(Boolean).join(' و '))+' بتوقيت القاهرة':'لا توجد مواعيد مقترحة في القرار.'}</span>
         </div>
       </div>
       <span class="tl-time">${escapeHtml(p1)}</span>
@@ -335,7 +336,7 @@ function renderResources(res) {
   const queue = res?.db_queue || {};
 
   // Home 3 Mini Tiles (Exact Reference Bottom Card)
-  const gemOk = String(probes.gemini_text_vision?.status || '').includes('ready');
+  const gemOk = res?.provider_probe_executed===true && probes.gemini_text_vision?.status==='ready';
   if ($('statusGemini')) $('statusGemini').textContent = gemOk ? 'يعمل' : (probes.gemini_text_vision?.status === 'configured_unverified' ? 'مُعدّ؛ التوفر غير متحقق' : 'غير متحقق');
   if ($('dotGemini')) $('dotGemini').className = `status-dot ${gemOk ? 'ok' : 'warn'}`;
 
@@ -344,21 +345,30 @@ function renderResources(res) {
   if ($('statusGpu')) $('statusGpu').textContent = fluxOk ? `دفتر محلي (${Math.round(remNeurons)}N)` : 'الحصة غير متحققة';
   if ($('dotGpu')) $('dotGpu').className = `status-dot ${fluxOk ? 'ok' : 'warn'}`;
 
-  const qaBlocked = Number(queue.qa_blocked || 0);
-  const readyQ = Number(queue.ready_queue ?? 0);
-  if ($('statusQueue')) $('statusQueue').textContent = !res?.db_queue ? 'الطابور غير متحقق' : qaBlocked > 0 ? `${qaBlocked} مرفوض QA` : `جاهز في السجل (${readyQ})`;
-  if ($('dotQueue')) $('dotQueue').className = `status-dot ${qaBlocked > 0 ? 'warn' : 'ok'}`;
+  const qaBlocked = queue.qa_blocked;
+  const readyQ = queue.ready_queue;
+  const hasQueue=Number.isFinite(readyQ)&&Number.isFinite(qaBlocked);
+  if ($('statusQueue')) $('statusQueue').textContent = !hasQueue ? 'الطابور غير متحقق' : qaBlocked > 0 ? `${qaBlocked} مرفوض QA` : `جاهز في السجل (${readyQ})`;
+  if ($('dotQueue')) $('dotQueue').className = `status-dot ${!hasQueue||qaBlocked > 0 ? 'warn' : 'ok'}`;
 
   // Resources Tab Detailed List
   const detail = $('resourcesDetailList');
   if (!detail) return;
+  const item=(name,probe,desc)=>{
+    const status=probe?.status;
+    const ok=res?.provider_probe_executed===true&&status==='ready';
+    const missing=['missing_key','binding_missing','optional_not_set','oauth_not_configured'].includes(status);
+    const badge=ok?'متحقق':status==='configured_unverified'?'مُعدّ فقط':missing?'غير مُعدّ':'غير متحقق';
+    return {name,desc,ok,badge};
+  };
   const rows = [
-    { name: 'Gemini API (Free Tier)', desc: `العقل (${probes.gemini_text_vision?.model || 'gemini-4-hydrogen'}) + الصوت (${probes.gemini_tts_voices?.model || 'gemini-3.8-flash-tts'})`, ok: gemOk, badge: gemOk ? 'يعمل • $0' : 'غير جاهز' },
-    { name: 'Cloudflare FLUX.2 Klein 4B', desc: `المستهلك اليوم: ${Math.round(fluxBudget.used_neurons || 0)} / ${fluxBudget.safe_ceiling_90pct || 9000} Neurons (المتبقي ${Math.round(remNeurons)})`, ok: fluxOk, badge: fluxOk ? 'متاح • $0' : 'قرب الحد' },
-    { name: 'Hugging Face ZeroGPU (Wan2.2)', desc: 'التحريك التوليدي المجاني (~206s / 300s يومياً لـ 2 Shorts × 5 مشاهد)', ok: true, badge: 'متاح • $0' },
-    { name: 'Groq Free Fallback', desc: `${probes.groq_free_api?.model || 'llama-3.3-70b'} — 1,000 طلب/يوم مجاناً`, ok: String(probes.groq_free_api?.status || '').includes('ready'), badge: String(probes.groq_free_api?.status || '').includes('ready') ? 'جاهز • $0' : 'غير مضبوط' },
-    { name: 'YouTube Data + Analytics + Reporting', desc: 'الرفع التلقائي + publishAt + Reporting API v1', ok: probes.youtube_auto_upload?.status === 'ready', badge: probes.youtube_auto_upload?.status === 'ready' ? 'متصل' : 'غير متصل' },
-    { name: 'TikTok Integration', desc: 'قراءة ورفع TikTok', ok: probes.tiktok_auto_upload?.status === 'ready', badge: probes.tiktok_auto_upload?.status === 'ready' ? 'متصل' : 'بانتظار OAuth' },
+    item('Gemini',probes.gemini_text_vision,'النصوص وتحليل الصور'),
+    item('Cloudflare FLUX',flux,fluxOk?`المتبقي في السجل المحلي ${formatArabicCount(remNeurons)} Neurons`:'بيانات الاستهلاك المحلي غير متاحة'),
+    item('Hugging Face ZeroGPU',probes.huggingface_zerogpu,'تحريك الفيديو'),
+    item('Groq',probes.groq_free_api,'معالجة النصوص'),
+    item('SandBase',probes.sandbase_free_api,'نماذج الاستدلال'),
+    item('YouTube',probes.youtube_auto_upload,'الرفع وإدارة القناة'),
+    item('TikTok',probes.tiktok_auto_upload,'قراءة الفيديوهات ورفعها'),
   ];
 
   detail.innerHTML = rows.map((r) => `
@@ -535,7 +545,7 @@ function renderAll(d) {
   // Active Channel Bar
   const isZozo = ch.id === 'zozo_crew';
   if ($('activeChannelName')) $('activeChannelName').textContent = isZozo ? 'Zozo & Crew' : ch.name;
-  if ($('activeChannelArt')) $('activeChannelArt').src = isZozo ? '/characters/family_group.jpg' : '/characters/zozo.jpg';
+  if ($('activeChannelArt')) $('activeChannelArt').src = isZozo ? '/characters/family_group.jpg' : '/astra/assets/lake.jpg';
   if ($('activeChannelProtected')) {
     $('activeChannelProtected').textContent = isZozo ? 'محمية' : ch.handle;
     $('activeChannelProtected').className = `chip ${isZozo ? 'emerald' : 'blue'}`;
@@ -548,19 +558,20 @@ function renderAll(d) {
   if ($('autopilotLabel')) $('autopilotLabel').textContent = on ? '24/7 نشط' : 'متوقف';
 
   // Home 3 KPI Cards (100% Real D1 Values)
-  if ($('kpiViews')) $('kpiViews').textContent = formatArabicCount(ch.views_28d || 0);
-  if ($('kpiHours')) $('kpiHours').textContent = `${ch.watch_hours_28d ?? 0} ساعة مشاهدة`;
-  if ($('kpiSubs')) $('kpiSubs').textContent = formatArabicCount(ch.subscribers || 0);
-  if ($('kpiSubsTarget')) $('kpiSubsTarget').textContent = `هدف YPP: ${ch.ypp_progress?.tier2_full_ad_revenue?.subs_pct || 0}%`;
+  if ($('kpiViews')) $('kpiViews').textContent = formatArabicCount(ch.views_28d);
+  if ($('kpiHours')) $('kpiHours').textContent = `${formatArabicCount(ch.watch_hours_28d)} ساعة مشاهدة`;
+  if ($('kpiSubs')) $('kpiSubs').textContent = formatArabicCount(ch.subscribers);
+  const yppPct=ch.ypp_progress?.tier2_full_ad_revenue?.subs_pct;
+  const yppLabel=Number.isFinite(yppPct)?yppPct+'%':'—';
+  if ($('kpiSubsTarget')) $('kpiSubsTarget').textContent = 'هدف YPP '+yppLabel;
   const empCount = Array.isArray(d.agents) ? d.agents.length : '—';
   if ($('kpiEmployees')) $('kpiEmployees').textContent = String(empCount);
   if ($('agentsCountChip')) $('agentsCountChip').textContent = `${empCount} موظف`;
 
   // Channels Tab YPP & AVP
   if ($('kpiAvp')) $('kpiAvp').textContent = `${ch.avg_pct_viewed ?? '—'}%`;
-  const yppPct = Math.max(ch.ypp_progress?.tier2_full_ad_revenue?.subs_pct || 0, 2);
-  if ($('yppFill')) $('yppFill').style.width = `${Math.min(100, yppPct)}%`;
-  if ($('kpiYpp')) $('kpiYpp').textContent = `${ch.ypp_progress?.tier2_full_ad_revenue?.subs_pct || 0}%`;
+  if ($('yppFill')) $('yppFill').style.width = `${Number.isFinite(yppPct)?Math.max(0,Math.min(100,yppPct)):0}%`;
+  if ($('kpiYpp')) $('kpiYpp').textContent = yppLabel;
 
   // Channel Artwork Grids (Home & Channels Tab)
   renderChannelCards(channels, ch.id, $('homeChannelCards'));
