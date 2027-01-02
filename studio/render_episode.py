@@ -2258,15 +2258,15 @@ def assert_youtube_upload_channel_match(
 def youtube_payload(episode, status_block):
     seo = episode.get("seo") or {}
     tags: list[str] = []
-    tags_chars = 0
     for raw_t in (seo.get("youtube_tags") or []):
         t = str(raw_t or "").strip()[:40]
         if not t or t in tags:
             continue
-        if len(tags) >= 15 or (tags_chars + len(t) + 1) > 460:
+        candidate = tags + [t]
+        wire_len = len(",".join(candidate)) + 2 * sum(" " in item for item in candidate)
+        if len(candidate) > 15 or wire_len > 480:
             break
-        tags.append(t)
-        tags_chars += len(t) + 1
+        tags = candidate
     desc = str(episode.get("description_ar") or "").strip()
     is_long_fmt = str(episode.get("format") or "short").strip().lower() == "long"
     yt_chapters = str(episode.get("computed_youtube_chapters_ar") or "").strip()

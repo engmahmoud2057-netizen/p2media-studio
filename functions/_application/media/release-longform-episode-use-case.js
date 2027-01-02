@@ -22,7 +22,7 @@ import {
   resolveChannelLongformPolicy,
 } from '../../_domain/channel/mission-contract-policies.js';
 import { detectSameDaySiblingWorldCollision } from '../../_domain/context/scoped-context-projector.js';
-import { filterTopicalCompetitorHashtags } from '../../_domain/analytics/competitor-scout-policies.js';
+import { selectTopicRelevantCompetitorSeo } from '../../_domain/analytics/competitor-scout-policies.js';
 import {
   parseValidSurahAyahRef,
   detect14DayMeetingRepetition,
@@ -756,38 +756,31 @@ export async function releaseDailyLongformEpisode(rawEnv, {
     const liveSeo = await Promise.race([
       researchLiveTagsAndHashtags(env, {
         topicAr: winningPitch?.topic_ar || winningPitch?.title_ar || 'قصص السيرة والتأمل الإيماني',
+        titleAr: winningPitch?.title_ar || '',
         channel: chRow,
         dialect: missionContract.dialect || 'egyptian',
         format: 'long',
         skipAiSeo: true,
+        db,
+        enableOAuthCompetitorMining: true,
       }).catch(() => null),
-      new Promise((resolve) => { seoTimer = setTimeout(() => resolve(null), 3500); }),
+      new Promise((resolve) => { seoTimer = setTimeout(() => resolve(null), 4500); }),
     ]).finally(() => { if (seoTimer) clearTimeout(seoTimer); });
-    const compHashtags = filterTopicalCompetitorHashtags(
-      [
-        ...(Array.isArray(liveSeo?.competitor_hashtags) ? liveSeo.competitor_hashtags : []),
-        ...(Array.isArray(marwanLongformBrief?.seo_digest?.competitor_hashtags) ? marwanLongformBrief.seo_digest.competitor_hashtags : []),
-        ...(Array.isArray(marwanBrief?.seo_digest?.competitor_hashtags) ? marwanBrief.seo_digest.competitor_hashtags : []),
+    const topicCompSeo = selectTopicRelevantCompetitorSeo({
+      topicAr: winningPitch?.topic_ar || '',
+      titleAr: winningPitch?.title_ar || '',
+      ownChannelName: chRow.name || '',
+      liveCompetitorTags: liveSeo?.competitor_tags || [],
+      liveCompetitorHashtags: liveSeo?.competitor_hashtags || [],
+      liveChannelTitles: liveSeo?.competitor_channel_titles || [],
+      marwanItems: [
+        ...(marwanLongformBrief?.items || []),
+        ...(marwanBrief?.items || []),
       ],
-      {
-        channelTitles: [
-          ...(marwanLongformBrief?.items || []).map((it) => it.channel_title),
-          ...(marwanBrief?.items || []).map((it) => it.channel_title),
-        ].filter(Boolean),
-        ownChannelName: chRow.name || '',
-      },
-    ).slice(0, 6);
-    const compChannelNamesLower = new Set([
-      ...(marwanLongformBrief?.items || []).map((it) => String(it.channel_title || '').trim().toLowerCase()),
-      ...(marwanBrief?.items || []).map((it) => String(it.channel_title || '').trim().toLowerCase()),
-    ].filter((x) => x.length >= 3));
-    const compTags = Array.from(new Set([
-      ...(Array.isArray(marwanLongformBrief?.seo_digest?.competitor_tags) ? marwanLongformBrief.seo_digest.competitor_tags : []),
-      ...(Array.isArray(marwanBrief?.seo_digest?.competitor_tags) ? marwanBrief.seo_digest.competitor_tags : []),
-    ]))
-      .map((t) => String(t || '').trim())
-      .filter((t) => t.length >= 2 && t.length <= 42 && !compChannelNamesLower.has(t.toLowerCase()) && !detectCrossChannelContamination(channelId, t).contaminated)
-      .slice(0, 8);
+    });
+    const compHashtags = topicCompSeo.competitor_hashtags;
+    const compTags = topicCompSeo.competitor_tags
+      .filter((t) => !detectCrossChannelContamination(channelId, t).contaminated);
     const podCraft = buildLongformPodCraftDirective();
 
     const priorNotesBlock = Array.isArray(prior.notes) && prior.notes.length
@@ -842,7 +835,7 @@ ${miniCouncilMandateBlock}
 ${marwanLongformBrief?.brief_ar || marwanBrief?.brief_ar || ''}
 ${salmaBrief?.brief_ar || ''}
 ${omegaLayersBriefAr || ''}
-${(compHashtags.length || compTags.length) ? `إشارات SEO موضوعية من منافسين صاعدين لتقوية Suggested Videos (بدون نسخ أسماء قنوات وبدون #shorts):${compHashtags.length ? ` هاشتاجات ${compHashtags.join(' ')}` : ''}${compTags.length ? ` | تاجات ${JSON.stringify(compTags)}` : ''}` : ''}
+${(compHashtags.length || compTags.length) ? `إشارات SEO موضوعية مطابقة لموضوع هذه الحلقة من منافسين صاعدين (للاستلهام الموضوعي فقط لتقوية Suggested Videos — اختر منها ما يطابق موضوع حلقة اليوم فقط وممنوع نقل تاج/هاشتاج لموضوع مختلف أو اسم قناة/سلسلة منافسة وبدون #shorts):${compHashtags.length ? ` هاشتاجات ${compHashtags.join(' ')}` : ''}${compTags.length ? ` | تاجات ${JSON.stringify(compTags)}` : ''}` : ''}
 ${unifiedContract.directive_ar}
 ${podCraft.directive_ar}
 عناوين سابقة ممنوع تكرارها: ${recentTitles.slice(0, 12).join(' | ') || 'لا يوجد'}${siblingBlock}${priorNotesBlock}
@@ -1097,9 +1090,11 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
         descriptionAr: draft.description_ar,
         pTamSeo: {
           ...(draft.seo || {}),
+          // Only topic-matched, rival-brand-stripped `compTags` (gated by `selectTopicRelevantCompetitorSeo`)
+          // plus live Egypt YouTube Autocomplete supplement AI-authored tags — off-topic rival tags never bleed!
           youtube_tags: [
             ...(Array.isArray(draft.seo?.youtube_tags) ? draft.seo.youtube_tags : []),
-            ...(Array.isArray(liveSeo?.youtube_tags) ? liveSeo.youtube_tags.slice(0, 8) : []),
+            ...(Array.isArray(liveSeo?.live_autocomplete_samples) ? liveSeo.live_autocomplete_samples.slice(0, 6) : []),
             ...compTags.slice(0, 6),
           ],
         },
