@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { cairoNow, ensureCreatorTables } from '../functions/_creator-core.js';
-import { generateEpisodeWithAgents, onRequest } from '../functions/api/episodes.js';
+import { generateEpisodeWithAgents, onRequest, runQaAutoRemediationSweep } from '../functions/api/episodes.js';
 import { ensureBudgetAndStateTables } from '../functions/_budget-controller.js';
 import { ensureOmegaTables } from '../functions/_omega-foundation.js';
 
@@ -142,6 +142,72 @@ test('Studio artifact receipt never claims publication or mutates another channe
   assert.deepEqual({...f.sql.prepare("SELECT publish_status, youtube_video_id FROM creator_episodes WHERE id='EP-ART-1'").get()},
     {publish_status:'rendered_artifact_ready', youtube_video_id:''});
   assert.equal(f.sql.prepare("SELECT COUNT(*) AS n FROM creator_production_state WHERE episode_id='EP-ART-1'").get().n,0);
+});
+
+test('technical QA recheck budget survives Studio settlements of the same artifact and restarts only for a new render', async t => {
+  const f = await fixture();
+  t.mock.method(globalThis, 'fetch', async () => assert.fail('no external provider calls allowed'));
+  const { iso } = cairoNow();
+  f.sql.prepare(`INSERT INTO creator_episodes
+    (id,channel_id,title_ar,hook_ar,description_ar,script_json,seo_json,ypp_report_json,publish_status,created_at,updated_at)
+    VALUES ('EP-RC-1','tamanina_space','عنوان','مقدمة','وصف','{"verse_mode":"REFLECTION_ONLY","scenes":[{},{},{}],"workday_provenance":{"slot":"primary","agt07_review":{"decision":"APPROVE","trace_id":"fixture"}}}','{}','{}','ypp_approved_ready_to_render',?,?)`)
+    .run(iso, iso);
+  let run = 3000;
+  const stored = () => JSON.parse(f.sql.prepare("SELECT qa_report_json FROM creator_episodes WHERE id='EP-RC-1'").get().qa_report_json);
+  const status = () => f.sql.prepare("SELECT publish_status FROM creator_episodes WHERE id='EP-RC-1'").get().publish_status;
+  const age = (patch) => f.sql.prepare("UPDATE creator_episodes SET qa_report_json=? WHERE id='EP-RC-1'").run(JSON.stringify(patch(stored())));
+  const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
+  // One Studio run whose Gemini chain stayed unavailable. Like the real runner, it reports nothing about earlier rechecks.
+  async function studioRun(artifact, extra = {}) {
+    run += 1;
+    const core = { episode_id: 'EP-RC-1', channel_id: 'tamanina_space', run_id: String(run), run_attempt: 1, deploy_sha: 'a'.repeat(40) };
+    const claim = await (await f.request('', { ...core, action: 'claim_studio_episode' })).json();
+    assert.equal(claim.status, 'STUDIO_EPISODE_CLAIMED', JSON.stringify(claim));
+    const settled = await (await f.request('', {
+      ...core, action: 'mark_published', claim_id: claim.studio_claim.claim_id, publish_status: 'qa_recheck_pending',
+      qa_report: { verdict: 'QA_UNVERIFIED', can_export_publish: false, qa_failure_kind: 'technical_provider_unavailable',
+        artifact_sha256: artifact, issues: ['503'], ...extra },
+    })).json();
+    assert.equal(settled.status, 'qa_recheck_pending', JSON.stringify(settled));
+  }
+  const sweep = () => runQaAutoRemediationSweep(
+    { DB: f.DB, GITHUB_DISPATCH_TOKEN: 'offline-tok', P2MEDIA_RUNTIME_ENV: 'production' },
+    { channelId: 'tamanina_space', maxSubstantive: 0,
+      fetchImpl: async url => (String(url).includes('/runs?') ? Response.json({ workflow_runs: [] }) : { ok: true, status: 204 }) },
+  );
+  const artifactA = 'b'.repeat(64);
+
+  await studioRun(artifactA);
+  assert.equal(stored().qa_recheck.retries, 0);
+  for (const [retry, backoff] of [[1, 15], [2, 30], [3, null]]) {
+    assert.equal((await sweep()).recheck_details[0].retry, retry);
+    const dispatchedAt = stored().qa_recheck.last_dispatched_at;
+    // A runner cannot hand itself a fresh budget either.
+    await studioRun(artifactA, { qa_recheck: { retries: 0 }, technical_revivals: 0 });
+    assert.equal(stored().qa_recheck.retries, retry, 'settlement must not reset the bounded retry counter');
+    assert.equal(stored().qa_recheck.last_dispatched_at, dispatchedAt, 'settlement must not erase the backoff clock');
+    const early = (await sweep()).recheck_details[0];
+    assert.equal(early.action, backoff ? 'DEFERRED_TECHNICAL_BACKOFF' : 'WAITING_FINAL_RETRY_COMPLETION');
+    if (backoff) assert.equal(early.cooldown_minutes, backoff);
+    age(qa => ({ ...qa, qa_recheck: { ...qa.qa_recheck, last_dispatched_at: ago(61) } }));
+  }
+  assert.equal((await sweep()).recheck_details[0].action, 'ESCALATED_QA_EXHAUSTED');
+  assert.equal(status(), 'qa_exhausted_escalated');
+
+  // The revival round (max 2) is part of the same budget and must survive its own settlement too.
+  age(qa => ({ ...qa, escalated_at: ago(61) }));
+  const revived = await sweep();
+  assert.equal(revived.technical_revivals, 1);
+  assert.equal(revived.recheck_details[0].retry, 1);
+  await studioRun(artifactA);
+  assert.equal(stored().technical_revivals, 1);
+  assert.equal(stored().qa_recheck.retries, 1);
+
+  // A genuinely new render starts its own recheck budget.
+  await studioRun('c'.repeat(64));
+  assert.equal(stored().qa_recheck.retries, 0);
+  assert.equal(stored().qa_recheck.last_dispatched_at ?? null, null);
+  assert.equal(stored().technical_revivals ?? 0, 0);
 });
 
 test('arm requires QA and timeout or replay cannot issue a second upload admission', async t => {

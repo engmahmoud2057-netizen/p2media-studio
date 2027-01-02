@@ -41,6 +41,7 @@ import {
   hasPassingStudioAvQa,
   extractApprovedAgt08Title,
   extractAgt05DesignSpec,
+  carryQaRecheckBudget,
   classifyAndBuildQaRejectionPayload,
 } from '../_domain/media/episode-pure-policies.js';
 import {
@@ -686,16 +687,22 @@ export async function onRequest({ request, env: rawEnv }) {
       const effectiveStatus = (rawStatus === 'qa_blocked_needs_fix' && !qa?.requires_format_review && structuredQa?.is_technical_qa_failure)
         ? 'qa_recheck_pending'
         : rawStatus;
+      const priorQaRow = effectiveStatus === 'qa_recheck_pending'
+        ? await env.DB.prepare('SELECT qa_report_json FROM creator_episodes WHERE id = ? AND channel_id = ? LIMIT 1')
+          .bind(epId, studioInput.channelId).first().catch(() => null)
+        : null;
+      const { technical_revivals, ...recheckBudget } = carryQaRecheckBudget(priorQaRow?.qa_report_json, structuredQa?.artifact_sha256);
       const enrichedQaJson = structuredQa
         ? JSON.stringify({
             ...qa,
             structured_rejection: structuredQa,
             ...(effectiveStatus === 'qa_recheck_pending'
               ? {
+                  technical_revivals,
                   qa_recheck: {
                     artifact_sha256: structuredQa.artifact_sha256,
                     artifact_pointer: qa?.artifact_pointer || null,
-                    retries: Number(qa?.qa_recheck?.retries || 0),
+                    ...recheckBudget,
                     max_retries: 3,
                     queued_at: new Date().toISOString(),
                   },

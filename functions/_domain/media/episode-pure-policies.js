@@ -426,6 +426,23 @@ export function buildRecentVisualVoiceAntiCloneDirective(recentEpisodeRows = [])
  * if another scheduled episode ALREADY occupies that exact publish hour (`YYYY-MM-DDTHH:MM`).
  */
 
+/**
+ * Bounded technical-QA recheck budget (3 retries x up to 3 rounds) belongs to one rendered artifact.
+ * The Studio runner reports only its latest review, so the saved report is the only source of truth:
+ * the same artifact keeps its counters and backoff clock, and a new render starts a fresh budget.
+ */
+export function carryQaRecheckBudget(priorQaJson, artifactSha256) {
+  const priorQa = (() => { try { return JSON.parse(priorQaJson || '{}'); } catch { return {}; } })();
+  const prior = priorQa?.qa_recheck || {};
+  const priorArtifact = prior.artifact_sha256 || priorQa?.artifact_sha256 || null;
+  const sameArtifact = Boolean(artifactSha256) && priorArtifact === artifactSha256;
+  return {
+    retries: sameArtifact ? Number(prior.retries || 0) : 0,
+    last_dispatched_at: (sameArtifact && prior.last_dispatched_at) || null,
+    technical_revivals: sameArtifact ? Number(priorQa?.technical_revivals || 0) : 0,
+  };
+}
+
 export function classifyAndBuildQaRejectionPayload(qa = {}, { artifactSha256 = null } = {}) {
   const issues = Array.isArray(qa?.issues) ? qa.issues.map((x) => String(x || '').trim()).filter(Boolean) : [];
   const summary = String(qa?.summary_ar || '').trim();
