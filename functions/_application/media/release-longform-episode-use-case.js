@@ -518,7 +518,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
   }
 
   const wdDate = String(workdayDate || cairoNow().date).slice(0, 10);
-  const existingClaim = (await longformRunsOfDay(db, channelId, wdDate).catch(() => [])).at(-1) || null;
+  const existingClaim = (await longformRunsOfDay(db, channelId, wdDate)).at(-1) || null;
   const releaseKey = existingClaim?.idempotency_key || longformReleaseKey(channelId, wdDate);
 
   let prior = extractJsonSafe(existingClaim?.response_json) || {};

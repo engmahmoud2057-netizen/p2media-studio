@@ -83,8 +83,21 @@ const STAGES = [
   ['act1', 'الموجة الأولى 2A'], ['act2', 'الموجة الثانية والأخيرة (2B)'], ['revision', 'الحلقة المرفوضة'],
 ];
 
+/** The live database refuses a LIKE or GLOB pattern over 50 bytes; plain SQLite does not, which hid a broken remake on 2027-01-02. */
+function limitPatternsLikeD1(sql) {
+  const matcher = (any, one, flags) => (pattern, value) => {
+    if (Buffer.byteLength(String(pattern)) > 50) throw new Error('LIKE or GLOB pattern too complex');
+    if (pattern === null || value === null) return null;
+    const source = String(pattern).replace(/[.+^${}()|\\]/g, '\\$&').replaceAll(any, '[\\s\\S]*').replaceAll(one, '[\\s\\S]');
+    return Number(new RegExp(`^${source}$`, flags).test(String(value)));
+  };
+  sql.function('like', { deterministic: true }, matcher('%', '_', 'i'));
+  sql.function('glob', { deterministic: true }, matcher('*', '?', ''));
+}
+
 async function setup(t, { callMs = 0, replies = {} } = {}) {
   const sql = new DatabaseSync(':memory:');
+  limitPatternsLikeD1(sql);
   const DB = {
     prepare: (query) => ({
       _p: [],
@@ -454,9 +467,10 @@ test('The Founder asks for today’s long episode again: a new run from the coun
   assert.equal(h.saved(h.today).episode_id, first.episode_id, 'the first run keeps its receipt');
 
   h.sql.prepare("INSERT INTO omega_audit_log (id, actor, action, channel_id, correlation_id, outcome, detail_json, created_at) VALUES ('A1', 'cloudflare_heartbeat', 'PRODUCTION_RELEASE_LANE', ?, 'c', 'OK', ?, '2027-01-02T15:45:00Z')")
-    .run(CHANNEL, JSON.stringify({ lane: 'longform', status: 'WAITING_FOR_DAILY_SHORTS_TO_FINISH' }));
+    .run(CHANNEL, JSON.stringify({ lane: 'longform', status: 'WAITING_FOR_DAILY_SHORTS_TO_FINISH', reason: 'ACTIVE_STUDIO_LOCK_FOR_SHORTS' }));
   const waiting = await readLongformRunState(h.DB, { channelId: CHANNEL, day: h.today });
-  assert.deepEqual([waiting.run, waiting.status, waiting.code, waiting.scheduler.status], [2, 'RETRYABLE_ERROR', 'FOUNDER_REMAKE', 'WAITING_FOR_DAILY_SHORTS_TO_FINISH']);
+  assert.deepEqual([waiting.run, waiting.status, waiting.code, waiting.scheduler.status, waiting.scheduler.reason, waiting.read_error],
+    [2, 'RETRYABLE_ERROR', 'FOUNDER_REMAKE', 'WAITING_FOR_DAILY_SHORTS_TO_FINISH', 'ACTIVE_STUDIO_LOCK_FOR_SHORTS', null]);
 
   const before = h.calls.length;
   const second = await h.release(h.today);
