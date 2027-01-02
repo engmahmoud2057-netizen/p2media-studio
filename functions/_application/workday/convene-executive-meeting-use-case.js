@@ -3,6 +3,7 @@
  * ================================================================================================
  */
 
+import { COUNCIL_BRIEF_BUDGET } from '../../_domain/workday/brief-selection-policy.js';
 import { normalizeRef, choicePrompt, verseChoice, versePolicy } from "../../_studio-remediation.js";
 import { parseChannelMissionContract, buildChannelMissionDirective } from "../../_domain/channel/mission-contract-policies.js";
 import { requestContext } from "../../_studio-transport.js";
@@ -264,8 +265,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     let [marwanBrief, salmaSelfBrief, khalidRetroBrief, councilSeoProbe] = (scheduled || founderFollowup)
       ? await Promise.all([
           loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1280 }).catch(() => null),
-          loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 750 }).catch(() => null),
-          loadLatestKhalidRetrospectiveBrief(db, { channelId, maxChars: 700 }).catch(() => null),
+          loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: COUNCIL_BRIEF_BUDGET.salmaSelfAudit }).catch(() => null),
+          loadLatestKhalidRetrospectiveBrief(db, { channelId, maxChars: COUNCIL_BRIEF_BUDGET.khalidRetro }).catch(() => null),
           env?.P2MEDIA_RUNTIME_ENV === 'production'
             ? Promise.race([
                 researchLiveTagsAndHashtags(env, {
@@ -313,8 +314,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       ]);
       [marwanBrief, salmaSelfBrief, khalidRetroBrief] = await Promise.all([
         loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1200 }).catch(() => marwanBrief),
-        loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 750 }).catch(() => salmaSelfBrief),
-        loadLatestKhalidRetrospectiveBrief(db, { channelId, maxChars: 700 }).catch(() => khalidRetroBrief),
+        loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: COUNCIL_BRIEF_BUDGET.salmaSelfAudit }).catch(() => salmaSelfBrief),
+        loadLatestKhalidRetrospectiveBrief(db, { channelId, maxChars: COUNCIL_BRIEF_BUDGET.khalidRetro }).catch(() => khalidRetroBrief),
       ]);
     }
     const freshD1EpRows = (scheduled || founderFollowup)

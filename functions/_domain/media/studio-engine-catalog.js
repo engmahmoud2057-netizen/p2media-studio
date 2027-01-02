@@ -41,6 +41,19 @@ export const CANONICAL_STUDIO_ENGINE_CATALOG = Object.freeze([
       'فعّله بـ `"custom_engine_id": "modern_parallax_canvas"` مع صورة `flux_prompt_en` أو بدونها لحركة كاميرا CSS/SVG خفيفة.',
     best_for_ar: 'بطاقات الخواطر العصرية السريعة والتركيبات الهندسية الهادئة.',
   }),
+  Object.freeze({
+    engine_id: 'motion_director',
+    aliases: Object.freeze([]),
+    title_ar: 'محرك «مُخرج الموشن»: يارا تصمم المشهد كله بنفسها، تشوف معاينته، وتصلحه قبل الرندر',
+    kind: 'python_video',
+    cost_usd: 0,
+    requires_gpu: false,
+    supports_tamanina: true,
+    supported_formats: Object.freeze(['short', 'long']),
+    scene_params_hint_ar:
+      'فعّله بـ `"visual_source": "motion_director"` مع `"motion_brief_ar"`: الصورة، وإيه اللي بيتحرك، وعند أنهي كلمة، وإيه يتسلّم للمشهد اللي بعده. من غير أي شكل أو لون جاهز. الحد 60 ثانية موشن في الحلقة. لا يستخدم لمشاهد التلاوة.',
+    best_for_ar: 'تحويل معنى أو رقم أو استعارة لمشهد مرسوم يتحرك مع الكلام، لما مفيش كاميرا تقدر تصوّره.',
+  }),
 ]);
 
 function safeParseObject(raw) {

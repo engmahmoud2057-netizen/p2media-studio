@@ -668,6 +668,7 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [], r
         s.video_query
         || s.stock_query_en
         || s.flux_prompt_en
+        || s.motion_brief_ar
         || subSig
         || (s.force_ratio ? `force_ratio:${s.force_ratio.left_count || ''}:${s.force_ratio.right_count || ''}:${s.force_ratio.left_label || ''}` : '')
         || (s.map_duel || s.map ? `map_duel:${(s.map_duel || s.map).label_a || ''}:${(s.map_duel || s.map).label_meet || ''}` : '')

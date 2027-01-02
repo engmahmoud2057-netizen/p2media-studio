@@ -18,12 +18,12 @@ test('Smart AI Living-Beings Policy (JS Domain #1): tamanina_space allows pure s
   assert.match(res.prompt_en, /strictly NO humans/);
 });
 
-test('Smart AI Living-Beings Policy (JS Domain #2): headed living beings on tamanina_space are reframed into symbolic cinematic metaphors with zero creature leaks', () => {
+test('Smart AI Living-Beings Policy (JS Domain #2): headed living beings on tamanina_space are removed from the designed scene with zero creature leaks and zero templates', () => {
   const cases = [
-    ['man praying peacefully in mosque at dawn', /prayer mat/i],
-    ['elderly person drinking warm tea cup beside rainy window', /tea cup/i],
-    ['traveler walking across golden desert sunset', /desert dunes/i],
-    ['eagle soaring over tranquil sea at sunrise', /ocean horizon/i],
+    ['man praying peacefully in mosque at dawn', /in mosque at dawn/i],
+    ['elderly person drinking warm tea cup beside rainy window', /tea cup beside rainy window/i],
+    ['traveler walking across golden desert sunset', /golden desert sunset/i],
+    ['eagle soaring over tranquil sea at sunrise', /tranquil sea at sunrise/i],
   ];
   for (const [prompt, cue] of cases) {
     const res = sanitizeAiVisualPromptForChannel(prompt, { channelId: 'tamanina_space', isScenicOnly: true });
@@ -68,4 +68,24 @@ test('Smart AI Living-Beings Policy (JS Domain #4): Option B permits modest dise
   assert.equal(resHeaded.reframed, true);
   assert.doesNotMatch(resHeaded.prompt_en, /tea cup/i);
   assert.equal(detectPositiveLivingBeingsInPrompt(resHeaded.prompt_en).has_living_beings, false);
+});
+
+test('Smart AI Living-Beings Policy (JS Domain #5): incident prompts pass, and the AGT-15 verdict beats the word scan', () => {
+  const opts = { channelId: 'tamanina_space', isScenicOnly: true };
+  for (const prompt of [
+    'Close-up of a hand opening a window curtain at dawn in a quiet Cairo apartment, no face, no full person',
+    'pre-dawn Cairo apartment window, a single open palm, no faces, no full human figures',
+  ]) {
+    const res = sanitizeAiVisualPromptForChannel(prompt, opts);
+    assert.equal(res.reframed, false, prompt);
+    assert.ok(res.prompt_en.startsWith(prompt));
+  }
+  const bus = 'Close-up of a hand holding a bus handle in a crowded Cairo morning bus, no clear faces, calm and human';
+  const judged = sanitizeAiVisualPromptForChannel(bus, { ...opts, visualVerdict: 'modest_hands' });
+  assert.equal(judged.decided_by, 'AGT-15');
+  assert.ok(judged.prompt_en.startsWith(bus));
+  assert.match(judged.prompt_en, /strictly NO faces/);
+  // Only the two safe verdicts exist here; anything else is scanned
+  const forged = sanitizeAiVisualPromptForChannel('a smiling man', { ...opts, visualVerdict: 'living_being' });
+  assert.equal(forged.prompt_en, '');
 });

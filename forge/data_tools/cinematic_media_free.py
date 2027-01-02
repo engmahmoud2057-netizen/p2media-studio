@@ -243,7 +243,7 @@ def search_nasa_videos(query: str, channel_id: str = "tamanina_space", limit: in
     q_check = check_media_policy(query, channel_id)
     if q_check["blocked"]:
         return []
-    safe_q = urllib.parse.quote(str(query or "aurora earth night stars").strip())
+    safe_q = urllib.parse.quote(str(query).strip())
     url = f"https://images-api.nasa.gov/search?q={safe_q}&media_type=video&page_size={max(5, limit * 3)}"
     try:
         data = _http_get_json(url, timeout=20)
@@ -290,7 +290,7 @@ def search_pexels_videos(query: str, channel_id: str = "tamanina_space", limit: 
     api_key = (os.environ.get("PEXELS_API_KEY") or "").strip()
     if not api_key or check_media_policy(query, channel_id)["blocked"]:
         return []
-    safe_q = urllib.parse.quote(str(query or "night sky clouds ocean light").strip())
+    safe_q = urllib.parse.quote(str(query).strip())
     url = f"https://api.pexels.com/videos/search?query={safe_q}&orientation=portrait&per_page={max(4, limit * 2)}"
     try:
         data = _http_get_json(url, headers={"Authorization": api_key}, timeout=20)
@@ -325,7 +325,7 @@ def search_pixabay_videos(query: str, channel_id: str = "tamanina_space", limit:
     api_key = (os.environ.get("PIXABAY_API_KEY") or "").strip()
     if not api_key or check_media_policy(query, channel_id)["blocked"]:
         return []
-    safe_q = urllib.parse.quote(str(query or "night sky clouds water light").strip())
+    safe_q = urllib.parse.quote(str(query).strip())
     url = f"https://pixabay.com/api/videos/?key={urllib.parse.quote(api_key)}&q={safe_q}&per_page={max(4, limit * 2)}&safesearch=true"
     try:
         data = _http_get_json(url, timeout=20)
@@ -359,7 +359,7 @@ def search_wikimedia_commons_media(query: str, channel_id: str = "tamanina_space
     """Keyless public-domain / CC0 media fallback via Wikimedia Commons API."""
     if check_media_policy(query, channel_id)["blocked"]:
         return []
-    safe_q = urllib.parse.quote(str(query or "starry sky nebula landscape").strip())
+    safe_q = urllib.parse.quote(str(query).strip())
     url = (
         f"https://commons.wikimedia.org/w/api.php?action=query&generator=search"
         f"&gsrsearch={safe_q}&gsrnamespace=6&gsrlimit={max(6, limit * 2)}"
@@ -435,6 +435,8 @@ def acquire_free_stock_clip(
     exclude_urls: set[str] | None = None,
 ) -> dict[str, Any]:
     """Mode A — Fetch real 4K stock/space footage ($0.00) from Pexels/Pixabay/NASA/Wikimedia & strip audio if policy requires."""
+    if not str(query or "").strip():
+        return {"ok": False, "code": "NO_SCENE_QUERY"}
     q_gate = check_media_policy(query, channel_id)
     if q_gate["blocked"]:
         return {"ok": False, "code": q_gate["code"], "matched_terms": q_gate["matched_terms"]}
@@ -444,8 +446,6 @@ def acquire_free_stock_clip(
     candidates.extend(search_pexels_videos(query, channel_id=channel_id, limit=3, is_quran_scene=is_quran_scene))
     candidates.extend(search_pixabay_videos(query, channel_id=channel_id, limit=3, is_quran_scene=is_quran_scene))
     candidates.extend(search_nasa_videos(query, channel_id=channel_id, limit=3, is_quran_scene=is_quran_scene))
-    if not candidates:
-        candidates.extend(search_nasa_videos("aurora earth stars nebula", channel_id=channel_id, limit=3, is_quran_scene=is_quran_scene))
     if not candidates:
         candidates.extend(search_wikimedia_commons_media(query, channel_id=channel_id, limit=3, is_quran_scene=is_quran_scene))
 

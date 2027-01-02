@@ -53,8 +53,8 @@ class Phase4ProductionEnginesTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 assert_licensed_media_url(bad)
 
-        qs = generate_segment_search_queries("محرك السيارة التيربو بقوة 780 حصان")
-        self.assertTrue(len(qs) >= 1)
+        qs = generate_segment_search_queries("محرك السيارة التيربو بقوة 780 حصان", "turbo sports car engine close up")
+        self.assertEqual(qs[0], "turbo sports car engine close up")
         c1 = LicensedMediaCandidate(
             provider="pexels", media_type="video", asset_id="p1", title="sports car engine close up",
             source_url="https://www.pexels.com/video/1/", download_url="https://videos.pexels.com/1.mp4",

@@ -3,6 +3,7 @@
  * ==============================================================================================
  */
 
+import { COUNCIL_BRIEF_BUDGET } from '../../_domain/workday/brief-selection-policy.js';
 import { deliveryInstructions } from "../../_workday-delivery.js";
 import { requestContext } from "../../_studio-transport.js";
 import { versePolicy } from "../../_studio-remediation.js";
@@ -555,13 +556,13 @@ async function executePublicNumericTask(db, env = {}, {
         }
       }
       if (typeof antiRepetitionContext.salmaSelfAuditBrief === 'string' && antiRepetitionContext.salmaSelfAuditBrief.trim()) {
-        const cleanSalmaSelf = String(antiRepetitionContext.salmaSelfAuditBrief).replace(/https?:\/\/\S+/gi, '').slice(0, 750);
+        const cleanSalmaSelf = String(antiRepetitionContext.salmaSelfAuditBrief).replace(/https?:\/\/\S+/gi, '').slice(0, COUNCIL_BRIEF_BUDGET.salmaSelfAudit);
         if (cleanSalmaSelf && !containsCredentialPattern(cleanSalmaSelf)) {
           lines.push(cleanSalmaSelf);
         }
       }
       if (typeof antiRepetitionContext.khalidRetroBrief === 'string' && antiRepetitionContext.khalidRetroBrief.trim()) {
-        const cleanKhalidRetro = String(antiRepetitionContext.khalidRetroBrief).replace(/https?:\/\/\S+/gi, '').slice(0, 700);
+        const cleanKhalidRetro = String(antiRepetitionContext.khalidRetroBrief).replace(/https?:\/\/\S+/gi, '').slice(0, COUNCIL_BRIEF_BUDGET.khalidRetro);
         if (cleanKhalidRetro && !containsCredentialPattern(cleanKhalidRetro)) {
           lines.push(cleanKhalidRetro);
         }

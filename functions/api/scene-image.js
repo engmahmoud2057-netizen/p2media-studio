@@ -168,8 +168,13 @@ export async function onRequestPost({ request, env }) {
     channelId: String(body.channel_id || '').trim(),
     allowAiLivingBeings: typeof body.allow_ai_living_beings === 'boolean' ? body.allow_ai_living_beings : null,
     isScenicOnly,
+    visualVerdict: typeof body.visual_verdict === 'string' ? body.visual_verdict : null,
   });
-  const creativeDirection = aiVisualPolicy.prompt_en || rawCreativeDirection;
+  const creativeDirection = aiVisualPolicy.prompt_en;
+  if (!creativeDirection) {
+    await reconcileProviderBudget(env?.DB, { reservationId: budgetRes.reservation_id, succeeded: false, note: 'no_scene_without_living_being' });
+    return jsonResponse(422, { ok: false, state: 'NO_SCENE_WITHOUT_LIVING_BEING', matched_terms: aiVisualPolicy.matched_terms });
+  }
 
   const unifiedPrompt = isScenicOnly
     ? [

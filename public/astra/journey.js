@@ -35,6 +35,12 @@ function road(m,e){
     <ol class="road" aria-label="مراحل أحدث حلقة">${STAGES.map((name,i)=>
       `<li class="${i<current?'done':i===current?'current':''}"${i===current?' aria-current="step"':''}><i></i><span>${name}</span></li>`).join('')}</ol>`;
 }
+function plan(m,e){
+  const p=m?.teamPlan;
+  if(!p?.items?.length)return '<div class="plan"><h3>خطة الفريق للحلقة القادمة</h3><p class="caption">لا يوجد تقييم حديث من الفريق بعد.</p></div>';
+  return `<div class="plan"><h3>خطة الفريق للحلقة القادمة</h3><small>بكلامهم، من تقييم ${e(p.date)}</small>
+    <dl>${p.items.map(x=>`<div><dt><b>${e(x.label)}</b><small>${e(x.owner)}</small></dt><dd>${e(x.text)}</dd></div>`).join('')}</dl></div>`;
+}
 export function journeyPanel(m,e){
   const signals=readSignals(m),worst=biggestBlocker(signals);
   const measured=signals.some(s=>s.value!==null);
@@ -42,19 +48,34 @@ export function journeyPanel(m,e){
     measured?'<p class="blocker good"><b>المؤشرات المقاسة وصلت الهدف المقترح.</b></p>':
     '<p class="blocker"><b>لا توجد قياسات كافية بعد.</b> تظهر بعد نشر أول حلقات.</p>';
   return `<section class="journey"><h2>الطريق إلى حلقة منتشرة</h2>
-    <div class="signals">${signals.map(s=>gauge(s,e)).join('')}</div>${verdict}${road(m,e)}
+    <div class="signals">${signals.map(s=>gauge(s,e)).join('')}</div>${verdict}${road(m,e)}${plan(m,e)}
     <p class="caption">هذه مؤشرات تساعد يوتيوب على ترشيح الفيديو، وليست ضمانًا للانتشار.</p></section>`;
 }
 export function connectHref(channelId){
   return '/api/oauth/youtube/start?channel_id='+encodeURIComponent(channelId);
 }
+const HEALTH={HEALTHY:'يعمل',DEGRADED:'مقبول، لكن حصته مستهلكة الآن',UNTESTED:'لم يُختبر'};
+// What a channel needs, in one place. Only settings the system really reads are offered.
 export function setupPanel(m,channelId,e){
-  if(m?.linked!==false)return '';
-  return `<section class="setup"><h2>أكمل تجهيز القناة</h2><ol>
-    <li class="done">القناة مسجّلة في أسترا ومتوقفة</li>
-    <li>اربط حساب يوتيوب حتى تُقرأ الإحصاءات</li>
-    <li>التشغيل التلقائي اليومي يعمل حاليًا لقناة «مساحة طمأنينة» فقط</li></ol>
-    <a class="primary" href="${e(connectHref(channelId))}">ربط يوتيوب</a></section>`;
+  if(!m||channelId==='zozo_crew')return '';
+  const linked=m.linked,key=m.geminiKey,daily=channelId==='tamanina_space';
+  const line=(state,title,text,actions='')=>`<li class="${state}"><i aria-hidden="true"></i><div><b>${title}</b><small>${text}</small></div><span>${actions}</span></li>`;
+  return `<section class="setup${linked===false?' urgent':''}"><h2>تفعيل القناة</h2><ul>
+    ${line(linked?'ok':'todo','حساب يوتيوب',linked?'مربوط':linked===false?'غير مربوط. بدونه لا تُقرأ الإحصاءات.':'تعذر التحقق من الربط.',
+      linked===false?`<a class="primary" href="${e(connectHref(channelId))}">ربط يوتيوب</a>`:'')}
+    ${line(key?'ok':'optional','مفتاح Gemini خاص (اختياري)',
+      key?`<bdi dir="ltr">${e(key.hint)}</bdi> · ${e(HEALTH[key.health]||key.health)}`:'بدونه تستخدم القناة إعدادات الاستوديو المشتركة.',
+      `<button data-key="add">${key?'تغيير':'إضافة مفتاح'}</button>${key?'<button data-key="remove">إيقاف</button>':''}`)}
+    ${line(daily&&!m.paused?'ok':'optional','الإنتاج اليومي التلقائي',
+      daily?(m.paused?'متوقف':'يعمل'):'متاح حاليًا لقناة «مساحة طمأنينة» فقط.')}
+  </ul></section>`;
+}
+export function keyForm(){
+  return `<h2>مفتاح Gemini للقناة</h2>
+    <p>تحصل عليه من Google AI Studio (aistudio.google.com) ثم «Get API key».</p>
+    <label>الصق المفتاح<input type="password" name="api_key" dir="ltr" autocomplete="off" spellcheck="false" maxlength="200"></label>
+    <p class="caption">يُختبر ثم يُحفظ مشفّرًا في الخادم، ولا يظهر مرة أخرى. تستخدمه مهام Gemini النصية الخاصة بالقناة، أما مجلس الإنتاج ورندر الفيديو فيظلان على مفاتيح الاستوديو.</p>
+    <p class="hint" role="status"></p><button class="primary" data-save>اختبار وحفظ</button>`;
 }
 const OAUTH_ERRORS={
   founder_session_required:'سجّل الدخول، ثم اضغط «ربط يوتيوب» من داخل أسترا.',

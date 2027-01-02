@@ -7,7 +7,10 @@ export function preview(id,generation) {
   return {contract_version:'2.0.0-draft.1',contract_digest:digest,requested_scope:scope,
     request_generation:generation,availability:'ready',freshness:{status:'fresh'},
     snapshot:{scope,paused,effect:'not_attempted',reason:'HOLD_FOR_PRODUCTION_RELEASE'},
-    astra:{version:1,linked:true,name:paused?'عائلة زوزو':'مساحة طمأنينة',history:paused?[]:history,
+    astra:{version:1,linked:true,geminiKey:null,teamPlan:paused?null:{date:'2026-12-28',items:[
+        {label:'المشكلة',owner:'خالد',text:'البداية هادئة؛ المشاهد يمرّ قبل أن تظهر الفكرة.'},
+        {label:'نوقف',owner:'سلمى',text:'المقدمات التي تبدأ بشرح عام.'},
+        {label:'نجرّب',owner:'سلمى',text:'سؤال قصير على الشاشة في أول ثانية.'}]},name:paused?'عائلة زوزو':'مساحة طمأنينة',history:paused?[]:history,
       episode:paused?null:'حين يهدأ قلبك قبل أن تتغيّر الظروف',
       goals:paused?[]:[
         ['نور','كتابة افتتاحية الحلقة القادمة','COMPLETED'],

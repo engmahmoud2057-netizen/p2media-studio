@@ -530,11 +530,11 @@ class TestOmega12ForgePython(unittest.TestCase):
         q = studio_render.build_story_anchored_swap_query(
             {"stock_query_en": "steaming glass tea wooden table morning light", "flux_prompt_en": "steaming glass of tea, 4k"},
             episode_stock_query="peaceful sunrise",
-            fallback_pool=["gentle rain drops window night peaceful"],
-            seed=0,
         )
         self.assertIn("steaming glass tea", q.lower())
         self.assertNotIn("rain", q.lower())
+        # With no subject at all, repair keeps the current clip instead of inventing one
+        self.assertEqual(studio_render.build_story_anchored_swap_query({}), "")
 
         # Expanded warm Egyptian prayer phrasing in Python matches JS
         self.assertTrue(studio_render.contains_prophet_prayer("تعالوا نصلّي على النبي لحظة"))
