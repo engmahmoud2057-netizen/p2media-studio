@@ -9,7 +9,7 @@ export const groups={
  'omega-control':['emergency_kill_switch','reconcile_control_state','set_operating_mode','replay_morning_council'],
  meeting:['meeting'],
  'resource-manager':['add_channel_key','remove_channel_key'],
- episodes:['release_from_completed_workday','remediate_blocked','clip_long_to_shorts','ctr_rescue','audit_ypp','transition_state','convert_long']
+ episodes:['release_from_completed_workday','remake_daily_long','remediate_blocked','clip_long_to_shorts','ctr_rescue','audit_ypp','transition_state','convert_long']
 };
 const json=(status,code,receipt)=>Response.json({code,receipt},{status,headers:{'Cache-Control':'no-store'}});
 export function grants(env){
@@ -74,6 +74,7 @@ export function verified(a,r){
  switch(a){
  case 'meeting':case 'replay_morning_council':return !!(r.id||r.meeting_id);
  case 'sync_youtube_stats':return r.ok===true&&!!r.channel;
+ case 'remake_daily_long':return r.status==='LONG_EPISODE_REMAKE_OPENED';
  case 'remediate_blocked':return r.remediated_count>0;
  case 'clip_long_to_shorts':return r.clipped_count>0;
  case 'release_from_completed_workday':return r.ok===true&&r.released?.some(x=>x.ok&&x.episode_id);
@@ -101,7 +102,7 @@ export async function command(request,env,next){
  const v=await version(db,id);
  if(!v||v.revision!==x.revision)return json(409,'STALE');
  const ep=v.ep, b={action:a,channel_id:id},key='astra:'+x.idempotency_key;
- const episode=route==='episodes'&&a!=='release_from_completed_workday';
+ const episode=route==='episodes'&&!['release_from_completed_workday','remake_daily_long'].includes(a);
  if(episode){
    if(!ep||ep.id!==x.episode_id)return json(409,'EPISODE');
    b.episode_id=ep.id;

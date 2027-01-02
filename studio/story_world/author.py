@@ -8,6 +8,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import tempfile
+from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
@@ -27,7 +29,7 @@ except ImportError:
 
 ENGINE_ID = "story_world"
 # Seconds of film one episode can have: the Studio machine stops a Short after 45 minutes and a long episode after 90.
-FILM_SECONDS = {"short": 10.0, "long": 24.0}
+FILM_SECONDS = {"short": 10.0, "long": 14.0}
 MAX_LOOKS = 3
 MAX_REPAIRS = 2
 MOMENTS = (0.03, 0.35, 0.67, 0.97)
@@ -36,7 +38,7 @@ NO_LIVING = "Show no person, face, body, statue of a being, silhouette, animal o
 AUTHOR_PROMPT = """You are Yara (AGT-05), art director. For each story moment below, build the place where it happens and film it as one shot that a viewer would mistake for a feature film. The place, the objects, the light, the colour and the camera move are your decisions; the engine only films what you write and adds nothing.
 
 What separates a film shot from a model on a table:
-- The frame is a tall 9:16. Decide what the viewer sees first, what stands near the lens, what is far, and keep the subject large enough to read on a phone.
+- The frame is {frame}. Decide what the viewer sees first, what stands near the lens, what is far, and keep the subject large enough to read on a phone.
 - One clear light with a reason (moon, fire, window), deep shadow around it, and haze that lets the light be seen.
 - Real construction: thickness, edges, repeated blocks, worn and irregular things, ground that continues past the frame. Work out the coordinates; nothing may float or cut through something else.
 - A slow camera move that reveals something by its last key. The camera never passes through an object.
@@ -86,7 +88,7 @@ def wants_story_world(scene: dict[str, Any], script: dict[str, Any] | None = Non
 def author_episode_worlds(episode: dict[str, Any], script: dict[str, Any], *, channel_id: str, long_form: bool, forbid_living: bool,
                           write: Callable[..., dict[str, Any]] | None = None) -> dict[str, Any]:
     """The scenes the team asked this engine for, written and approved by Yara, as far as the Studio's hour allows."""
-    plan: dict[str, Any] = {"scenes": {}, "report": []}
+    plan: dict[str, Any] = {"scenes": {}, "report": [], "use_footage": []}
     if os.environ.get("STORY_WORLD_ENABLED") != "1":
         return plan
     stories, left = [], FILM_SECONDS["long" if long_form else "short"]
@@ -99,14 +101,41 @@ def author_episode_worlds(episode: dict[str, Any], script: dict[str, Any], *, ch
             plan["report"].append({"scene": idx, "status": "NO_TIME_LEFT_TO_FILM", "seconds": round(seconds, 1), "left": round(left, 1)})
             continue
         left -= seconds
-        stories.append({"id": str(idx), "seconds": round(seconds, 1), "voiceover": said, "brief": str(scene.get("story_world_brief_ar") or ""),
+        stories.append({"id": str(idx), "seconds": round(seconds, 1), "voiceover": said, "brief": str(scene.get("story_world_brief_ar") or ""), "footage_en": str(scene.get("stock_query_en") or ""),
                         "approved_text": approved_scene_text(scene, episode)})
     if stories:
         written = (write or author_story_worlds)(stories, forbid_living=forbid_living, written_for=channel_id, size=(640, 360) if long_form else (360, 640))
         plan["scenes"] = {int(k): v for k, v in written["scenes"].items()}
         plan["report"] += [{"scene": int(k), **v} for k, v in written["report"].items()]
         plan["requests"] = written["requests"]
+        if plan["scenes"]:
+            _meet_real_footage(plan, stories, written, channel_id, forbid_living)
     return plan
+
+
+def _meet_real_footage(plan: dict[str, Any], stories: list[dict[str, Any]], written: dict[str, Any], channel_id: str, forbid_living: bool) -> None:
+    """Each finished place is set beside real footage of the same moment for a judge who does not know which is which.
+    A place that loses both readings gives its moment to the footage the same employee asked for; anything else stays."""
+    try:
+        from studio.story_world.contest import find_footage, judge
+    except ImportError:
+        from story_world.contest import find_footage, judge
+    size = (640, 360) if written["wide"] else (360, 640)
+    try:
+        pairs = []
+        with tempfile.TemporaryDirectory() as folder:
+            for story in stories:
+                found = find_footage(story, Path(folder), channel_id=channel_id, size=size) if story["id"] in written["scenes"] and story["footage_en"] else None
+                if found:
+                    pairs.append({"id": story["id"], "voiceover": story["voiceover"], "place": written["sheets"][story["id"]], "footage": found["sheet"]})
+        for scene_id, outcome in judge(pairs, forbid_living=forbid_living).items():
+            plan["report"].append({"scene": int(scene_id), "contest": outcome["winner"], "readings": outcome["readings"]})
+            if outcome["winner"] in ("footage", "neither"):
+                plan["scenes"].pop(int(scene_id))
+                if outcome["winner"] == "footage":
+                    plan["use_footage"].append(int(scene_id))
+    except Exception as exc:  # no contest is not a reason to lose the place she built
+        plan["report"].append({"contest": "NOT_HELD", "error": f"{type(exc).__name__}: {exc}"[:160]})
 
 
 def author_story_worlds(
@@ -120,7 +149,7 @@ def author_story_worlds(
     keep: Callable[[str, str, Any], None] = lambda scene_id, stage, value: None,
 ) -> dict[str, Any]:
     """`stories`: [{id, seconds, voiceover, approved_text}]. `keep` receives every draft and sheet for the record."""
-    result: dict[str, Any] = {"scenes": {}, "sheets": {}, "report": {s["id"]: {"status": "NOT_WRITTEN", "looks": []} for s in stories}, "requests": []}
+    result: dict[str, Any] = {"wide": size[0] > size[1], "scenes": {}, "sheets": {}, "report": {s["id"]: {"status": "NOT_WRITTEN", "looks": []} for s in stories}, "requests": []}
     rule = NO_LIVING if forbid_living else ""
 
     def call(prompt: str, **kwargs: Any) -> dict[str, dict[str, Any]]:
@@ -128,7 +157,7 @@ def author_story_worlds(
         result["requests"].append({k: receipt.get(k) for k in ("ok", "model", "error", "attempts", "usage")})
         return {str(r.get("id")): r for r in (reply or {}).get("scenes") or [] if isinstance(r, dict)}
 
-    written = call(AUTHOR_PROMPT.format(grammar=grammar(), living_rule=rule, scenes=json.dumps(stories, ensure_ascii=False)), temperature=0.8)
+    written = call(AUTHOR_PROMPT.format(grammar=grammar(), living_rule=rule, frame="a wide 16:9" if size[0] > size[1] else "a tall 9:16", scenes=json.dumps(stories, ensure_ascii=False)), temperature=0.8)
     drafts = {s["id"]: written[s["id"]].get("story_world") for s in stories if s["id"] in written}
     for scene_id in drafts:
         result["report"][scene_id].update(status="NOT_REVIEWED", **{k: str(written[scene_id].get(k) or "") for k in ("idea_ar", "footage_en")})

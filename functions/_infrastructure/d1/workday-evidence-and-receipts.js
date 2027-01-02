@@ -27,6 +27,7 @@ import {
   parseQualifiedGeminiModels,
 } from "../../_omega-dual-intelligence.js";
 import { isQualifiedOpenRouterFreeModel } from "../../_domain/provider/dual-routing-policies.js";
+import { PAID_GROK_PROVIDER, isApprovedPaidGrokReceipt } from "../../_domain/provider/paid-grok-policy.js";
 import { containsCredentialPattern } from "../../_domain/security/credential-policy.js";
 import {
   computeArtifactSha256Hex,
@@ -79,6 +80,7 @@ export function proof(result, env) {
     && String(env?.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
     && ['PROVIDER_REPORTED', 'TOKEN_ESTIMATED'].includes(p?.usage?.cost_evidence_source)
     && typeof p?.usage?.cost_usd === 'number' && p.usage.cost_usd >= 0 && p.usage.cost_usd <= 0.05;
+  const approvedPaidGrok = isApprovedPaidGrokReceipt(p?.provider, p?.usage);
   const approvedGeminiBackupFree = p?.provider === 'google_gemini_backup_free'
     && result?.failover_triggered === true
     && Boolean(result?.workday_backup || result?.scheduled_backup)
@@ -93,13 +95,14 @@ export function proof(result, env) {
     && isQualifiedOpenRouterFreeModel(p?.model)
     && p?.usage?.cost_usd === 0
     && p?.usage?.cost_evidence_source === 'OPENROUTER_FREE_TIER';
-  if (!result?.ok || (!approvedEmergencyPaid && p?.usage?.cost_usd !== 0) || p.provider_returned !== true
+  if (!result?.ok || (!approvedEmergencyPaid && !approvedPaidGrok && p?.usage?.cost_usd !== 0) || p.provider_returned !== true
       || p.model !== result.model || p.provider !== result.provider
       || !/^[A-Za-z0-9_.:-]{1,128}$/.test(p.response_id || '') || containsCredentialPattern(p.response_id)
       || p.response_id === env.SANDBASE_API_KEY || p.response_id === env.OPENROUTER_API_KEY || p.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY
       || p.response_id === env.GEMINI_API_KEY_BACKUP || p.response_id === env.GEMINI_API_KEY_BACKUP_2
       || !result.trace_id || !((p.provider === 'sandbase_deepseek_free' && [DEEPSEEK_SANDBASE_FREE_MODEL_ID,...publicAlternates].includes(p.model)) || p.provider==='runcrate'
         || approvedEmergencyPaid
+        || approvedPaidGrok
         || approvedGeminiBackupFree
         || approvedOpenRouterFree
         || (p.provider==='cloudflare_workers_ai' && result.workday_backup===true && result.failover_triggered===true
@@ -108,7 +111,7 @@ export function proof(result, env) {
           && p.usage.cost_evidence_source==='CLOUDFLARE_WORKERS_AI_PRODUCTION_RESERVE_FREE')
         || (p.provider === 'google_gemini' && matchesQualifiedGeminiModel(p.model, qualifiedGeminiModels)))) return null;
   return { provider:p.provider,model:p.model,response_id:p.response_id,trace_id:result.trace_id,
-    cost_usd: approvedEmergencyPaid ? p.usage.cost_usd : 0,
+    cost_usd: approvedEmergencyPaid || approvedPaidGrok ? p.usage.cost_usd : 0,
     total_tokens: Number.isSafeInteger(p.usage.total_tokens) ? p.usage.total_tokens : null,
     ...(result.workday_backup || approvedEmergencyPaid || approvedGeminiBackupFree || approvedOpenRouterFree ? { prior_trace_id: result.prior_trace_id, failover_reason: result.failover_reason } : {}),
     failover_triggered: result.failover_triggered === true,
@@ -343,7 +346,8 @@ export async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
         AND (t.error_msg='WORKDAY_ARTIFACT_UNVERIFIED' OR t.error_msg LIKE 'WORKDAY_ARTIFACT_UNVERIFIED:%')
       AND t.retry_count<t.max_retries AND json_extract(e.actual_model_and_provider_json,'$.provider_returned')=1
       AND json_extract(e.actual_model_and_provider_json,'$.capability')='live_workday_task'
-      AND json_extract(e.resource_consumption_json,'$.cost_usd')=0`)
+      AND (json_extract(e.resource_consumption_json,'$.cost_usd')=0
+        OR json_extract(e.actual_model_and_provider_json,'$.provider')='${PAID_GROK_PROVIDER}')`)
       .bind(entry.job.owner_role_id,failure.trace_id,entry.job.task_id,prior.correlation_id).first();
     if (!task) { history.push(entry); continue; }
     restoredOrdinals.add(entry.job.ordinal);

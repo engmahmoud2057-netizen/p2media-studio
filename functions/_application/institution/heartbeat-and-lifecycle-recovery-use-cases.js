@@ -5,6 +5,7 @@
 
 import { eligibleStudioRevision, PERSISTENT_TRANSIENT_MAX_ATTEMPTS } from "../../_studio-remediation.js";
 import { releaseDailyLongformEpisode, checkDailyShortsCompletedGate } from "../media/release-longform-episode-use-case.js";
+import { longformRunsOfDay } from "../media/longform-daily-runs.js";
 import { cairoNow, extractJsonSafe, uid } from "../../_creator-core.js";
 import { hydrateEnvConfig } from "../../_omega-env-config.js";
 import {
@@ -891,7 +892,8 @@ export async function maybeDispatchLateStudioRender(env, {
       return { dispatched: false, reason: 'ACTIVE_STUDIO_LOCK', lock: activeLock.idempotency_key };
     }
   }
-  const dailyTarget = readyFormat === 'long' ? 1 : 2;
+  // Every run the Founder asked for after the day's first one may be filmed too.
+  const dailyTarget = readyFormat === 'long' ? Math.max(1, (await longformRunsOfDay(db, channelId, cairo.date).catch(() => [])).length) : 2;
   const doneToday = Number(todayDoneRow?.cnt || 0);
   // Pillar 4 — Rolling T+1 Buffer: once today's 2 episodes are done and it is >= 13:00 Cairo,
   // allow 1 extra pre-scheduled T+1 buffer upload onto YouTube (`Private` + tomorrow `publishAt`)

@@ -19,6 +19,7 @@ import {
 import { versePolicy } from '../../_studio-remediation.js';
 import { classifyWorkdayVerdictSignal } from '../../_r003-handoff-bridge.js';
 import { truncateOnWordBoundary, sanitizeSpeakerSelfAttribution } from '../../_domain/media/episode-pure-policies.js';
+import { episodeForReview } from '../../_domain/media/shot-list-policy.js';
 
 export const ALLOWED_MOTION_REFS = new Set([
   'podcast_hard_cut',
@@ -613,7 +614,7 @@ ${scriptLines}
 
 
 export async function reviewStudioDraft(env,db,channelId,episode,notes=[],fetchImpl=null) {
-  const episodeJson = JSON.stringify(episode);
+  const episodeJson = JSON.stringify(episodeForReview(episode));
   const headerLines = [
     ...(versePolicy(channelId)==='OPTIONAL' ? [
       IMMUTABLE_HARD_RED_LINES_AR,

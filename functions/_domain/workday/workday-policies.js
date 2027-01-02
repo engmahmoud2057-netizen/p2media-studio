@@ -8,6 +8,7 @@
 import { WORKDAY_TASK_CONTRACT, sanitizeArtifactR003 } from "../../_r003-validation-contracts.js";
 import { compactWorkdayPeerIfCritical } from "../../_r003-handoff-bridge.js";
 import { containsCredentialPattern } from "../security/credential-policy.js";
+import { isApprovedReceiptCost } from "../provider/paid-receipt-policy.js";
 
 export const safeText = (text,max) => typeof text === 'string' && text.trim().length > 0 && text.length <= max
   && !containsCredentialPattern(text) && !/https?:\/\//i.test(text);
@@ -271,12 +272,7 @@ export function workdayPeerContext(history, job) {
 
 
 export function isApprovedProductionReceiptCost(receipt) {
-  if (!receipt) return false;
-  if (receipt.cost_usd === 0) return true;
-  return receipt.provider === 'sandbase_deepseek_paid_emergency'
-    && typeof receipt.cost_usd === 'number'
-    && receipt.cost_usd >= 0
-    && receipt.cost_usd <= 0.05;
+  return isApprovedReceiptCost(receipt);
 }
 
 // A follow-up has its own grant and cannot inherit an approval from the agenda.

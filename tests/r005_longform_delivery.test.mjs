@@ -3,6 +3,7 @@
  * Reproduces 2027-01-01: an approved 7-chapter idea failed 25 writing attempts inside one shared 104s clock and was
  * dropped at midnight. Isolated SQLite D1 + fake transport only ($0.00, zero live egress).
  */
+import { remakeDailyLongform } from '../functions/_application/media/longform-daily-runs.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,12 +27,17 @@ import {
   shouldYieldLongformStep,
 } from '../functions/_domain/media/longform-progress-policy.js';
 import { REPO_ROOT, installNoLiveEgressGuard } from './helpers/r003_isolated_harness.mjs';
-import { makeChapterText } from './helpers/longform_chapters.mjs';
+import { isShotListPrompt, makeChapterText, shotListReply } from './helpers/longform_chapters.mjs';
+import { MAX_HELD_WORDS, applyShotReply, chaptersWithoutShots, episodeForReview, resolveShots } from '../functions/_domain/media/shot-list-policy.js';
+import { recallSoundDesign } from '../functions/_domain/media/sound-design-policy.js';
+import { computeEpisodeMaterialDigest } from '../functions/_domain/media/episode-pure-policies.js';
+import { detectReligiousModestyViolation } from '../functions/_domain/media/creator-core-policies.js';
 
 const CHANNEL = 'tamanina_space';
 const MODEL = 'deepseek/deepseek-v4.1-flash:free';
 const TITLE = 'الهروب اللي غيّر شروط صلح الحديبية';
 const TOPIC = 'قصة أبي بصير وثبات الوفاء بالعهد في صلح الحديبية';
+const SHOTS = ['shots', 'shots', 'shots', 'shots']; // seven chapters, two per request
 const dayOffset = (day, n) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 
 const scene = (n) => ({
@@ -68,6 +74,7 @@ const REPLIES = {
   }),
   act2: () => ({ scenes: [5, 6, 7].map(scene) }),
   revision: () => ({ chapters: [{ chapter: 7, voiceover: `${makeChapterText(7)} وهكذا تبقى القصة شاهداً هادئاً على أثر الوفاء.` }] }),
+  shots: (_n, prompt) => shotListReply(prompt),
   hajar: () => ({ decision: 'APPROVE', revision_items: [], notes_ar: 'وثائقي رصين وموثق.' }),
 };
 const STAGES = [
@@ -100,12 +107,12 @@ async function setup(t, { callMs = 0, replies = {} } = {}) {
     if (u.includes('/v1/account/history')) return Response.json({ items: [{ id: new URL(u).searchParams.get('request_id'), model: MODEL, status: 'completed', user_cost: 0 }] });
     if (!u.includes('/v1/chat/completions')) return Response.json({ items: [] });
     const prompt = JSON.parse(init.body).messages.map((m) => m.content).join('\n');
-    const stage = STAGES.find(([, mark]) => prompt.includes(mark))?.[0];
+    const stage = isShotListPrompt(prompt) ? 'shots' : STAGES.find(([, mark]) => prompt.includes(mark))?.[0];
     assert.ok(stage, `unknown prompt: ${prompt.slice(0, 200)}`);
     calls.push(stage);
     prompts[stage] = prompt;
     skew += callMs;
-    const reply = (replies[stage] || REPLIES[stage])(calls.filter((c) => c === stage).length);
+    const reply = (replies[stage] || REPLIES[stage])(calls.filter((c) => c === stage).length, prompt);
     if (reply instanceof Response) return reply;
     return Response.json({ id: `sb-${calls.length}`, model: MODEL, choices: [{ message: { content: JSON.stringify(reply) } }],
       usage: { prompt_tokens: 300, completion_tokens: 300, total_tokens: 600, cost: 0, cost_usd: 0 } });
@@ -154,7 +161,7 @@ test('Slow providers: each request saves its step and hands over, and no finishe
   h.addEpisode('S2', h.today);
   const statuses = [];
   let last;
-  for (let i = 0; i < 5; i += 1) {
+  for (let i = 0; i < 9; i += 1) {
     last = await h.release(h.today);
     statuses.push(last.status || 'RELEASED');
     if (!last.continue_now) break;
@@ -162,7 +169,7 @@ test('Slow providers: each request saves its step and hands over, and no finishe
   assert.equal(last.ok, true, JSON.stringify(last));
   assert.ok(last.episode_id);
   assert.ok(statuses.slice(0, -1).every((s) => s === 'LONGFORM_STEP_SAVED') && statuses.length > 1, statuses.join());
-  assert.deepEqual(h.calls, ['pitch', 'khalid', 'act1', 'act2', 'hajar']);
+  assert.deepEqual(h.calls, ['pitch', 'khalid', 'act1', 'act2', ...SHOTS, 'hajar']);
   assert.equal(last.attempts, 1, 'a planned pause is not a failed attempt');
 });
 
@@ -177,7 +184,7 @@ test('Midnight: an approved idea and its written half continue the next day', as
   const next = await h.release(h.today);
   assert.equal(next.ok, true, JSON.stringify(next));
   assert.equal(next.title_ar, TITLE);
-  assert.deepEqual(h.calls.slice(h.calls.indexOf('act2') + act2Before), ['act2', 'hajar'], 'idea, critic and first half are not paid for twice');
+  assert.deepEqual(h.calls.slice(h.calls.indexOf('act2') + act2Before), ['act2', ...SHOTS, 'hajar'], 'idea, critic and first half are not paid for twice');
   assert.equal(h.scriptOf(next.episode_id).workday_provenance.carried_from, yesterday);
 });
 
@@ -208,7 +215,7 @@ test('Hajar rejection: the writer fixes the named chapter, other chapters stay w
   h.clearBackoff(h.today);
   const fixed = await h.release(h.today);
   assert.equal(fixed.ok, true, JSON.stringify(fixed));
-  assert.deepEqual(h.calls, ['pitch', 'khalid', 'act1', 'act2', 'hajar', 'revision', 'hajar']);
+  assert.deepEqual(h.calls, ['pitch', 'khalid', 'act1', 'act2', ...SHOTS, 'hajar', 'revision', 'hajar'], 'shots that still fit the words are not paid for again');
   assert.ok(h.prompts.revision.includes(reason), 'the rejection reason reaches the writer verbatim');
   const script = h.scriptOf(fixed.episode_id);
   for (let n = 1; n <= 6; n += 1) assert.equal(script.scenes[n - 1].voiceover, makeChapterText(n));
@@ -241,17 +248,94 @@ test('Hajar hold is never patched: the held draft and its revision base are both
   assert.ok(!state.draft_checkpoint && !state.revision_base);
 });
 
-test('Writer is asked for a picture per chapter and not for a second copy of the narration', async (t) => {
+test('Words first, then pictures: the writers write the narration and the shot list films it', async (t) => {
   const h = await setup(t);
   h.addEpisode('S1', h.today);
   h.addEpisode('S2', h.today);
   const res = await h.release(h.today);
   assert.equal(res.ok, true, JSON.stringify(res));
   for (const stage of ['act1', 'act2']) {
-    assert.ok(h.prompts[stage].includes('"stock_query_en"') && h.prompts[stage].includes('"flux_prompt_en"'));
-    assert.ok(!h.prompts[stage].includes('"on_screen_subtitle_ar": "مطابق'));
+    for (const field of ['"flux_prompt_en"', '"stock_query_en"', '"ambient_sound"', '"on_screen_subtitle_ar": "مطابق']) assert.ok(!h.prompts[stage].includes(field), `${stage} ${field}`);
   }
-  assert.ok(h.scriptOf(res.episode_id).scenes.every((s) => s.voiceover && !('on_screen_subtitle_ar' in s)));
+  const { scenes } = h.scriptOf(res.episode_id);
+  const words = (x) => x.trim().split(/\s+/u).length;
+  const shots = scenes.flatMap((s) => s.shots);
+  assert.ok(shots.length >= 25, `a long film, not ${shots.length} slides`);
+  assert.equal(new Set(shots.map((s) => s.flux_prompt_en)).size, shots.length, 'no picture twice');
+  for (const s of scenes) {
+    assert.ok(s.voiceover && !('on_screen_subtitle_ar' in s));
+    s.shots.forEach((shot, i) => assert.ok((s.shots[i + 1]?.from_word ?? words(s.voiceover)) - shot.from_word <= MAX_HELD_WORDS));
+  }
+  assert.ok(h.prompts.hajar.includes('view 7-1') && !h.prompts.hajar.includes('low_hz'), 'Hajar reads every picture and not the engine’s numbers');
+  assert.equal(res.shots_count ?? shots.length, shots.length);
+});
+
+test('Shot list: a busy model keeps the finished chapters, and a wrong list is corrected by name', async (t) => {
+  const h = await setup(t, { replies: { shots: (n, prompt) => {
+    if (n === 2) { const r = shotListReply(prompt); r.chapters[0].shots = r.chapters[0].shots.slice(0, 1); return r; }
+    return n === 4 ? new Response('busy', { status: 503 }) : shotListReply(prompt);
+  } } });
+  h.addEpisode('S1', h.today);
+  h.addEpisode('S2', h.today);
+  const first = await h.release(h.today);
+  assert.equal(first.status, 'LLM_CALL_FAILED_SHOT_LIST');
+  const kept = h.saved(h.today);
+  assert.equal(kept.revision_attempts, 0, 'a busy model is not a rejected episode');
+  assert.ok(chaptersWithoutShots(kept.script_checkpoint.draft.script.scenes).length < 7);
+  assert.ok(h.prompts.shots.length);
+  h.clearBackoff(h.today);
+  const second = await h.release(h.today);
+  assert.equal(second.ok, true, JSON.stringify(second));
+  assert.equal(h.calls.filter((c) => c === 'act1' || c === 'act2').length, 2, 'the narration is never written twice');
+  assert.deepEqual(chaptersWithoutShots(h.scriptOf(second.episode_id).scenes), []);
+});
+
+test('Shot list: a model that never gets one chapter right does not hold the episode for ever, and the record says so', async (t) => {
+  const h = await setup(t, { replies: { shots: (_n, prompt) => {
+    const r = shotListReply(prompt);
+    for (const c of r.chapters) if (c.chapter === 3) c.shots = c.shots.slice(0, 1);
+    return r;
+  } } });
+  h.addEpisode('S1', h.today);
+  h.addEpisode('S2', h.today);
+  const res = await h.release(h.today);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.ok(h.scriptOf(res.episode_id).chapters_on_one_picture.includes(3));
+});
+
+test('Shot rules: words are found as written, pictures stay guarded, old approvals keep their fingerprint', async () => {
+  const said = 'أَوَّلُ الحكايةِ كانت في المدينة، وبعدها الطريق طال على القافلة حتى وصلت إلى البحر آخر الليل';
+  const ok = resolveShots(said, [
+    { from_ar: 'أي كلام', flux_prompt_en: 'a' }, { from_ar: 'وبعدها الطريق', stock_query_en: 'caravan road' }, { from_ar: 'الي البحر', motion_brief_ar: 'موج' },
+  ]);
+  assert.deepEqual([ok.ok, ok.shots.map((s) => s.from_word)], [true, [0, 5, 12]], 'the first shot opens the chapter; marks and letter forms do not matter');
+  const bad = resolveShots(said, [{ from_ar: 'أول', flux_prompt_en: 'a' }, { from_ar: 'كلمة مش موجودة', flux_prompt_en: 'b' }, { from_ar: 'حتى وصلت' }]);
+  assert.equal(bad.problems.length, 2);
+  assert.match(resolveShots('كلمة '.repeat(60), [{ flux_prompt_en: 'a' }]).problems[0], /60 كلمة/);
+  assert.deepEqual(chaptersWithoutShots([{ is_quran_recitation: true, voiceover: '' }, { voiceover: said }]), [1], 'a recitation is never cut');
+  const { scenes } = applyShotReply([{ voiceover: said, chapter_title_ar: 'أ' }], { chapters: [{ chapter: 1, shots: ok.shots }] }, [0]);
+  assert.equal(scenes[0].flux_prompt_en, 'a');
+
+  const scene7 = { voiceover: said, shots: [{ flux_prompt_en: 'woman in bikini on a beach' }] };
+  assert.equal(detectReligiousModestyViolation({ script: { scenes: [scene7] } }, { channelId: CHANNEL }).blocked, true, 'a picture inside a shot is guarded like any other');
+  const ep = (s) => ({ format: 'long', title_ar: 'أ', script: { scenes: [s] } });
+  const before = await computeEpisodeMaterialDigest(ep({ voiceover: said }));
+  assert.equal(before, await computeEpisodeMaterialDigest(ep({ voiceover: said, shots: undefined })));
+  assert.notEqual(before, await computeEpisodeMaterialDigest(ep(scene7)), 'changing a picture after approval revokes it');
+  const plainEpisode = ep({ voiceover: said });
+  assert.equal(episodeForReview(plainEpisode), plainEpisode);
+});
+
+test('Sound memory: the writer hears what was used, how long people stayed and what the engine refused', () => {
+  const row = (title_ar, scene, extra = {}) => ({ title_ar, script_json: JSON.stringify({ scenes: [scene] }), ...extra });
+  const said = recallSoundDesign([
+    row('البحر', { shots: [{ sound_layers: [{ name: 'موج بعيد' }] }] }, { avg_pct_viewed: 61.4, qa_report_json: JSON.stringify({ sound_design: [{ refused: ['«جرس»: نغمة'] }] }) }),
+    row('الليل', { ambient_sound: 'night_crickets' }), row('صامت', { ambient_sound: 'none' }), { script_json: '{' },
+  ]);
+  assert.match(said, /موج بعيد — الناس كمّلت 61٪/);
+  assert.match(said, /night_crickets — لسه متقاسش/);
+  assert.match(said, /«جرس»: نغمة/);
+  assert.equal(recallSoundDesign([]), '');
 });
 
 test('Review room: a full long episode reaches Hajar whole, a Short keeps its limit', async (t) => {
@@ -321,10 +405,49 @@ test('Scheduler: a lane that saved a step continues at once, within a fixed numb
   assert.equal(await run(99), 5);
 });
 
+test('The Founder asks for today’s long episode again: a new run from the council, filmed too, and the first one stays', async (t) => {
+  const h = await setup(t);
+  h.addEpisode('S1', h.today);
+  h.addEpisode('S2', h.today);
+  const remake = () => remakeDailyLongform(h.DB, { channelId: CHANNEL, day: h.today });
+  const keys = () => h.sql.prepare("SELECT idempotency_key FROM omega_idempotency_keys WHERE scope = 'studio_longform_release' ORDER BY 1").all().map((r) => r.idempotency_key);
+  const state = (id) => h.sql.prepare('SELECT publish_status, youtube_video_id FROM creator_episodes WHERE id = ?').get(id);
+  assert.equal((await remake()).status, 'NO_LONG_EPISODE_TODAY');
+
+  const first = await h.release(h.today);
+  assert.ok(first.episode_id);
+  h.sql.prepare("INSERT INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, created_at, updated_at) VALUES ('c1', 'studio_atomic_claim', ?, 'c', 'IN_PROGRESS', '1', '1')").run(CHANNEL);
+  assert.equal((await remake()).status, 'STUDIO_ACTIVE', 'an episode being filmed is not pulled away');
+  h.sql.exec("DELETE FROM omega_idempotency_keys WHERE idempotency_key = 'c1'");
+
+  const opened = await remake();
+  assert.deepEqual([opened.ok, opened.run, opened.previous_episode_id, opened.previous_on_youtube], [true, 2, first.episode_id, false]);
+  assert.equal(state(first.episode_id).publish_status, 'cancelled', 'two films of one day are not both made by surprise');
+  assert.equal((await remake()).status, 'LONG_EPISODE_STILL_BEING_WRITTEN');
+  assert.deepEqual(keys(), [h.key(h.today), `${h.key(h.today)}:r1`]);
+  assert.equal(h.saved(h.today).episode_id, first.episode_id, 'the first run keeps its receipt');
+
+  const before = h.calls.length;
+  const second = await h.release(h.today);
+  assert.equal(h.calls[before], 'pitch', 'it starts from the council, not from the saved script');
+  if (second.episode_id) assert.notEqual(second.episode_id, first.episode_id);
+  else assert.ok(second.status, JSON.stringify(second));
+
+  // An episode already on YouTube is left exactly as it is.
+  h.sql.prepare("UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ? WHERE idempotency_key = ?").run(JSON.stringify({ episode_id: 'L1' }), `${h.key(h.today)}:r1`);
+  h.addEpisode('L1', h.today, { format: 'long' });
+  const third = await remake();
+  assert.deepEqual([third.ok, third.previous_on_youtube], [true, true]);
+  assert.deepEqual({ ...state('L1') }, { publish_status: 'youtube_upload_scheduled', youtube_video_id: 'VID-L1' });
+  for (const n of [2, 3]) h.sql.prepare("UPDATE omega_idempotency_keys SET status = 'COMPLETED_REJECTED' WHERE idempotency_key = ?").run(`${h.key(h.today)}:r${n}`) && (n === 2 && await remake());
+  assert.equal((await remake()).status, 'REMAKE_LIMIT_REACHED');
+});
+
 test('Progress rules: what may continue, pause, be patched or be dropped', () => {
   const row = (over = {}, state = {}) => ({ idempotency_key: 'studio-longform-release:tamanina_space:2027-01-01:daily', status: 'RETRYABLE_ERROR',
     updated_at: '2027-01-01T20:00:00Z', response_json: JSON.stringify({ mini_council: { approved: true }, attempts: 25, retryAt: 9e15, ...state }), ...over });
   const at = { today: '2027-01-02', nowMs: Date.parse('2027-01-02T09:00:00Z') };
+  assert.equal(carryOverLongformProgress(row({ idempotency_key: 'studio-longform-release:tamanina_space:2027-01-01:daily:r1' }), at).carried_from, '2027-01-01');
   const kept = carryOverLongformProgress(row(), at);
   assert.deepEqual(kept, { mini_council: { approved: true }, carried_from: '2027-01-01' }, 'old attempts and backoff do not follow');
   for (const status of ['COMPLETED', 'COMPLETED_REJECTED', 'OUTCOME_UNVERIFIED']) assert.equal(carryOverLongformProgress(row({ status }), at), null);

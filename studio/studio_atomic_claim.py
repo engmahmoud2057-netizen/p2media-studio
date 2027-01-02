@@ -18,6 +18,38 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# The site keeps a quality report of at most 50,000 characters, and a film of fifty shots writes a longer one.
+REPORT_LIMIT = 45000
+
+
+def _without(rows, *fields):
+    return [{k: v for k, v in row.items() if k not in fields} if isinstance(row, dict) else row for row in rows or []]
+
+
+def report_that_fits(report, limit=REPORT_LIMIT):
+    """Drops what is already written elsewhere, one step at a time, and names it. Verdicts, issues and receipts stay."""
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf-16-le')) // 2
+
+    steps = (
+        ('visual_contract', lambda v: {**v, 'scenes': _without(v.get('scenes'), 'planned', 'narration')}),  # in the saved script
+        ('visual_fidelity', lambda v: {**v, 'scenes': [x for x in v.get('scenes') or [] if not x.get('serves_plan')]}),
+        ('stock_attributions', lambda v: _without(v, 'query_used', 'topic_relevance_verified', 'license_url')),
+        ('wan22_telemetry', lambda v: None),
+        ('scene_engines', lambda v: None),
+        ('sound_design', lambda v: [{**x, 'refused': x['refused'][:1]} for x in v if x.get('refused')]),
+    )
+    fitted, trimmed = dict(report), []
+    for field, shorten in steps:
+        if size(fitted) <= limit:
+            break
+        if fitted.get(field):
+            fitted[field] = shorten(fitted[field])
+            trimmed.append(field)
+            fitted['report_shortened'] = trimmed
+    return fitted
+
+
 def studio_production_required(env, publish_youtube=False):
     return publish_youtube or any(str(env.get(name) or '').strip() for name in (
         'GITHUB_RUN_ID', 'STUDIO_BRIDGE_KEY', 'CREATOR_OS_BASE_URL',
@@ -149,7 +181,7 @@ class StudioClaim:
         if not isinstance(qa_report, dict) or qa_report.get('can_export_publish') is not True:
             raise StudioClaimError('STUDIO_QA_RELEASE_UNVERIFIED')
         self._arm_attempted = True
-        result = self._post('arm_studio_upload', qa_report=qa_report)
+        result = self._post('arm_studio_upload', qa_report=report_that_fits(qa_report))
         if result.get('status') != 'STUDIO_UPLOAD_ARMED':
             raise StudioClaimError('STUDIO_UPLOAD_ARM_RECEIPT_INVALID')
         self._armed = True
@@ -200,7 +232,7 @@ class StudioClaim:
                       'youtube_publicly_verified': youtube.get('publicly_verified') is True}
             expected = None
         self._settlement_attempted = True
-        result = self._post('mark_published', qa_report=qa_report, **fields)
+        result = self._post('mark_published', qa_report=report_that_fits(qa_report), **fields)
         status, published = result.get('status'), result.get('publish_verified')
         # The server owns hold classification: it may turn an unverified-QA block into a recheck of the same artifact.
         accepted = {expected}

@@ -154,7 +154,7 @@ def build_visual_contract(
         scene = scenes[idx] if idx < len(scenes) and isinstance(scenes[idx], dict) else {}
         used = by_scene.get(idx) or {}
         duration = float(rec.get("dur_s") or 0.0)
-        planned = next((_text(scene.get(k)) for k in ("flux_prompt_en", "motion_brief_ar", "stock_query_en") if _text(scene.get(k))), "")
+        planned = next((_text(scene.get(k)) for k in ("flux_prompt_en", "story_world_brief_ar", "motion_brief_ar", "stock_query_en") if _text(scene.get(k))), "")
         out.append({
             "scene": len(out) + 1,
             "start": round(cursor, 1),
@@ -163,6 +163,7 @@ def build_visual_contract(
             "narration": _text(scene.get("voiceover")),
             "stock_query": _text(used.get("query_used")),
             "asset_id": _text(used.get("asset_id")),
+            **({"chapter": scene["_chapter"] + 1} if "_spoken_by" in scene else {}),
         })
         cursor += duration
     return {"scenes": out}
@@ -187,6 +188,16 @@ def contract_prompt(contract: dict[str, Any] | None) -> str:
     )
 
 
+# One picture of a chapter that used to be a single picture was at least a tenth of a long film. Films cut into shots are
+# held to that same share of their time, so one weak shot out of fifty is reported and does not stop the film.
+SHOT_TOLERANCE = .10
+
+
+def _share(planned: list[dict[str, Any]], some: list[dict[str, Any]]) -> float:
+    whole = sum(s["end"] - s["start"] for s in planned)
+    return sum(s["end"] - s["start"] for s in some) / whole if whole else 0.0
+
+
 def evaluate_visual_fidelity(contract: dict[str, Any] | None, reply: dict[str, Any]) -> dict[str, Any]:
     planned = _with_plan(contract)
     if not planned:
@@ -195,12 +206,18 @@ def evaluate_visual_fidelity(contract: dict[str, Any] | None, reply: dict[str, A
         a.get("scene"): a for a in (reply.get("scene_fidelity") or [])
         if isinstance(a, dict) and isinstance(a.get("serves_plan"), bool)
     }
-    if any(s["scene"] not in answers for s in planned):
+    tolerance = SHOT_TOLERANCE if any("chapter" in s for s in planned) else 0.0
+    unseen = [s for s in planned if s["scene"] not in answers]
+    if unseen and _share(planned, unseen) >= tolerance:
         return {"status": "NOT_REPORTED", "issues_ar": [], "scenes": []}
+    drifted = [s for s in planned if s["scene"] in answers and not answers[s["scene"]]["serves_plan"]]
     issues = [
         f"المشهد {s['scene']} ({s['start']}–{s['end']}ث) خرج عن تصميم الفريق: ظهر «{_text(answers[s['scene']].get('shown'))[:120]}»"
-        for s in planned if not answers[s["scene"]]["serves_plan"]
+        for s in drifted
     ]
+    notes: list[str] = []
+    if issues and _share(planned, drifted) < tolerance:
+        notes, issues = issues, []
     for field, label in (("asset_id", "نفس اللقطة"), ("stock_query", "نفس البحث")):
         groups: dict[str, list[dict[str, Any]]] = {}
         for s in planned:
@@ -209,6 +226,6 @@ def evaluate_visual_fidelity(contract: dict[str, Any] | None, reply: dict[str, A
         for value, group in groups.items():
             if len({s["planned"] for s in group}) > 1:
                 issues.append(f"{label} «{value}» اتكررت في مشاهد مختلفة: {', '.join(str(s['scene']) for s in group)}")
-    return {"status": "DRIFTED" if issues else "FAITHFUL", "issues_ar": issues,
+    return {"status": "DRIFTED" if issues else "FAITHFUL", "issues_ar": issues, **({"notes_ar": notes} if notes else {}),
             "scenes": [{"scene": s["scene"], "shown": _text(answers[s["scene"]].get("shown"))[:200],
-                        "serves_plan": answers[s["scene"]]["serves_plan"]} for s in planned]}
+                        "serves_plan": answers[s["scene"]]["serves_plan"]} for s in planned if s["scene"] in answers]}

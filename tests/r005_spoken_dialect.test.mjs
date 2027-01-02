@@ -30,7 +30,7 @@ test('The writer hears the channel from its own Egyptian episodes, not from an i
 
 test('No engine is preset for a channel, and none is always first', () => {
   assert.equal(resolveChannelLongformPolicy('tamanina_space', { longform_daily: { enabled: true } }).preferred_engine, '');
-  const days = Array.from({ length: 7 }, (_, i) => rotateEngineChoices(`2027-01-0${i + 1}`).engines);
-  assert.equal(new Set(days.map((list) => list[0])).size, 7);
-  for (const list of days) assert.ok(list.includes('engine_athar_cinema') && new Set(list).size === 7);
+  const days = Array.from({ length: 8 }, (_, i) => rotateEngineChoices(`2027-01-0${i + 1}`).engines);
+  assert.equal(new Set(days.map((list) => list[0])).size, 8);
+  for (const list of days) assert.ok(list.includes('engine_athar_cinema') && new Set(list).size === 8);
 });

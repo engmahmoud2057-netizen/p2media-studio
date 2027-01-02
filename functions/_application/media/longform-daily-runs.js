@@ -1,0 +1,63 @@
+/**
+ * P2Media Clean Architecture — runs of the daily long episode (Application)
+ * ========================================================================
+ * A day has one long episode. When the Founder asks for it again, the day gets another run with a key of its own:
+ * the first run, its review and its receipts stay as they were, and the new one starts from the council with nothing carried over.
+ */
+import { longformReleaseKey, MAX_LONGFORM_REMAKES_PER_DAY } from '../../_domain/media/longform-progress-policy.js';
+
+const SCOPE = 'studio_longform_release';
+const NOT_YET_FILMED = "'ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready'";
+
+/** Runs of one day, the first one first. */
+export async function longformRunsOfDay(db, channelId, day) {
+  const key = longformReleaseKey(channelId, day);
+  const rows = await db.prepare(
+    `SELECT idempotency_key, status, response_json, updated_at FROM omega_idempotency_keys
+      WHERE scope = ? AND channel_id = ? AND (idempotency_key = ? OR idempotency_key GLOB ?)
+      ORDER BY idempotency_key`
+  ).bind(SCOPE, channelId, key, `${key}:r[0-9]`).all();
+  return rows?.results || [];
+}
+
+const refuse = (status) => ({ ok: false, status });
+
+/** Opens a new run of today's long episode. The production lane writes it on its next turn, like any other episode. */
+export async function remakeDailyLongform(db, { channelId, day, nowIso = new Date().toISOString() }) {
+  const runs = await longformRunsOfDay(db, channelId, day);
+  const last = runs.at(-1);
+  if (!last) return refuse('NO_LONG_EPISODE_TODAY');
+  if (!['COMPLETED', 'COMPLETED_REJECTED'].includes(last.status)) return refuse('LONG_EPISODE_STILL_BEING_WRITTEN');
+  if (runs.length > MAX_LONGFORM_REMAKES_PER_DAY) return refuse('REMAKE_LIMIT_REACHED');
+
+  let previousId = '';
+  try { previousId = String(JSON.parse(last.response_json)?.episode_id || ''); } catch { /* a rejected run has no episode */ }
+  const previous = previousId
+    ? await db.prepare('SELECT id, publish_status, youtube_video_id FROM creator_episodes WHERE id = ? AND channel_id = ?').bind(previousId, channelId).first()
+    : null;
+  const uploaded = Boolean(String(previous?.youtube_video_id || '').trim());
+  if (previous && !uploaded) {
+    const filming = await db.prepare(
+      `SELECT 1 AS busy FROM omega_idempotency_keys
+        WHERE channel_id = ? AND scope = 'studio_atomic_claim' AND status IN ('IN_PROGRESS', 'UPLOAD_ARMED', 'DISPATCHED_UNKNOWN') LIMIT 1`
+    ).bind(channelId).first();
+    if (filming?.busy) return refuse('STUDIO_ACTIVE');
+  }
+
+  const key = longformReleaseKey(channelId, day, runs.length);
+  const opened = { slot: 'longform_daily', attempts: 0, code: 'FOUNDER_REMAKE', remake_of: previousId || null };
+  // Both writes or neither. A second click finds the key taken and changes nothing.
+  const saved = await db.batch([
+    db.prepare(
+      `INSERT INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'RETRYABLE_ERROR', ?, ?, ?)`
+    ).bind(key, SCOPE, channelId, `OMG-LF-REMAKE:${key}`, JSON.stringify(opened), nowIso, nowIso),
+    // What is not on YouTube yet is replaced; what is already there belongs to the Founder to keep or remove.
+    db.prepare(
+      `UPDATE creator_episodes SET publish_status = 'cancelled', updated_at = ?
+        WHERE id = ? AND channel_id = ? AND publish_status IN (${NOT_YET_FILMED}) AND COALESCE(TRIM(youtube_video_id), '') = ''`
+    ).bind(nowIso, previousId, channelId),
+  ]).catch(() => null);
+  if (!saved) return refuse('REMAKE_ALREADY_OPEN');
+  return { ok: true, status: 'LONG_EPISODE_REMAKE_OPENED', run: runs.length + 1, previous_episode_id: previousId || null, previous_on_youtube: uploaded };
+}

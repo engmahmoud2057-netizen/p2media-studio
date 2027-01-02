@@ -8,6 +8,7 @@ import { outbound as fetch } from "../../_studio-transport.js";
 import { extractStructuredWorkdayLessons } from "../../_omega-learning-verifier.js";
 import { fetchPublicAudienceCountsDetailed } from "../../_omega-telegram-public-report.js";
 import { containsCredentialPattern } from "../../_domain/security/credential-policy.js";
+import { approvedReceiptCostSql } from "../../_domain/provider/paid-receipt-policy.js";
 import { planVerdicts, writerContext, literalReviews, verseChoice } from "../../_studio-remediation.js";
 import { countLessons, verifiedRefs } from "../../_studio-integrity.js";
 import { cairoNow, CANONICAL_AGENT_BY_ID, extractJsonSafe, uid } from "../../_creator-core.js";
@@ -215,10 +216,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{channelId='tamanina
             AND datetime(updated_at)<=datetime('now','-25 minutes')
             AND json_extract(response_json,'$.job.task_id') IS NOT NULL))
         AND length(json_extract(response_json,'$.council.receipt.response_id'))>0
-        AND (json_extract(response_json,'$.council.receipt.cost_usd')=0
-          OR (json_extract(response_json,'$.council.receipt.provider')='sandbase_deepseek_paid_emergency'
-              AND json_extract(response_json,'$.council.receipt.cost_usd')>=0
-              AND json_extract(response_json,'$.council.receipt.cost_usd')<=0.05))
+        AND ${approvedReceiptCostSql('response_json','$.council.receipt')}
         AND EXISTS (SELECT 1 FROM omega_tasks t JOIN creator_channels c ON c.id=t.channel_id
           JOIN omega_control_state o ON o.id='global' JOIN omega_activation_state a ON a.id='global'
           WHERE t.id=json_extract(w.response_json,'$.job.task_id') AND t.status='PENDING'

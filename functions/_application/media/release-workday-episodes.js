@@ -7,6 +7,7 @@ import { finishDraft } from '../../_short-closing.js';
 import { parseChannelMissionContract, buildChannelMissionDirective } from '../../_domain/channel/mission-contract-policies.js';
 import { detectSameDaySiblingWorldCollision } from '../../_domain/context/scoped-context-projector.js';
 import { releasePolicy } from '../../_studio-reserve.js';
+import { approvedReceiptCostSql, isApprovedReceiptCost } from '../../_domain/provider/paid-receipt-policy.js';
 import { verifyFirstDraftLessonCompliance } from '../../_omega-learning-verifier.js';
 import { getEmployeeCraftBrief } from '../../_omega-employee-craft-library.js';
 import { loadLatestMarwanCompetitorBrief, loadLatestSalmaSelfAuditBrief } from '../../_omega-competitor-scout.js';
@@ -166,17 +167,10 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     };
   }
 
-  const isApprovedReleaseCost = (receipt) => (
-    receipt?.cost_usd === 0
-    || (receipt?.provider === 'sandbase_deepseek_paid_emergency'
-        && typeof receipt?.cost_usd === 'number'
-        && receipt.cost_usd >= 0
-        && receipt.cost_usd <= 0.05)
-  );
   const wdJson = extractJsonSafe(wdRow.response_json) || {};
   const wdDate = String(wdJson.date || cairo.date);
   const wdCouncilReceipt = wdJson?.council?.receipt;
-  if (!wdCouncilReceipt?.response_id || !isApprovedReleaseCost(wdCouncilReceipt)) {
+  if (!wdCouncilReceipt?.response_id || !isApprovedReceiptCost(wdCouncilReceipt)) {
     return {
       ok: false,
       status: 'WORKDAY_COUNCIL_RECEIPT_UNVERIFIED',
@@ -192,10 +186,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
           AND correlation_id = ?
           AND json_valid(checkpoint_json)
           AND json_extract(checkpoint_json, '$.artifact.receipt.response_id') IS NOT NULL
-          AND (json_extract(checkpoint_json, '$.artifact.receipt.cost_usd') = 0
-            OR (json_extract(checkpoint_json, '$.artifact.receipt.provider') = 'sandbase_deepseek_paid_emergency'
-                AND json_extract(checkpoint_json, '$.artifact.receipt.cost_usd') >= 0
-                AND json_extract(checkpoint_json, '$.artifact.receipt.cost_usd') <= 0.05))
+          AND ${approvedReceiptCostSql('checkpoint_json', '$.artifact.receipt')}
         ORDER BY updated_at ASC LIMIT 64`
     ).bind(channelId, wdRow.correlation_id).all().catch(() => ({ results: [] })),
     db.prepare(
@@ -236,7 +227,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
   ).bind(canonicalMtgId, channelId).first().catch(() => null);
   const mtgDec = extractJsonSafe(mtgRow?.decision_json) || {};
   const hasVerifiedCanonicalMtg = Boolean(
-    mtgRow?.id && mtgDec?.model_generated && mtgDec?.provenance?.response_id && isApprovedReleaseCost(mtgDec?.provenance)
+    mtgRow?.id && mtgDec?.model_generated && mtgDec?.provenance?.response_id && isApprovedReceiptCost(mtgDec?.provenance)
   );
   const effectiveMeetingId = hasVerifiedCanonicalMtg ? mtgRow.id : `WD-COUNCIL:${wdJson.workday_id || wdDate}`;
 
@@ -389,7 +380,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
 
   const released = [];
   const reviews = literalReviews([...completedTasks,...(wdJson.history || []).filter(e =>
-    e.artifact?.receipt?.response_id && isApprovedReleaseCost(e.artifact.receipt)
+    e.artifact?.receipt?.response_id && isApprovedReceiptCost(e.artifact.receipt)
   ).map(e=>({...e.job,artifact:e.artifact}))]);
   const canRevise = env.P2MEDIA_DUAL_INTELLIGENCE_MODE === 'active';
   const queue = [...new Set(activeSlots)];
@@ -928,7 +919,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
        2. \`flux_ai_scenic\` (~80 صورة \`FLUX.2 Klein 4B\` يومياً) مع اختيار حر لحركة الكاميرا السينمائية \`camera_motion\` (\`push_in | pull_out | pan_right | pan_left | tilt_up | tilt_down | dramatic_drift | whip_push | orbit_arc | dolly_zoom | handheld_breath | static_clean\`).
        3. \`stock_footage\` أو \`archive_clip\` متحرك — وتقدر يارا أيضاً تركّب فوق الفيديو مؤشرات وأسهم ومقارنات SVG شفافة متحركة عبر \`custom_svg_art\` + \`camera_motion\`! **دقة التطابق البصري مع النص:** اكتبوا في \`stock_query_en\` و\`flux_prompt_en\` ترجمة بصرية إنجليزية دقيقة ومحددة للمشهد الفعلي الموصوف في السكربت (مثلاً: لو المشهد عن طابور اكتبوا \`people waiting in queue line street\` لا كلمات مبهمة زي \`person winter bokeh\`، ولا تقحموا الشتاء أو المطر إلا لو موضوع الحلقة نفسه شتوي).
        4. \`motion_board\` (**موشن جرافيك وأنيميشن 24fps**): عبر \`motion_mode\` (\`creative_cinematic_motion_graphics | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation\`) مع \`metrics\`/\`steps\`/\`nodes\`، أو رسم أنيميشن حر من الصفر في \`custom_svg_art\` (\`<animate>\`, \`<animateTransform>\`, \`{{PROGRESS_PCT}}\`, أقل من 2500 حرف بعلامات \`'...'\`) أو \`custom_scene_html\` (\`@keyframes\`, \`var(--p)\`, \`var(--t)\`, أقل من 3000 حرف بعلامات \`'...'\`).
-     - **الهندسة الصوتية السينمائية الحرة الحلال (مسؤولية فارس AGT-06 — صفر موسيقى 100% وممنوع حشر \`dawn_birds\` و\`clock_tick\` بشكل متكرر!):** لكل مشهد صمّم الجو الصوتي المطابق لمكان القصة الحقيقي (مع خفض تلقائي تحت الكلام Sidechain Ducking): \`ambient_sound\` (\`none | room_tone | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds | night_crickets | quiet_street | courtyard_air | water_stream | tea_cafe_quiet | workshop_craft | footsteps_walk | desert_breeze\`) + مؤثر فولي/انتقال لحظي \`foley_cue\` (\`none | air_whoosh | breath_swell | paper_flip | pen_write | tea_pour | water_drop | footstep_step | door_soft | wood_knock | heartbeat_soft | cloth_rustle | match_light\`) + اختياري \`sound_query_en\` لوصف تسجيل طبيعي CC0 حر بالإنجليزية، واستخدم \`none\` أو \`room_tone\` للصمت الدرامي المقصود.
+     - **الصوت (فارس AGT-06):** اكتبوه بالطبقات في \`sound_layers\` زي ما هو مشروح في عقد الصورة والصوت، أو اختاروا \`ambient_sound\` و\`foley_cue\` الجاهزين، أو تسجيل حقيقي في \`sound_query_en\`. كل مشهد بصوت مكانه، و\`none\` للصمت المقصود.
    • **الخط العربي العصري (\`font_family\`):** اختاروا بحرية كاملة أي خط عربي من Google Fonts يليق بمزاج الحلقة (مثل \`Cairo | Tajawal | Alexandria | El Messiri | Changa | Readex Pro | IBM Plex Sans Arabic | Almarai | Rubik | Reem Kufi | Aref Ruqaa | Marhey | Lalezar | Beiruti | Noto Kufi Arabic | Amiri\` أو أي خط عربي آخر) — الخط ينزل ويُطبّق فعلياً على الغلاف والكابشن، فلا تكرروا نفس الخط!
    • **تصميم الغلاف العصري وموضع النص الحر بالكامل (يارا AGT-05 — صفر مكان ثابت!):** اختاروا بحرية مكان عنوان الغلاف (\`thumbnail_text_position: "top" | "center" | "bottom"\`) ومحاذاة النص (\`thumbnail_text_align: "right" | "center" | "left"\`) ليقع بالضبط في الفراغ الذي صمّمته يارا في \`thumbnail_flux_prompt_en\`، أو صمّموا الغلاف من الصفر بالكامل في \`custom_thumbnail_html\` (مع \`{{BG_IMAGE}}\` و\`{{HEADLINE}}\`) بدون شارة قناة إجبارية (\`thumbnail_show_badge: false\`) وبـ \`2–4\` كلمات خاطفة في \`thumbnail_hook_ar\`. **توضيح تقني شفاف ليارا (بدون أي تقييد لفكرتك):** أداة \`FLUX / Wan2.2\` مخصصة للمعمار والطبيعة والضوء والرموز البصرية فقط بدون وجوه أو أشخاص أو حيوانات (اليد المحتشمة وحدها مسموحة) — صمّمي استعارتك البصرية بحرية كاملة من خيالك في \`thumbnail_flux_prompt_en\` و\`flux_prompt_en\` (بلا أي قوالب ثابتة)؛ وإذا أردتِ إظهار إنسان أو كائن حقيقي محتشم في الغلاف أو المشهد فاختاري لقطة كاميرا حقيقية مرخّصة (\`stock_footage\` أو \`hero_scene_index\` من مشهد كاميرا حقيقي).
    • **السيادة الصوتية والإلقاء الحر بالكامل (مسؤولية فارس AGT-06 — ممنوع أي صوت ثابت أو قالب إلقاء مكرر!):**
@@ -988,7 +979,7 @@ ${shariaRules}
     "show_ornament": false,
     "stock_nature_query": "...",
     "scenes": [
-      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"اسم الراوي أو الشخصية بحرية","voice_name":"اختيار حر من أصوات Gemini الـ 30","locked_voice":"نفس voice_name","dialect":"اختيار حر للّفظ واللهجة","voice_acting_style_en":"توجيه أداء صوتي مخصص لهذا المشهد","visual_source":"ai_video_gen | flux_ai_scenic | motion_director | motion_board | stock_footage | archive_clip","motion_brief_ar":"when visual_source=motion_director","flux_prompt_en":"detailed cinematic English prompt when visual_source=ai_video_gen or flux_ai_scenic","motion_prompt_en":"subtle natural English motion prompt when visual_source=ai_video_gen","camera_motion":"push_in | pull_out | pan_right | pan_left | tilt_up | tilt_down | dramatic_drift | whip_push | orbit_arc | dolly_zoom | handheld_breath | static_clean","ambient_sound":"none | room_tone | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds | night_crickets | quiet_street | courtyard_air | water_stream | tea_cafe_quiet | workshop_craft | footsteps_walk | desert_breeze","foley_cue":"none | air_whoosh | breath_swell | paper_flip | pen_write | tea_pour | water_drop | footstep_step | door_soft | wood_knock | heartbeat_soft | cloth_rustle | match_light","sound_query_en":"optional free English natural CC0 foley description (zero music)","stock_query_en":"required: 3-6 English words for this exact scene","motion_mode":"creative_cinematic_motion_graphics | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation","metrics":[{"label":"optional metric for infographics","value":85,"max":100,"unit":"%"}],"steps":[{"title":"optional step for timelines","detail":"..."}],"nodes":[{"title":"optional node for animated_diagrams","detail":"..."}],"custom_svg_art":"optional animated <svg viewBox='0 0 1080 1920'>...</svg> (works on motion_board AND as transparent SVG-over-Video overlay!)","custom_scene_html":"optional full animated HTML/SVG/CSS scene with @keyframes, var(--p), var(--t), {{HEADLINE}}, {{CAPTION}} (zero script)","font_family":"أي خط عربي من Google Fonts","headline_text_hex":"#RRGGBB (اختياري للون عنوان المشهد)","caption_text_hex":"#RRGGBB (اختياري للون كابشن المشهد)","text_position":"top | center | bottom","text_align":"right | center | left","eyebrow_ar":"","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"اسم الراوي أو الشخصية بحرية","voice_name":"اختيار حر من أصوات Gemini الـ 30","locked_voice":"نفس voice_name","dialect":"اختيار حر للّفظ واللهجة","voice_acting_style_en":"توجيه أداء صوتي مخصص لهذا المشهد","visual_source":"ai_video_gen | flux_ai_scenic | motion_director | story_world | motion_board | stock_footage | archive_clip","motion_brief_ar":"when visual_source=motion_director","story_world_brief_ar":"when visual_source=story_world","flux_prompt_en":"detailed cinematic English prompt when visual_source=ai_video_gen or flux_ai_scenic","motion_prompt_en":"subtle natural English motion prompt when visual_source=ai_video_gen","camera_motion":"push_in | pull_out | pan_right | pan_left | tilt_up | tilt_down | dramatic_drift | whip_push | orbit_arc | dolly_zoom | handheld_breath | static_clean","ambient_sound":"none | room_tone | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds | night_crickets | quiet_street | courtyard_air | water_stream | tea_cafe_quiet | workshop_craft | footsteps_walk | desert_breeze","foley_cue":"none | air_whoosh | breath_swell | paper_flip | pen_write | tea_pour | water_drop | footstep_step | door_soft | wood_knock | heartbeat_soft | cloth_rustle | match_light","sound_query_en":"optional free English natural CC0 foley description (zero music)","sound_layers":[],"stock_query_en":"required: 3-6 English words for this exact scene","motion_mode":"creative_cinematic_motion_graphics | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation","metrics":[{"label":"optional metric for infographics","value":85,"max":100,"unit":"%"}],"steps":[{"title":"optional step for timelines","detail":"..."}],"nodes":[{"title":"optional node for animated_diagrams","detail":"..."}],"custom_svg_art":"optional animated <svg viewBox='0 0 1080 1920'>...</svg> (works on motion_board AND as transparent SVG-over-Video overlay!)","custom_scene_html":"optional full animated HTML/SVG/CSS scene with @keyframes, var(--p), var(--t), {{HEADLINE}}, {{CAPTION}} (zero script)","font_family":"أي خط عربي من Google Fonts","headline_text_hex":"#RRGGBB (اختياري للون عنوان المشهد)","caption_text_hex":"#RRGGBB (اختياري للون كابشن المشهد)","text_position":"top | center | bottom","text_align":"right | center | left","eyebrow_ar":"","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
 }`,

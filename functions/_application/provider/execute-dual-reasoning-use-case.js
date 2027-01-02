@@ -118,6 +118,8 @@ export async function executeDualReasoning(db, env = {}, {
   isCouncilTieBreaker = false,
   routingTier = null,
   forceGeminiPrimary = false,
+  judgesOthersWork = false, // a reviewer never runs on the writer's paid model
+  acceptPaidText = null, // (text) => usable text, or null to go on with the free route
 } = {}) {
   const t0 = Date.now();
   const corr = correlationId || createCorrelationId('dual');
@@ -292,7 +294,7 @@ export async function executeDualReasoning(db, env = {}, {
   let grokLed = false;
   /** Founder order 2027-01-02: Grok is the first writer. Any refusal or failure returns null and the free route goes on as before. */
   async function grokWritesFirst() {
-    if (sharedOps || resumedPrimary || !isDbAvailable(db) || !isPaidGrokEnabled(env, { capability, channelId: cleanChannel })) return null;
+    if (judgesOthersWork || resumedPrimary || !isDbAvailable(db) || !isPaidGrokEnabled(env, { capability, channelId: cleanChannel })) return null;
     const live = requestContext();
     const windowMs = paidGrokLeadWindowMs(live ? 104000 - (Date.now() - live.start) : 90000);
     if (!windowMs) return null;
@@ -314,6 +316,15 @@ export async function executeDualReasoning(db, env = {}, {
       }).catch(() => null);
       return null;
     }
+    const text = acceptPaidText ? acceptPaidText(grok.text) : grok.text;
+    if (!text) {
+      await writeOmegaAuditLog(db, {
+        actor: canonEmp.id, action: 'STUDIO_PAID_SKIPPED', channelId: cleanChannel, correlationId: corr, outcome: 'GROK_ANSWER_REJECTED_BY_CONTRACT',
+        detail: { capability, trigger: 'GROK_FIRST', model: grok.model, cost_usd: grok.cost_usd },
+      }).catch(() => null);
+      return null;
+    }
+    grok.text = text;
     if (!await settleReservation()) return settlementFailure();
     const persisted = await writeDualTrace(db, {
       executionId: traceId, employeeId: canonEmp.id, channelId: cleanChannel, capability, provider: grok.provider, model: grok.model,

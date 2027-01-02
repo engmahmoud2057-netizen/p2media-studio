@@ -681,6 +681,7 @@ export function buildCompetitorAcousticMenu(marwanBrief = null, salmaBriefAr = '
 }
 
 import { buildDynamicEngineMenuDirective } from './studio-engine-catalog.js';
+import { buildSoundDesignDirective } from './sound-design-policy.js';
 
 /**
  * Single Source of Truth Visual + Cover + Voice Contract shared across Council Release,
@@ -705,9 +706,13 @@ export function buildUnifiedVisualVoiceContractDirective({
     ...(includePluginEngines
       ? [buildDynamicEngineMenuDirective({ channelId, format, channelBible })]
       : []),
-    '  • **كل مشهد بصورته:** اكتب `flux_prompt_en` (أو `motion_brief_ar`) ومعاه دايماً `stock_query_en` من 3 إلى 6 كلمات إنجليزي لنفس الشيء والمكان والوقت في المشهد ده بالذات، ومن غير تكرار بين المشاهد. الاستوديو مش بيخترع صورة بديلة، وليلى بتقارن الفيديو بتصميمك مشهد بمشهد.',
+    ...(format === 'long' ? [] : ['  • **كل مشهد بصورته:** اكتب `flux_prompt_en` (أو `motion_brief_ar`) ومعاه دايماً `stock_query_en` من 3 إلى 6 كلمات إنجليزي لنفس الشيء والمكان والوقت في المشهد ده بالذات، ومن غير تكرار بين المشاهد. الاستوديو مش بيخترع صورة بديلة، وليلى بتقارن الفيديو بتصميمك مشهد بمشهد.']),
     '  4) **صيغة الألوان (`palette`):** اكتب `palette` ككائن JSON صريح `{"bg":"#RRGGBB","accent":"#RRGGBB","text":"#RRGGBB"}`.',
-    '  5) **حرية التصميم الصوتي الحلال (فارس AGT-06 — صفر موسيقى 100%):** الاستوديو يدعم في الشورتس والطويل (وحتى لقطات `sub_shots` داخل الفصل الطويل) بيئة ستيريو `ambient_sound` (17 بيئة واقعية أو `none`/`room_tone`) + مؤثر انتقال/فولي لحظي `foley_cue` (`air_whoosh|breath_swell|paper_flip|pen_write|tea_pour|water_drop|footstep_step|door_soft|wood_knock|heartbeat_soft|cloth_rustle|match_light`) + استعلام تسجيل طبيعي CC0 حر `sound_query_en` مع خفض تلقائي تحت الكلام (Sidechain Ducking) وماسترنج `-14 LUFS`.',
+    // The pictures and sounds of a long episode are written in its own shot list step.
+    ...(format === 'long' ? [] : [
+      `  5) ${buildSoundDesignDirective()}`,
+      '     أصوات جاهزة لو كفاية: `ambient_sound` و`foley_cue` من القوايم اللي في شكل الـ JSON.',
+    ]),
     acousticMenu,
   ].filter(Boolean);
   return {
@@ -736,6 +741,9 @@ export async function computeEpisodeMaterialDigest(episode) {
     voiceover: String(s?.voiceover ?? ''),
     on_screen_title_ar: String(s?.on_screen_title_ar ?? ''),
     on_screen_subtitle_ar: String(s?.on_screen_subtitle_ar ?? ''),
+    // Only where they exist, so approvals given before shot lists keep matching.
+    ...(Array.isArray(s?.shots) ? { shots: s.shots } : {}),
+    ...(Array.isArray(s?.sound_layers) ? { sound_layers: s.sound_layers } : {}),
   }));
   const canonical = JSON.stringify({
     format: String(episode.format || ''),

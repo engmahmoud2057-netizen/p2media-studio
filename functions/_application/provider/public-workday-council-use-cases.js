@@ -25,6 +25,7 @@ import {
 } from "../../_creator-core.js";
 import { claimIdempotencyKey, createCorrelationId, writeOmegaAuditLog } from "../../_omega-foundation.js";
 import { containsCredentialPattern } from "../../_domain/security/credential-policy.js";
+import { approvedReceiptCostSql } from "../../_domain/provider/paid-receipt-policy.js";
 import {
   isTransientWorkdayPlanningFailure,
   NON_RETRYABLE_WORKDAY_PLANNING_SQL_LIST,
@@ -111,10 +112,7 @@ async function executePublicNumericTask(db, env = {}, {
       WHERE m.id=? AND m.channel_id=? AND m.meeting_date=? AND m.meeting_slot IN ('10:15_morning_briefing','09:00_morning_briefing')
       AND k.status='COMPLETED' AND k.scope='public_youtube_council_decision'
       AND json_extract(m.decision_json,'$.provenance.trace_id')=json_extract(k.response_json,'$.trace_id')
-      AND (json_extract(m.decision_json,'$.provenance.cost_usd')=0
-        OR (json_extract(m.decision_json,'$.provenance.provider')='sandbase_deepseek_paid_emergency'
-            AND json_extract(m.decision_json,'$.provenance.cost_usd')>=0
-            AND json_extract(m.decision_json,'$.provenance.cost_usd')<=0.05))`)
+      AND ${approvedReceiptCostSql('m.decision_json','$.provenance')}`)
       .bind('council-public:'+channelId+':'+councilDate,'CMTG-PUB:'+channelId+':'+councilDate,channelId,councilDate).first();
   if (followup) idempotencyKey+=':founder-followup';
   const khalidRevSuffix = isCouncil && String(idempotencyKey || '').includes(':khalid-rev-')
@@ -608,6 +606,7 @@ async function executePublicNumericTask(db, env = {}, {
   // A spare uses the identical model and prompt. Alternate routes get distinct reservations.
   const spare = String(env.SANDBASE_BACKUP_API_KEY || '').trim();
   const distinct = Boolean(spare && spare !== String(env.SANDBASE_API_KEY || '').trim());
+  const paidCouncilParser = isCouncil ? (await import("../workday/council-decision-parser.js")).parsePublicCouncilDecision : null;
   const run = (attempt, backup=false, model=null) => executeDualReasoning(db, model?{...env,[alternateModel]:model}:backup
     ? {...env,SANDBASE_API_KEY:spare} : env, {
     prompt, channelId, idempotencyKey: model ? roundKey+':alternative-'+attempt : backup ? roundKey+':backup' : attempt ? roundKey+':busy-'+attempt : roundKey,
@@ -619,6 +618,11 @@ async function executePublicNumericTask(db, env = {}, {
     preferredGeminiModels: qualifiedGeminiModels,
     publicOperationsToken: sharedPublicOperationsToken,
     resumedPublicCouncilPrimary: Boolean(resumedPrimary && !resumedDualUnavailable),
+    judgesOthersWork: assignment?.review === true,
+    acceptPaidText: isCouncil ? (text) => {
+      const normal = normalizeBackupCouncilJson(text, { councilParser: paidCouncilParser, channelId });
+      return paidCouncilParser({ text: normal }, channelId) ? normal : null;
+    } : null,
   }).catch(() => null);
   const single = (liveWorkday || isCouncil) && !recovery && !arena &&
     env.P2MEDIA_RUNTIME_ENV==='production' && env.P2MEDIA_GEMINI_VISION_ONLY==='true' &&

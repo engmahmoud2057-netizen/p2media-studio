@@ -102,18 +102,23 @@ class Locked(unittest.TestCase):
         code = "from studio.engines.registry import list_registered_scene_engines as l; print('story_world' in [e['engine_id'] for e in l()])"
         return subprocess.run([sys.executable, "-c", code], cwd=ROOT, env={**env, **value}, capture_output=True, text=True, check=True).stdout.strip()
 
-    def test_no_episode_can_reach_it_until_it_is_turned_on(self):
+    def test_it_is_one_choice_among_others_and_one_switch_closes_it(self):
         self.assertEqual("False", self.ids({}))
         self.assertEqual("True", self.ids({"STORY_WORLD_ENABLED": "1"}))
         catalog = (ROOT / "functions/_domain/media/studio-engine-catalog.js").read_text(encoding="utf-8")
-        self.assertNotIn("story_world", catalog)
+        self.assertIn("engine_id: 'story_world'", catalog)
+        self.assertIn(f"{author.FILM_SECONDS['short']:.0f} ثواني في الشورت و{author.FILM_SECONDS['long']:.0f} في الطويل", catalog)
+        studio = (ROOT / ".github/workflows/creator_os_studio.yml").read_text(encoding="utf-8")
+        self.assertIn("STORY_WORLD_ENABLED: '1'", studio)
+        minutes = author.FILM_SECONDS["long"] * engine.RENDER_SECONDS_PER_SECOND / 60
+        self.assertLessEqual(minutes, 90 * .4, "filming may not use the time the rest of a long episode needs")
 
     def plan(self, scenes, enabled="1", **options):
         written = []
 
         def write(stories, **kwargs):
             written.append((stories, kwargs))
-            return {"scenes": {s["id"]: SCENE for s in stories[:1]}, "report": {s["id"]: {"status": "x"} for s in stories}, "requests": []}
+            return {"wide": False, "sheets": {}, "scenes": {s["id"]: SCENE for s in stories[:1]}, "report": {s["id"]: {"status": "x"} for s in stories}, "requests": []}
 
         with mock.patch.dict(os.environ, {"STORY_WORLD_ENABLED": enabled}):
             return author.author_episode_worlds({}, {"scenes": scenes}, channel_id="tamanina_space", forbid_living=True, write=write, **{"long_form": False, **options}), written
@@ -126,6 +131,23 @@ class Locked(unittest.TestCase):
         self.assertEqual(((640, 360), "tamanina_space"), (written[0][1]["size"], written[0][1]["written_for"]))
         self.assertEqual([1], list(plan["scenes"]))
         self.assertEqual([], self.plan(scenes, enabled="0")[1])
+
+    def test_a_place_that_loses_to_real_footage_gives_its_moment_to_it(self):
+        scenes = [{"visual_source": "story_world", "voiceover": TEXT, "stock_query_en": "old sea port"}]
+
+        def write(stories, **kwargs):
+            self.assertEqual("old sea port", stories[0]["footage_en"])
+            return {"wide": True, "sheets": {"0": b"place"}, "scenes": {"0": SCENE}, "report": {"0": {"status": "KEPT"}}, "requests": []}
+
+        for winner, kept, footage in (("footage", [], [0]), ("neither", [], []), ("place", [0], []), ("tie", [0], []), ("not_judged", [0], [])):
+            with mock.patch.dict(os.environ, {"STORY_WORLD_ENABLED": "1"}), mock.patch.object(contest, "find_footage", return_value={"sheet": b"real"}), \
+                    mock.patch.object(contest, "judge", return_value={"0": {"winner": winner, "readings": []}}) as judge:
+                plan = author.author_episode_worlds({}, {"scenes": scenes}, channel_id="tamanina_space", forbid_living=True, long_form=True, write=write)
+            self.assertEqual((kept, footage), (list(plan["scenes"]), plan["use_footage"]), winner)
+            self.assertEqual(b"place", judge.call_args[0][0][0]["place"])
+        with mock.patch.dict(os.environ, {"STORY_WORLD_ENABLED": "1"}), mock.patch.object(contest, "find_footage", side_effect=OSError("offline")):
+            plan = author.author_episode_worlds({}, {"scenes": scenes}, channel_id="tamanina_space", forbid_living=True, long_form=True, write=write)
+        self.assertEqual([0], list(plan["scenes"]), "no contest is not a reason to lose the place")
 
     def test_a_scene_the_machine_has_no_time_for_is_reported_not_started(self):
         plan, written = self.plan([{"visual_source": "story_world", "voiceover": "كلمة " * 18}] * 2)

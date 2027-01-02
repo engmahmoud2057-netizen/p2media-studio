@@ -344,6 +344,7 @@ function startCommand(a){
       try{fields.character_bible=JSON.parse(fields.character_bible)}catch{return alert('راجع صيغة JSON')}
     }
     const note=fields.split?'المشاهد 1–'+fields.split+' ثم '+(fields.split+1)+'–'+m.control.sceneCount+' · مسودتان فقط':
+      a==='remake_daily_long'?'موضوع جديد من أول المجلس، وتتصوّر وتترفع عادي. لو الحلقة القديمة على يوتيوب هتفضل مكانها.':
       a==='convert_long'?'حفظ حلقة كاملة كمسودة بدون تعديل الأصل':a==='toggle_autopilot'?(fields.enabled?'تشغيل':'إيقاف'):'';
     openBox(reviewCommand(a,m,fields,note,e));
     const confirm=dialog.querySelector('[data-confirm]');

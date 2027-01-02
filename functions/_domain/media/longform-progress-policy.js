@@ -10,9 +10,13 @@ export const LONGFORM_STEP_MIN_MS = 60000;
 export const LONGFORM_MAX_TARGETED_REVISIONS = 2;
 // One writer step can use the model list, its receipt checks and both failover routes.
 const LONGFORM_STEP_MIN_CALLS = 10;
+export const MAX_LONGFORM_REMAKES_PER_DAY = 3;
 const CARRY_OVER_MAX_DAYS = 3;
 const STALE_CLAIM_MS = 5 * 60 * 1000;
 const RESUMABLE = new Set(['RETRYABLE_ERROR', 'RETRYABLE_TIMEOUT', 'FAILED_RETRYABLE', 'ABANDONED_STALE_LOCK', 'IN_PROGRESS']);
+
+/** The day's own run, or the n-th one the Founder asked for after it. */
+export const longformReleaseKey = (channelId, day, remake = 0) => `studio-longform-release:${channelId}:${day}:daily${remake ? `:r${remake}` : ''}`;
 
 /** The first call of a request always runs, so a request that starts slowly still moves the episode forward. */
 export function shouldYieldLongformStep({ remainingMs = Infinity, callsLeft = Infinity, stepsDone = 0 } = {}) {
@@ -24,7 +28,7 @@ const usable = (draft) => Array.isArray(draft?.script?.scenes) && draft.script.s
 /** Saved work of the latest earlier day, or null. Released, rejected and held episodes never come back. */
 export function carryOverLongformProgress(row, { today = '', nowMs = Date.now() } = {}) {
   if (!row || !RESUMABLE.has(row.status)) return null;
-  const day = String(row.idempotency_key || '').split(':').at(-2);
+  const day = /:(\d{4}-\d{2}-\d{2}):daily(?::r\d)?$/.exec(String(row.idempotency_key || ''))?.[1];
   const age = (Date.parse(today) - Date.parse(day)) / 86400000;
   if (!(age >= 1 && age <= CARRY_OVER_MAX_DAYS)) return null;
   if (row.status === 'IN_PROGRESS' && !(nowMs - Date.parse(row.updated_at) > STALE_CLAIM_MS)) return null;
@@ -33,7 +37,7 @@ export function carryOverLongformProgress(row, { today = '', nowMs = Date.now() 
   if (!saved || saved.episode_id || saved.error?.terminal || saved.code === 'HARD_HOLD') return null;
   if (!saved.mini_council?.approved) return null;
   const kept = {};
-  for (const key of ['mini_council', 'wave_2a_checkpoint', 'draft_checkpoint', 'revision_base', 'revision_round', 'notes']) {
+  for (const key of ['mini_council', 'wave_2a_checkpoint', 'script_checkpoint', 'draft_checkpoint', 'revision_base', 'revision_round', 'notes']) {
     if (saved[key]) kept[key] = saved[key];
   }
   return { ...kept, carried_from: day };

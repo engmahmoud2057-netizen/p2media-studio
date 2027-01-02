@@ -37,6 +37,7 @@ export function controls(m,id){
    if(a==='toggle_autopilot'&&id==='zozo_crew'&&m.paused)return false;
    if(a==='convert_long')return m.formatHold;
    if(a==='clip_long_to_shorts')return (m.formatHold||m.control.format==='long')&&m.control.sceneCount>1;
+   if(a==='remake_daily_long')return id==='tamanina_space';
    if(a==='release_from_completed_workday')return id==='tamanina_space';
    return r!=='episodes'||m.control.episode_id;
  });
