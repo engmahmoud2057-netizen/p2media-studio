@@ -1,0 +1,80 @@
+name: Story World pilot (Yara writes, no publishing)
+
+# Runs only when a commit on the pilot branch asks for it. It claims no episode, uploads nothing, messages nobody.
+on:
+  push:
+    branches: ['pilot/story-world']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: story-world-pilot
+  cancel-in-progress: false
+
+jobs:
+  write:
+    if: contains(github.event.head_commit.message, '[run-pilot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      ids: ${{ steps.write.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install the few things this needs
+        run: |
+          pip install --quiet pillow playwright numpy
+          which google-chrome || playwright install chromium
+          clang++ --version | head -1
+      - name: Engine tests on this machine
+        run: python -m unittest tests.test_story_world_engine
+      - name: Yara writes, looks and corrects
+        id: write
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY_BACKUP: ${{ secrets.GEMINI_API_KEY_BACKUP }}
+          GEMINI_API_KEY_BACKUP_2: ${{ secrets.GEMINI_API_KEY_BACKUP_2 }}
+        run: python studio/story_world/pilot.py write pilot-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: story-world-written
+          path: pilot-out
+          retention-days: 7
+
+  film:
+    needs: write
+    if: needs.write.outputs.ids != '' && needs.write.outputs.ids != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.write.outputs.ids) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install the few things this needs
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-hosny-amiri
+          pip install --quiet pillow playwright numpy
+          which google-chrome || playwright install chromium
+      - uses: actions/download-artifact@v4
+        with:
+          name: story-world-written
+          path: pilot-out
+      - name: Film the accepted place
+        run: python studio/story_world/pilot.py film pilot-out "${{ matrix.id }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: story-world-film-${{ matrix.id }}
+          path: |
+            pilot-out/${{ matrix.id }}/*.mp4
+            pilot-out/${{ matrix.id }}/timing.json
+          retention-days: 7
