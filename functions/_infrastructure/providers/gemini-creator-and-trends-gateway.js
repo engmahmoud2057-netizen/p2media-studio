@@ -34,7 +34,7 @@ export const CREATIVE_WRITER_MODELS = [...APPROVED_GEMINI_CASCADE];
 export const PAID_TIER_FLAGSHIP_MODELS = ['gemini-4-carbon', 'gemini-4-neon'];
 export const GROQ_MODELS = ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'];
 
-export async function callGeminiCreator(env, prompt, { maxTokens = null, temperature = 0.45, jsonMode = false, thinkingLevel = 'adaptive', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null, fetchImpl = null, onFailure = null, employeeId = 'AGT-01', capability = 'creator_core_reasoning', db = null, checkpointOnDualFailure = true, deadline: explicitDeadline = null } = {}) {
+export async function callGeminiCreator(env, prompt, { maxTokens = null, temperature = 0.45, jsonMode = false, thinkingLevel = 'adaptive', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null, fetchImpl = null, onFailure = null, employeeId = 'AGT-01', capability = 'creator_core_reasoning', db = null, checkpointOnDualFailure = true, orderName = '', deadline: explicitDeadline = null } = {}) {
   const deadline = Number.isSafeInteger(explicitDeadline) && explicitDeadline > Date.now()
     ? explicitDeadline
     : inferenceDeadline();
@@ -61,6 +61,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = null, tempera
       preferredGeminiModels: preferredModels,
       fetchImpl,
       checkpointOnDualFailure,
+      orderName,
     }).catch(() => null);
     if (dual?.ok && dual?.text) {
       return {

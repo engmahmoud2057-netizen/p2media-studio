@@ -47,7 +47,7 @@ ${used.length ? `صور اتاخدت في فصول تانية، ماتتكررش
  * Writes the missing shots of `draft`. Returns `{ done }`, `{ failed }` when a model call did not answer, or
  * `{ paused }` with what `pause` returned. `save(draft, corrections)` runs after every answer.
  */
-export async function writeLongformShotList({ env, db, fetchImpl, channelId, chRow, draft, corrections = 0, sources, engineMenuAr = '', soundMemoryAr = '', save, pause, onFailure }) {
+export async function writeLongformShotList({ env, db, fetchImpl, channelId, chRow, draft, corrections = 0, sources, engineMenuAr = '', soundMemoryAr = '', save, pause, onFailure, orderName = '' }) {
   let current = draft;
   let problems = {};
   let tries = corrections;
@@ -64,6 +64,7 @@ export async function writeLongformShotList({ env, db, fetchImpl, channelId, chR
       channelId,
       employeeId: 'AGT-05',
       capability: 'production_workday_episode_release',
+      orderName: orderName && `${orderName}:${tries}:${asked}`,
       checkpointOnDualFailure: false,
       temperature: 0.7,
       jsonMode: true,
