@@ -989,9 +989,10 @@ from engine_b_stock_footage import generate_segment_search_queries
 r_block = check_stock_topic_relevance('person waiting in queue line', 'happy child winter snow bokeh portrait', channel_id='tamanina_space')
 # Explicitly requested family/child query MUST still be allowed
 r_allow = check_stock_topic_relevance('father and child walking peaceful park', 'father holding child hand walking sunlit park', channel_id='tamanina_space')
-# Concrete Arabic story scenes map to literal English visual queries
-q_queue = generate_segment_search_queries('إنت مش آخر الطابور… إنت في مكانك', '')
-q_mirror = generate_segment_search_queries('قبل ما تبص في المراية الصبح', '')
+# The employee's own query is what gets searched; narration alone never becomes an invented subject
+q_queue = generate_segment_search_queries('إنت مش آخر الطابور… إنت في مكانك', 'people waiting in queue line street')
+q_mirror = generate_segment_search_queries('قبل ما تبص في المراية الصبح', 'mirror reflection morning light')
+q_none = generate_segment_search_queries('قبل ما تبص في المراية الصبح', '')
 
 print(json.dumps({
     'block_child': r_block['blocked'],
@@ -999,14 +1000,16 @@ print(json.dumps({
     'allow_family': r_allow['blocked'],
     'q_queue': q_queue,
     'q_mirror': q_mirror,
+    'q_none': q_none,
 }, ensure_ascii=False))
 `], { cwd: new URL('..', import.meta.url).pathname, encoding: 'utf8' });
   const parsed = JSON.parse(pyOut.trim());
   assert.equal(parsed.block_child, true, 'Unrequested child clip on non-family scene MUST be blocked before download');
   assert.equal(parsed.block_code, 'OFF_TOPIC_STOCK_CLIP_REJECTED');
   assert.equal(parsed.allow_family, false, 'Family/child queries MUST remain 100% allowed');
-  assert.ok(parsed.q_queue.some((q) => q.includes('queue')), `Queue narration must map to queue query, got: ${JSON.stringify(parsed.q_queue)}`);
-  assert.ok(parsed.q_mirror.some((q) => q.includes('mirror')), `Mirror narration must map to mirror query, got: ${JSON.stringify(parsed.q_mirror)}`);
+  assert.equal(parsed.q_queue[0], 'people waiting in queue line street');
+  assert.ok(parsed.q_mirror.every((q) => q.includes('mirror')), `Every form keeps the mirror, got: ${JSON.stringify(parsed.q_mirror)}`);
+  assert.deepEqual(parsed.q_none, []);
 });
 
 test('Chaos #14: Primary-slot AGT-08 title lock NEVER bleeds into a distinct secondary slot (e.g. الطابور must not lock مراية الصبح)', async () => {

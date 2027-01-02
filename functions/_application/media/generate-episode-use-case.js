@@ -93,7 +93,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
         music_allowed: false,
         illustrations_allowed: false,
         palette: { bg: '#07141A', accent: '#E6C27A', text: '#F8FAFC' },
-        stock_nature_query: 'calm sunrise over quiet sea golden light',
+        stock_nature_query: '',
         recommended_publish_time_cairo: String(mtgSlot?.recommended_publish_time_cairo || (slot === 'secondary' ? '21:30' : '18:30')),
         scenes: [],
       },
@@ -120,6 +120,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
    • عدد المشاهد والمدة: **حرية كاملة** في عدد المشاهد والمدة الزمنية حسب ما تخدمه الفكرة وإيقاع القصة والـ Retention Loop (بدون التقيد بعدد مشاهد ثابت).
    • مصدر الصورة/الفيديو لكل مشهد على حدة (\`visual_source\`) — صفر تقييد ولا Hardcoding:
      - \`"archive_clip"\` + استعلام بحثي في \`stock_query_en\`: دمج مقطع فيديو ديني/تراثي/وثائقي/حرمين/واقعي حقيقي مرخّص (Creative Commons / Public Domain من Internet Archive أو Wikimedia) يُؤكّد المعنى بدمج تحويلي أصيل مع تعليقكم المصري وتايبوجرافي حديث (آمن 100% لسياسات الربح YPP وصفر Copyright Strikes!)
+     - \`"motion_director"\` + \`motion_brief_ar\`: مشهد موشن مرسوم بالكامل تصممه يارا وتراجع معاينته بنفسها (حتى 60 ثانية في الحلقة).
      - \`"stock_footage"\` + أي وصف إنجليزي سينمائي حر في \`stock_query_en\` (من Pixabay/Pexels/Wikimedia)
      - \`"flux_ai_scenic"\` + أي وصف فني إنجليزي حديث حر في \`flux_prompt_en\` (توليد لوحة أصلية مجاناً بـ Cloudflare FLUX مع مراعاة الحشمة الشرعية على القنوات الإيمانية)
      - \`"motion_board"\` + أي نمط موشن (\`islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics\`)

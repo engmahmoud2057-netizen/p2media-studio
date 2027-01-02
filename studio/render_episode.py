@@ -1018,8 +1018,13 @@ def fetch_scene_video_pixabay(scene: dict[str, Any], out_mp4: Path, used_ids: se
     api_key = os.environ.get("PIXABAY_API_KEY", "").strip()
     if not api_key:
         return None, None
-    raw_q = re.sub(r"[^a-zA-Z0-9\s-]", " ", str(scene.get("video_query") or "cute cat funny home")).strip()
-    attempts = [raw_q, " ".join(raw_q.split()[:2]), "cute cat funny home", "cat face home"]
+    try:
+        from studio.ai_visual_policy_router import derive_stock_query
+    except ImportError:
+        from ai_visual_policy_router import derive_stock_query
+    wanted = scene.get("video_query") or scene.get("stock_query_en") or derive_stock_query(str(scene.get("scene_image_prompt_en") or ""))
+    raw_q = re.sub(r"[^a-zA-Z0-9\s-]", " ", str(wanted or "")).strip()
+    attempts = list(dict.fromkeys([raw_q, " ".join(raw_q.split()[:3])]))
 
     for q_try in attempts:
         if not q_try.strip():
@@ -3063,6 +3068,13 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             '"pronunciation_ok":true,"captions_ok":true,"issues_ar":[],"summary_ar":""}'
         )
 
+    try:
+        from studio.visual_intent_director import contract_prompt, evaluate_visual_fidelity
+    except ImportError:
+        from visual_intent_director import contract_prompt, evaluate_visual_fidelity
+    visual_contract = meta.get("visual_contract")
+    qa_prompt += contract_prompt(visual_contract)
+
     inline_video = None
     artifact_sha256 = None
     mp4_bytes = b""
@@ -3111,6 +3123,8 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
     def _finalize_qa_verdict(parsed_obj: dict[str, Any], *, model_used: str, resp_id: str | None, usage_meta: Any = None, scope_label: str = "FULL_AUDIOVISUAL_MODEL_REVIEW", coverage: dict[str, Any] | None = None) -> dict[str, Any]:
         lip_val = parsed_obj["lip_sync_ok"]
         pron_val = parsed_obj["pronunciation_ok"]
+        fidelity = evaluate_visual_fidelity(visual_contract, parsed_obj)
+        drift_issues = fidelity["issues_ar"]
         raw_v = str(parsed_obj.get("verdict", "NEEDS_POLISH")).upper()
         raw_score = normalize_qa_score_0_100(
             parsed_obj["score"],
@@ -3123,9 +3137,11 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         score_val = max(0, min(100, raw_score - hard_penalty))
         if not lip_val or not pron_val:
             score_val = min(score_val, 68)
+        if drift_issues:
+            score_val = min(score_val, 74)
         verdict_val = (
             "PASS"
-            if (score_val >= 80 and raw_v == "PASS" and lip_val and pron_val and parsed_obj["captions_ok"] and full_video and not parsed_obj["issues_ar"] and not hard_issues)
+            if (score_val >= 80 and raw_v == "PASS" and lip_val and pron_val and parsed_obj["captions_ok"] and full_video and not parsed_obj["issues_ar"] and not hard_issues and not drift_issues)
             else ("FAIL" if score_val < 65 or raw_v == "FAIL" else "NEEDS_POLISH")
         )
         verdict_obj = {
@@ -3144,7 +3160,8 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             "evidence_coverage": coverage or {"source": "full_mp4" if full_video else "contact_sheet"},
             **({"response_id": resp_id, "artifact_sha256": artifact_sha256,
                 "usage": usage_meta} if qualified_model else {"artifact_sha256": artifact_sha256}),
-            "issues": hard_issues + list(parsed_obj.get("issues_ar") or []),
+            "issues": hard_issues + drift_issues + list(parsed_obj.get("issues_ar") or []),
+            "visual_fidelity": fidelity,
             "summary_ar": str(parsed_obj.get("summary_ar") or ""),
         }
         return evaluate_final_visual_coupling(meta, verdict_obj)
@@ -3230,6 +3247,11 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                             or any(type(parsed.get(k)) is not bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
                             or not isinstance(parsed.get("issues_ar"), list)):
                         break
+                    if evaluate_visual_fidelity(visual_contract, parsed)["status"] == "NOT_REPORTED":
+                        # A reviewer that did not compare the film with the team's plan has not reviewed it.
+                        provider_errors.append({"model": model, "key_idx": key_idx + 1, "attempt": attempt_idx + 1,
+                                                "status": "visual_fidelity_missing", "error": "VisualFidelityNotReported"})
+                        break
                     return _finalize_qa_verdict(parsed, model_used=model, resp_id=response_id, usage_meta=d.get("usageMetadata"))
                 except Exception as e:
                     provider_status = e.code if isinstance(e, urllib.error.HTTPError) else "unavailable"
@@ -3302,7 +3324,8 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                             and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", br_rid)
                             and type(br_verdict.get("score")) in (int, float) and 0 <= br_verdict["score"] <= 100
                             and all(type(br_verdict.get(k)) is bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
-                            and isinstance(br_verdict.get("issues_ar"), list)):
+                            and isinstance(br_verdict.get("issues_ar"), list)
+                            and evaluate_visual_fidelity(visual_contract, br_verdict)["status"] != "NOT_REPORTED"):
                         attempted_models.append(f"bridge:{br_model}")
                         return _finalize_qa_verdict(br_verdict, model_used=br_model, resp_id=br_rid, usage_meta=br_data.get("usage"), coverage=fb_coverage)
                     provider_errors.append({"model": "vision-qa-bridge", "attempt": 1, "status": br_data.get("status") or "UNVERIFIED", "error": "BridgeUnverified"})
@@ -3345,7 +3368,8 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                                 and sb_choice.get("finish_reason") == "stop"
                                 and type(sb_parsed.get("score")) in (int, float) and 0 <= sb_parsed["score"] <= 100
                                 and all(type(sb_parsed.get(k)) is bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
-                                and isinstance(sb_parsed.get("issues_ar"), list)):
+                                and isinstance(sb_parsed.get("issues_ar"), list)
+                                and evaluate_visual_fidelity(visual_contract, sb_parsed)["status"] != "NOT_REPORTED"):
                             return _finalize_qa_verdict(sb_parsed, model_used=sb_model, resp_id=sb_rid, usage_meta=sb_d.get("usage"), coverage=fb_coverage)
                         provider_errors.append({"model": sb_model, "attempt": 1, "status": "INVALID_PAYLOAD", "error": "ReceiptOrSchemaInvalid"})
                     except Exception as sb_exc:
@@ -3713,26 +3737,17 @@ def build_story_anchored_swap_query(
     scene: dict[str, Any] | None,
     *,
     episode_stock_query: str = "",
-    fallback_pool: list[str] | None = None,
-    seed: int = 0,
 ) -> str:
-    """Derives an alternate stock query strictly from the scene's own story prompt/query
-    (preserving narrative alignment) and falls back to generic nature pool ONLY if empty."""
+    """An alternate stock query from the scene's own words, then the episode's. Empty means: keep the current clip."""
     sc_obj = scene if isinstance(scene, dict) else {}
     own_q = str(sc_obj.get("stock_query_en") or "").strip()
     if own_q and len(own_q) >= 4:
         return f"{own_q} cinematic natural lighting"[:120]
-    flux_q = str(sc_obj.get("flux_prompt_en") or "").strip()
-    if flux_q and len(flux_q) >= 6:
-        # Take the core visual subject clause (before style modifiers)
-        core = re.split(r",|\b(?:4k|8k|cinematic|vertical|no text|9:16)\b", flux_q, maxsplit=1, flags=re.I)[0].strip()
-        if len(core) >= 6:
-            return core[:110]
-    ep_q = str(episode_stock_query or "").strip()
-    if ep_q and len(ep_q) >= 4:
-        return ep_q[:110]
-    pool = fallback_pool or ["warm sunlight window cinematic peaceful"]
-    return pool[int(seed) % len(pool)]
+    try:
+        from studio.ai_visual_policy_router import derive_stock_query
+    except ImportError:
+        from ai_visual_policy_router import derive_stock_query
+    return derive_stock_query(str(sc_obj.get("flux_prompt_en") or "")) or str(episode_stock_query or "").strip()[:110]
 
 
 def run_cinema_vision_self_repair_loop(
@@ -3921,6 +3936,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             download_licensed_media_file,
             select_best_licensed_clip,
         )
+        from studio.motion_scene_author import approved_scene_text, author_motion_scenes
+        from studio.visual_intent_director import build_visual_contract, plan_episode_visuals, stock_query_for
     except ImportError:
         from religious_content_guard import assert_tamanina_modesty_prompt_safe, audit_religious_content, fetch_verified_quran_verse
         from cinema_camera_engine import select_organic_fallback_camera_motion
@@ -3937,6 +3954,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             download_licensed_media_file,
             select_best_licensed_clip,
         )
+        from motion_scene_author import approved_scene_text, author_motion_scenes
+        from visual_intent_director import build_visual_contract, plan_episode_visuals, stock_query_for
 
     def _norm_mode(raw_m: str) -> str:
         m = str(raw_m or "").strip()
@@ -4069,14 +4088,6 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         ("#F5EFE6", "#B45309", "#111827"),  # Daylight Parchment + Charcoal Ink
         ("#EBF4F6", "#0F766E", "#0F172A"),  # Morning Mist + Deep Teal Ink
     ]
-    nature_queries_pool = [
-        "calm morning ocean waves clean natural light",
-        "gentle rain drops on glass window peaceful",
-        "starry night sky clouds moonlight peaceful nature",
-        "quiet stone courtyard morning daylight architecture",
-        "misty green mountain valley clouds calm",
-        "wind blowing across open grassy meadow daylight",
-    ]
     default_voices_pool = ["Charon", "Orus", "Enceladus", "Umbriel", "Alnilam", "Fenrir", "Sulafat", "Gacrux"]
     layout_styles_pool = ["editorial_luxury", "kinetic_spotlight", "modern_bento_glass", "split_cinematic"]
     thumbnail_styles_pool = ["modern_minimal_clean", "asymmetric_editorial", "bold_contrast_card", "cinematic_minimal_glow", "editorial_poster", "split_contrast_badge", "curiosity_spotlight"]
@@ -4122,6 +4133,23 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     used_stock_urls: set[str] = set()
     ai_video_scenes_rendered = 0
     max_ai_video_scenes = 2
+
+    # AGT-15 reads every picture by meaning once, before anything is generated or searched.
+    visual_plan = plan_episode_visuals(sc, channel_id=ch_id)
+    print(f"[AGT-15 VISUAL PLAN] status={visual_plan['status']} decided={len(visual_plan['items'])}")
+
+    def _verdict(item_id: str) -> dict[str, Any] | None:
+        return visual_plan["items"].get(item_id)
+
+    # AGT-05 writes, previews and corrects her motion scenes before any of them is rendered in full.
+    try:
+        motion_plan = author_motion_scenes(
+            episode, sc, channel_id=ch_id, width=vid_w, height=vid_h, font_family=ep_font_family,
+        )
+    except Exception as motion_err:
+        motion_plan = {"scenes": {}, "report": [{"status": "AUTHOR_FAILED", "error": str(motion_err)[:200]}], "requests": 0}
+    for entry in motion_plan["report"]:
+        print(f"[AGT-05 MOTION DIRECTOR] {json.dumps(entry, ensure_ascii=False)[:400]}")
 
     for idx, s in enumerate(raw_scenes):
         is_quran = bool(s.get("is_quran_recitation"))
@@ -4319,6 +4347,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "custom_engine_id": str(s.get("custom_engine_id") or sc.get("custom_engine_id") or "").strip().lower(),
                 "is_quran_recitation": False,
             }
+            motion_scene = motion_plan["scenes"].get(idx)
+            if motion_scene:
+                scene_spec["custom_engine_id"] = "motion_director"
+                scene_spec["motion_scene"] = motion_scene
+            elif scene_spec["custom_engine_id"] == "motion_director":
+                scene_spec["custom_engine_id"] = ""
             # Plug-and-Play Scene Engine Registry (studio/engines/ — isolated try/except sandbox for employee/FORGE engines!)
             # Note: video-producing engines (`athar_cinema`, `engine_athar_cinema`, or any future `python_video` plugin)
             # execute right below once `seg_mp4` and FLUX plates are ready; HTML/SVG plugins populate `scene_spec` here.
@@ -4338,6 +4372,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         "font_name": str(scene_spec.get("font_family") or ep_font_family or ""),
                         "width": vid_w,
                         "height": vid_h,
+                        "fps": 24,
+                        "duration_sec": dur_s,
+                        "audio_path": str(wav_p),
+                        "output_mp4_path": str(work / f"seg_{idx:02d}_plugin.mp4"),
+                        "approved_text": approved_scene_text(s, episode),
                     },
                 )
                 if eng_res.get("ok"):
@@ -4353,7 +4392,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
 
         # Decide this scene's visual source 100% freely from AGT-15/AGT-05's visual_mode + per-scene script (NEVER force hybrid over custom motion graphics!)
         explicit_src = str(s.get("visual_source") or "").strip().lower()
-        want_athar = (
+        finished_video = str(scene_spec.get("_prebuilt_plugin_video_path") or "")
+        if explicit_src == "motion_director" and not finished_video:
+            # The motion scene did not make it: use the other picture the employee wrote for this same scene.
+            explicit_src = "flux_ai_scenic" if s.get("flux_prompt_en") else ("stock_footage" if s.get("stock_query_en") else "motion_board")
+        want_athar = not finished_video and (
             explicit_src in ("athar_cinema", "engine_athar_cinema", "force_ratio", "map_duel", "symbols", "cinema_plate")
             or str(s.get("custom_engine_id") or sc.get("custom_engine_id") or "").strip().lower() in ("athar_cinema", "engine_athar_cinema")
             or str(s.get("shot_type") or s.get("athar_type") or "").strip().lower() in ("force_ratio", "map_duel", "symbols", "cinema_plate")
@@ -4406,6 +4449,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         if prebuilt_vid and Path(prebuilt_vid).exists() and is_valid_video_file(Path(prebuilt_vid), min_bytes=5_000):
             shutil.copy2(prebuilt_vid, seg_mp4)
             rendered_stock = True
+            want_flux_scenic = want_stock = False
             scene_engines_used.append(f"plugin_video:{scene_spec.get('custom_engine_id')}")
 
         # Athar C++17 Multi-Aspect Software Cinema Engine (`athar_cinema` — works in BOTH 9:16 Shorts & 16:9 Long-Form at $0.00, 0s GPU!)
@@ -4414,7 +4458,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 base_url_ath = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
                 bridge_key_ath = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
 
-                def _fetch_athar_plate(prompt_text: str, plate_file: Path) -> Path | None:
+                def _fetch_athar_plate(prompt_text: str, plate_file: Path, item_id: str) -> Path | None:
                     p_raw = str(prompt_text or "").strip()
                     if not (base_url_ath and bridge_key_ath and p_raw):
                         return None
@@ -4429,15 +4473,17 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             purpose="ai_video_gen",
                             allow_stock_reroute=False,
                             episode_script=sc,
-                            mood_hint=str(sc.get("directing_style_ar") or ""),
+                            verdict=_verdict(item_id),
                         )
-                        safe_p = str(rt.get("prompt_en") or assert_tamanina_modesty_prompt_safe(p_raw, channel_id=ch_id))
+                        safe_p = str(rt.get("prompt_en") or "")
+                        if not safe_p:
+                            return None
                         req_f = urllib.request.Request(
                             f"{base_url_ath}/api/scene-image",
                             data=json.dumps({
                                 "channel_id": ch_id,
                                 "scene_image_prompt_en": safe_p,
-                                "director_shot": safe_p,
+                                "visual_verdict": rt.get("visual_verdict"),
                                 "width": flux_w,
                                 "height": flux_h,
                                 "character_id": "scenic_backdrop",
@@ -4498,6 +4544,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             p_file = _fetch_athar_plate(
                                 str(sd.get("flux_prompt_en") or s.get("flux_prompt_en") or ""),
                                 work / f"athar_plate_{idx:02d}_{s_i:02d}.jpg",
+                                f"scene_{idx}_shot_{s_i}" if sd.get("flux_prompt_en") else f"scene_{idx}",
                             )
                             if p_file:
                                 sd["image_path"] = str(p_file)
@@ -4513,6 +4560,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         p_single = _fetch_athar_plate(
                             str(s.get("flux_prompt_en") or s.get("stock_query_en") or ""),
                             work / f"athar_plate_{idx:02d}_00.jpg",
+                            f"scene_{idx}",
                         )
                         if p_single:
                             athar_payload["image_path"] = str(p_single)
@@ -4555,7 +4603,6 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 s.get("flux_prompt_en")
                 or s.get("stock_query_en")
                 or ep_stock_query
-                or nature_queries_pool[(ep_seed + idx * 2) % len(nature_queries_pool)]
             ).strip()
             if base_url and bridge_key and raw_flux_prompt:
                 try:
@@ -4569,20 +4616,20 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         purpose="ai_video_gen" if want_ai_video else "scene",
                         allow_stock_reroute=not want_ai_video,
                         episode_script=sc,
-                        mood_hint=str(sc.get("directing_style_ar") or ""),
+                        verdict=_verdict(f"scene_{idx}"),
                     )
+                    decided_by = ai_route.get("decided_by")
                     if ai_route.get("action") == "REFRAME_AI_VIDEO_OBJECT_FOCUS":
                         visual_routes.append("REFRAME_AI_VIDEO_OBJECT_FOCUS")
                         print(
-                            f"[SMART AI VISUAL ROUTER] Scene {idx+1}: preserved Wan 2.2 AI video hero object "
-                            f"by surgically removing living-being terms ({', '.join(ai_route.get('matched_terms') or [])[:60]})"
+                            f"[AGT-15 VISUAL PLAN] Scene {idx+1}: living being kept out of the AI video, "
+                            f"same place and objects (decided_by={decided_by})"
                         )
                     if ai_route.get("reroute_to_stock"):
                         visual_routes.append("REROUTE_TO_REAL_STOCK")
                         print(
-                            f"[SMART AI VISUAL ROUTER] Scene {idx+1}: living-being detected in AI prompt "
-                            f"({', '.join(ai_route.get('matched_terms') or [])[:60]}) -> rerouted seamlessly "
-                            f"to licensed real-camera stock (0 AI-synthesized living beings, creative intent preserved)"
+                            f"[AGT-15 VISUAL PLAN] Scene {idx+1}: real person or animal -> licensed real camera, "
+                            f"query='{s.get('stock_query_en') or ai_route.get('stock_query_en')}' (decided_by={decided_by})"
                         )
                         if not s.get("stock_query_en") and ai_route.get("stock_query_en"):
                             s["stock_query_en"] = ai_route["stock_query_en"]
@@ -4590,15 +4637,16 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         want_flux_scenic = False
                         safe_flux_prompt = ""
                     else:
-                        safe_flux_prompt = str(ai_route.get("prompt_en") or assert_tamanina_modesty_prompt_safe(raw_flux_prompt, channel_id=ch_id))
+                        safe_flux_prompt = str(ai_route.get("prompt_en") or "")
                     if not want_flux_scenic or not safe_flux_prompt:
+                        want_stock = True
                         raise StopIteration("REROUTED_TO_REAL_CAMERA_STOCK")
                     f_req = urllib.request.Request(
                         f"{base_url}/api/scene-image",
                         data=json.dumps({
                             "channel_id": ch_id,
                             "scene_image_prompt_en": safe_flux_prompt,
-                            "director_shot": safe_flux_prompt,
+                            "visual_verdict": ai_route.get("visual_verdict"),
                             "width": flux_w,
                             "height": flux_h,
                             "character_id": "scenic_backdrop",
@@ -4627,15 +4675,16 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                                     from studio.cloud_gpu_client import call_hf_zerogpu_wan22_direct, call_kaggle_t4_batch_worker
                                 except ImportError:
                                     from cloud_gpu_client import call_hf_zerogpu_wan22_direct, call_kaggle_t4_batch_worker
-                                raw_motion_en = str(s.get("motion_prompt_en") or f"subtle natural cinematic motion, {safe_flux_prompt}").strip()[:340]
+                                raw_motion_en = str(s.get("motion_prompt_en") or f"subtle natural cinematic motion, {raw_flux_prompt}").strip()
                                 motion_route = route_ai_visual_prompt_smart(
                                     raw_motion_en,
                                     channel_id=ch_id,
                                     purpose="ai_video_gen",
                                     allow_stock_reroute=False,
                                     episode_script=sc,
+                                    verdict=_verdict(f"scene_{idx}_motion" if s.get("motion_prompt_en") else f"scene_{idx}"),
                                 )
-                                safe_motion_en = str(motion_route.get("prompt_en") or assert_tamanina_modesty_prompt_safe(raw_motion_en, channel_id=ch_id))[:360]
+                                safe_motion_en = str(motion_route.get("prompt_en") or safe_flux_prompt)[:360]
                                 wan_mp4 = work / f"seg_{idx:02d}_wan22_ai.mp4"
                                 wan_dur = min(5.0, max(2.0, dur_s))
                                 wan_provider_used = ""
@@ -4750,10 +4799,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     want_stock = True
 
         if want_stock:
-            scene_query = str(s.get("stock_query_en") or "").strip()
-            if not scene_query or scene_query == "calm sunrise over quiet sea golden light":
-                scene_query = nature_queries_pool[(ep_seed + idx * 2) % len(nature_queries_pool)]
+            scene_query = stock_query_for(s, f"scene_{idx}", visual_plan) or ep_stock_query
             try:
+                if not scene_query:
+                    raise LookupError("the team gave no picture for this scene; using its own motion design")
                 best_clip, all_clips = select_best_licensed_clip(
                     narration_ar=narration_for_query,
                     topic_hint_en=scene_query,
@@ -4891,7 +4940,9 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             "stock_video_path": used_stock_video_path,
             "narration_for_query": narration_for_query,
             "is_quran": is_quran,
-            "scene_query": str(s.get("stock_query_en") or nature_queries_pool[(ep_seed + idx * 2) % len(nature_queries_pool)]).strip(),
+            # Engines that draw the whole shot keep it: later caption or palette passes cannot redraw it as a plain board.
+            "self_contained": rendered_stock and scene_engines_used[-1].startswith(("plugin_video:", "engine_athar_cinema:")),
+            "scene_query": stock_query_for(s, f"scene_{idx}", visual_plan),
         })
 
     if not scene_segments:
@@ -4967,11 +5018,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     purpose="thumbnail",
                     allow_stock_reroute=True,
                     episode_script=sc,
+                    verdict=_verdict("thumbnail"),
                 )
                 if thumb_route.get("reroute_to_stock"):
                     # Preserve Yara's exact creative subject via real-camera licensed stock photo/frame first
                     # (zero AI living beings, zero fixed-template overwrite behind her back!).
-                    stock_thumb_q = str(thumb_route.get("stock_query_en") or thumb_flux_prompt).strip()
+                    stock_thumb_q = str(thumb_route.get("stock_query_en") or "").strip()
                     try:
                         thumb_clip, _ = select_best_licensed_clip(
                             narration_ar=str(episode.get("title_ar") or ""),
@@ -5006,7 +5058,9 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             f"[SMART AI VISUAL ROUTER] Thumbnail {ep_clean}: living-being detected "
                             f"({', '.join(thumb_route.get('matched_terms') or [])[:60]}) -> symbolic cinematic poster fallback"
                         )
-                    safe_thumb_prompt = str(thumb_route.get("prompt_en") or assert_tamanina_modesty_prompt_safe(thumb_flux_prompt, channel_id=ch_id))
+                    safe_thumb_prompt = str(thumb_route.get("prompt_en") or "")
+                    if not safe_thumb_prompt:
+                        raise LookupError("no AI cover without a living being; using the episode's own frame")
                     tf_req = urllib.request.Request(
                         f"{t_base_url}/api/scene-image",
                         data=json.dumps({
@@ -5218,6 +5272,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
 
                     upgraded_any = False
                     for rec in rendered_scene_records:
+                        if rec["self_contained"]:
+                            continue
                         spec = rec["scene_spec"]
                         if not spec.get("is_quran_recitation"):
                             spec["graphic_style"] = ep_layout_style
@@ -5339,8 +5395,9 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             _sp = _srec.get("scene_spec") or {}
             _vo_snip = str(_sp.get("body_ar") or _sp.get("headline_ar") or "").strip()[:85]
             if _vo_snip:
-                story_context_lines.append(f"مشهد {_si}: {_vo_snip}")
-        story_context_ar = " | ".join(story_context_lines)[:480]
+                _planned = str(raw_scenes[_srec["idx"]].get("flux_prompt_en") or raw_scenes[_srec["idx"]].get("motion_brief_ar") or _srec.get("scene_query") or "").strip()
+                story_context_lines.append(f"مشهد {_si}: {_vo_snip}" + (f" (المطلوب بصريًا: {_planned[:160]})" if _planned else ""))
+        story_context_ar = " | ".join(story_context_lines)
 
         def _eval_cinema_artifact(art: dict[str, Any]) -> dict[str, Any]:
             return cinema_vision.evaluate_with_gemini_vision(
@@ -5376,6 +5433,9 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     ep_layout_style = "split_cinematic" if ep_layout_style != "split_cinematic" else "modern_bento_glass"
 
             for rec in rendered_scene_records:
+                if rec["self_contained"]:
+                    cand_segments.append(rec["seg_mp4"])
+                    continue
                 spec = dict(rec["scene_spec"])
                 spec["accent_hex"] = accent_hex
                 if not spec.get("is_quran_recitation"):
@@ -5398,10 +5458,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     alt_q = build_story_anchored_swap_query(
                         scene_orig,
                         episode_stock_query=ep_stock_query,
-                        fallback_pool=nature_queries_pool,
-                        seed=ep_seed + rec["idx"] + iter_num,
-                    )
-                    alt_res = cinema_media_free.acquire_free_stock_clip(
+                    ) or str(rec.get("scene_query") or "")
+                    alt_res = {"ok": False} if not alt_q else cinema_media_free.acquire_free_stock_clip(
                         alt_q,
                         alt_clip_mp4,
                         duration_sec=float(rec["dur_s"]),
@@ -5551,7 +5609,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         "wan22_telemetry": wan22_telemetry,
         "stock_attributions": stock_attributions,
     }
+    visual_contract = build_visual_contract(rendered_scene_records, raw_scenes, stock_attributions)
+    qa_report["visual_contract"] = visual_contract
+    qa_report["motion_director"] = motion_plan["report"]
+    qa_report["visual_plan"] = {"status": visual_plan["status"], "receipt": visual_plan["receipt"]}
     render_meta = {
+        "visual_contract": visual_contract,
         "engine": effective_engine,
         "requested_engine": ep_engine,
         "visual_mode": effective_visual_mode,

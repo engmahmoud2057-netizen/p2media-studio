@@ -114,6 +114,7 @@ def run_registered_scene_engine(
                     channel_id=channel_id,
                     purpose=purpose,
                     allow_stock_reroute=(meta.kind != "ai_video"),
+                    verdict=safe_scene.get("visual_verdict"),
                 )
             except ValueError as mod_err:
                 if "POLICY_RELIGIOUS_MODESTY_GUARD" in str(mod_err):
@@ -256,3 +257,24 @@ for _athar_id in ("athar_cinema", "engine_athar_cinema"):
         ),
         _athar_plugin,
     )
+
+try:
+    from studio.engines.motion_director_engine import run_motion_director_plugin as _motion_director_plugin
+except ImportError:
+    from motion_director_engine import run_motion_director_plugin as _motion_director_plugin
+
+register_scene_engine(
+    SceneEngineMeta(
+        engine_id="motion_director",
+        title_ar="محرك «مُخرج الموشن»: الموظف يصف المشهد بنفسه، ويراه، ويصلحه قبل الرندر",
+        kind="python_video",
+        cost_usd=0.0,
+        supports_tamanina=True,
+        requires_gpu=False,
+        description_ar=(
+            "موشن جرافيك 24 فريم حقيقي بلا أي قالب: عناصر وعمق وكاميرا وإضاءة وخطوط ترسم نفسها وكلمات متزامنة مع الصوت، "
+            "كلها من وصف الموظف نفسه، للشورتس 9:16 والطويل 16:9."
+        ),
+    ),
+    _motion_director_plugin,
+)

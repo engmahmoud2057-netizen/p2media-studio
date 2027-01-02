@@ -9,7 +9,6 @@ if str(ROOT) not in sys.path:
 from studio.ai_visual_policy_router import (
     channel_forbids_ai_living_beings,
     detect_positive_living_beings_in_prompt,
-    reframe_prompt_to_symbolic_environment,
     route_ai_visual_prompt_smart,
 )
 
@@ -49,14 +48,15 @@ class TestSmartAiVisualPolicyRouter(unittest.TestCase):
         # Ready symbolic fallback must contain zero positive living-being tokens!
         fallback_scan = detect_positive_living_beings_in_prompt(res["reframed_ai_prompt_en"])
         self.assertFalse(fallback_scan["has_living_beings"], f"Fallback leaked creature: {fallback_scan}")
-        self.assertIn("prayer mat", res["reframed_ai_prompt_en"].lower())
+        # The fallback is the employee's own mosque at dawn, never a ready-made scene.
+        self.assertIn("quiet mosque", res["reframed_ai_prompt_en"].lower())
 
-    def test_thumbnail_with_living_being_reframes_to_symbolic_poster_without_crashing(self):
+    def test_thumbnail_with_living_being_keeps_the_employees_own_setting_without_a_template(self):
         for prompt, expected_cue in [
-            ("lonely traveler walking in desert sunset", "desert dunes"),
-            ("elderly person drinking warm cup of tea by rainy window", "tea cup"),
-            ("white dove soaring over calm ocean at dawn", "ocean horizon"),
-            ("person gazing at starry night sky in quiet hope", "brass lantern"),
+            ("lonely traveler walking in desert sunset", "desert sunset"),
+            ("elderly person drinking warm cup of tea by rainy window", "cup of tea by rainy window"),
+            ("white dove soaring over calm ocean at dawn", "calm ocean at dawn"),
+            ("person gazing at starry night sky in quiet hope", "starry night sky"),
         ]:
             res = route_ai_visual_prompt_smart(
                 prompt,
@@ -137,11 +137,11 @@ class TestSmartAiVisualPolicyRouter(unittest.TestCase):
             channel_id="tamanina_space",
             purpose="ai_video_gen",
             allow_stock_reroute=False,
-            llm_rewriter=lambda _p: (
+            verdict={"depicts": "living_being", "reframed_prompt_en": (
                 "Cinematic close-up inside a warm Egyptian carpentry workshop: "
                 "a wooden plank sliding past a spinning circular saw blade, golden sawdust dancing "
                 "in a sunlit shaft from a dusty workshop window"
-            ),
+            )},
         )
         self.assertEqual(res_ai["action"], "REFRAME_AI_VIDEO_OBJECT_FOCUS")
         self.assertIn("carpentry workshop", res_ai["prompt_en"].lower())

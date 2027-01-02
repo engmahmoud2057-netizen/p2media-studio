@@ -2,9 +2,8 @@
  * P2Media Clean Architecture — Smart AI Living-Beings Visual Policy (Domain)
  * ==========================================================================
  * 100% pure zero-I/O domain mirror of `studio/ai_visual_policy_router.py`.
- * Protects Cloudflare Workers AI (FLUX) generation boundaries on religious /
- * scenic-only channels without ever interfering in employee story decisions
- * and without crashing requests.
+ * Applies AGT-15's by-meaning verdict at the FLUX boundary of religious / scenic-only
+ * channels. It holds no scene templates: an employee's picture is kept, or not made.
  */
 
 export const AI_NO_LIVING_BEINGS_LOCK_EN =
@@ -37,35 +36,6 @@ const LIVING_BEING_PROMPT_RE = new RegExp(
   'gi',
 );
 
-const METAPHOR_RULES = [
-  [
-    /\b(?:pray|praying|prayer|dua|sujood|mosque|masjid|mihrab|worship|pilgrim|quran)\b/i,
-    'serene sunlit mosque courtyard and woven prayer mat facing a carved stone arch bathed in warm golden dawn rays, floating dust motes, quiet spiritual sanctuary',
-  ],
-  [
-    /\b(?:tea|coffee|cup|mug)\b/i,
-    'warm steaming ceramic tea cup resting beside an open notebook on a wooden sill next to a rain-streaked glass window, cozy amber interior lamp glow, quiet cinematic still life',
-  ],
-  [
-    /\b(?:traveler|walking|walk|journey|path|road|desert|dune|caravan|footsteps)\b/i,
-    'winding peaceful path across sweeping golden desert dunes with soft fading footprints leading toward warm horizon light at golden hour, expansive atmospheric landscape',
-  ],
-  [
-    /\b(?:bird|birds|dove|eagle|hawk|soar|soaring|fly|flying|wings|sea|ocean|waves|shore|beach)\b/i,
-    'luminous golden clouds and radiant sunbeams reflected over a tranquil turquoise ocean horizon at dawn, gentle rolling ripples, expansive peaceful sky',
-  ],
-  [
-    /\b(?:night|star|stars|starry|moon|crescent|lantern|candle|dark|lonely|grief|hope|peace|silence|calm)\b/i,
-    'glowing warm brass lantern resting on a quiet stone terrace under a vast deep-indigo starry sky and soft crescent moon, serene atmospheric contrast',
-  ],
-  [
-    /\b(?:garden|tree|forest|flower|meadow|mountain|valley|river|lake|spring|nature|mist)\b/i,
-    'sun-dappled misty green valley with gentle flowing stream, ancient olive trees, and soft morning sunbeams filtering through clear mountain air',
-  ],
-];
-
-const MOOD_TOKENS_RE = /\b(?:dawn|sunrise|sunset|golden\s+hour|twilight|midnight|starry|rainy|misty|foggy|warm|amber|cool|deep\s+blue|emerald|minimalist|cinematic|dramatic\s+lighting|soft\s+light|volumetric\s+rays|candlelight|lantern\s+glow|autumn|winter|spring|summer|tranquil|serene|peaceful|moody|high\s+contrast)\b/gi;
-
 export function channelForbidsAiLivingBeings(channelId = '', { allowAiLivingBeings = null, isScenicOnly = false } = {}) {
   if (typeof allowAiLivingBeings === 'boolean') return !allowAiLivingBeings;
   const ch = String(channelId || '').trim().toLowerCase();
@@ -74,7 +44,8 @@ export function channelForbidsAiLivingBeings(channelId = '', { allowAiLivingBein
   return Boolean(isScenicOnly && ch && ch !== 'zozo_crew');
 }
 
-const EXTRA_NEGATED_LOCK_RE = /\b(?:strictly\s+|explicitly\s+)?(?:no|without|zero|never)\s+(?:any\s+)?(?:full\s+|living\s+|human\s+)*(?:heads?|faces?|eyes?|humans?|people|silhouettes?|animals?|birds?|creatures?)\b/gi;
+// "no clear faces", "no full human figures": a negation covers the being it introduces.
+const EXTRA_NEGATED_LOCK_RE = /\b(?:no|without|zero|never)\s+(?:[a-z-]+\s+){0,3}?(?:heads?|faces?|eyes?|humans?|persons?|people|silhouettes?|figures?|bodies|body|animals?|birds?|creatures?|beings?)\b(?:\s+(?:figures?|faces?|silhouettes?|beings?))?/gi;
 
 export function detectPositiveLivingBeingsInPrompt(promptText = '') {
   const raw = String(promptText || '').trim();
@@ -90,61 +61,61 @@ export function detectPositiveLivingBeingsInPrompt(promptText = '') {
   return { has_living_beings: matched.length > 0, matched_terms: matched, has_modest_hands: hasModestHands };
 }
 
-const OBJECT_FOCUS_STRIP_PATTERNS = [
-  /\b(?:a\s+|an\s+|the\s+)?(?:warm\s+|elderly\s+|young\s+|modest\s+|egyptian\s+|arab\s+|weathered\s+)*(?:human\s+|man'?s?\s+|woman'?s?\s+|person'?s?\s+|craftsman'?s?\s+|carpenter'?s?\s+|artisan'?s?\s+|worker'?s?\s+)?(?:weathered\s+|aged\s+|gentle\s+|steady\s+)*(?:hand|hands|palm|palms|fingers?)\s+(?:gently\s+|softly\s+|warmly\s+|carefully\s+|slowly\s+)?(?:holding|gripping|lifting|pouring|touching|reaching\s+for|cradling|guiding|turning|cutting|carving|shaping|measuring|resting\s+on|working\s+on|placing|opening|closing)\b/gi,
-  /\b(?:a\s+|an\s+|the\s+)?(?:elderly\s+|young\s+|modest\s+|egyptian\s+|arab\s+|weathered\s+)*(?:carpenter'?s?|craftsman'?s?|artisan'?s?|worker'?s?|man'?s?|woman'?s?|person'?s?|human'?s?)\s+(?:weathered\s+|aged\s+)?(?:hand|hands|palm|palms|fingers?|face|eyes|silhouette|body)\b/gi,
-];
-
-export function reframePromptToSymbolicEnvironment(promptText = '') {
-  const raw = String(promptText || '').trim();
-  let cleaned = raw;
-  for (const pat of OBJECT_FOCUS_STRIP_PATTERNS) {
-    cleaned = cleaned.replace(pat, '');
-  }
-  cleaned = cleaned.replace(/\s*:\s*,\s*/g, ': ').replace(/\s*,\s*,+/g, ', ').replace(/\s{2,}/g, ' ').replace(/^[\s,.-]+|[\s,.-]+$/g, '');
-  if (cleaned.length >= 18 && !detectPositiveLivingBeingsInPrompt(cleaned).has_living_beings) {
-    return `${cleaned.slice(0, 360)}, ${AI_NO_LIVING_BEINGS_LOCK_EN}`;
-  }
-  const moods = [...new Set([...raw.matchAll(MOOD_TOKENS_RE)].map((m) => String(m[0] || '').trim().toLowerCase()))].slice(0, 4);
-  const moodSuffix = moods.length ? `, ${moods.join(', ')}` : '';
-  for (const [re, metaphor] of METAPHOR_RULES) {
-    if (re.test(raw)) return `${metaphor}${moodSuffix}, ${AI_NO_LIVING_BEINGS_LOCK_EN}`;
-  }
-  return `serene atmospheric architectural archway opening onto a tranquil sunlit natural horizon${moodSuffix}, rich cinematic depth, ${AI_NO_LIVING_BEINGS_LOCK_EN}`;
+/** Whole clauses only, so an employee's closing instructions are never cut mid-sentence. */
+function fitPrompt(text, limit = 1200) {
+  const clean = String(text || '').replace(/\s+/g, ' ').replace(/^[\s,]+|[\s,]+$/g, '');
+  if (clean.length <= limit) return clean;
+  const cut = clean.slice(0, limit);
+  return cut.slice(0, cut.lastIndexOf(',') > 0 ? cut.lastIndexOf(',') : limit).replace(/[\s,]+$/, '');
 }
 
+/** The employee's own place, objects and light without the living being. Empty when nothing of the scene is left. */
+export function removeLivingBeingsFromPrompt(promptText = '') {
+  const clauses = String(promptText || '')
+    .replace(NEGATED_CREATURE_CLAUSE_RE, ' ')
+    .replace(EXTRA_NEGATED_LOCK_RE, ' ')
+    .split(/\s*,\s*/)
+    .map((clause) => clause
+      .replace(LIVING_BEING_PROMPT_RE, ' ')
+      .replace(/\s*'s\b/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/^(?:\s*(?:an?|the|and|of)\b)+/i, ' ')
+      .trim())
+    .filter((clause) => (clause.match(/[A-Za-z]{3,}/g) || []).length >= 2);
+  const cleaned = fitPrompt(clauses.join(', '));
+  return !cleaned || detectPositiveLivingBeingsInPrompt(cleaned).has_living_beings ? '' : cleaned;
+}
+
+/**
+ * `visualVerdict` is the decision AGT-15 already took by meaning in the Studio ("none" | "modest_hands"). It is applied as is.
+ * Without it the word scan is the fail-closed fallback. `prompt_en === ''` means the picture must not be synthesized.
+ */
 export function sanitizeAiVisualPromptForChannel(promptText = '', {
   channelId = '',
   allowAiLivingBeings = null,
   isScenicOnly = false,
+  visualVerdict = null,
 } = {}) {
   const raw = String(promptText || '').trim();
+  const policy = 'SMART_AI_LIVING_BEINGS_ROUTER';
   if (!channelForbidsAiLivingBeings(channelId, { allowAiLivingBeings, isScenicOnly })) {
-    return {
-      policy: 'SMART_AI_LIVING_BEINGS_ROUTER',
-      enforced: false,
-      reframed: false,
-      matched_terms: [],
-      prompt_en: raw,
-    };
+    return { policy, enforced: false, reframed: false, matched_terms: [], prompt_en: raw };
   }
-  const scan = detectPositiveLivingBeingsInPrompt(raw);
+  const judged = visualVerdict === 'none' || visualVerdict === 'modest_hands';
+  const scan = judged
+    ? { has_living_beings: false, matched_terms: [], has_modest_hands: visualVerdict === 'modest_hands' }
+    : detectPositiveLivingBeingsInPrompt(raw);
+  const decided = { policy, enforced: true, matched_terms: scan.matched_terms, decided_by: judged ? 'AGT-15' : 'offline_word_scan' };
   if (!scan.has_living_beings) {
     const lockEn = scan.has_modest_hands ? AI_MODEST_HANDS_NO_FACE_LOCK_EN : AI_NO_LIVING_BEINGS_LOCK_EN;
+    const body = fitPrompt(raw);
     return {
-      policy: 'SMART_AI_LIVING_BEINGS_ROUTER',
-      enforced: true,
+      ...decided,
       reframed: false,
-      matched_terms: [],
       modest_hands_permitted: Boolean(scan.has_modest_hands),
-      prompt_en: `${raw.slice(0, 420)}, ${lockEn}`,
+      prompt_en: body.endsWith(lockEn) ? body : `${body}, ${lockEn}`,
     };
   }
-  return {
-    policy: 'SMART_AI_LIVING_BEINGS_ROUTER',
-    enforced: true,
-    reframed: true,
-    matched_terms: scan.matched_terms,
-    prompt_en: reframePromptToSymbolicEnvironment(raw),
-  };
+  const kept = removeLivingBeingsFromPrompt(raw);
+  return { ...decided, reframed: true, prompt_en: kept ? `${kept}, ${AI_NO_LIVING_BEINGS_LOCK_EN}` : '' };
 }

@@ -889,7 +889,7 @@ ${podCraft.directive_ar}
       {
         "scene_role": "chapter_1_hook",
         "chapter_title_ar": "عنوان الفصل الأول",
-        "visual_source": "اختر بحرية: athar_cinema | stock | flux | motion_board",
+        "visual_source": "اختر بحرية: athar_cinema | stock | flux | motion_director | motion_board",
         "custom_engine_id": "اختياري — معرّف أي محرك من studio/engines/ أو اتركه فارغاً",
         "voice_name": "نفس الصوت المختار بحرية أعلاه",
         "locked_voice": "نفس الصوت المختار بحرية أعلاه",
@@ -979,7 +979,7 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
     {
       "scene_role": "chapter_${wavePlan.act1_count + 1}",
       "chapter_title_ar": "عنوان الفصل التالي",
-      "visual_source": "athar_cinema | stock | flux | motion_board",
+      "visual_source": "athar_cinema | stock | flux | motion_director | motion_board",
       "voice_name": "${lockedVoice}",
       "locked_voice": "${lockedVoice}",
       "voice_acting_style_en": "Performance direction matching Act I",

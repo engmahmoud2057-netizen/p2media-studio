@@ -103,7 +103,7 @@ def evaluate_with_gemini_vision(
     th_b64 = base64.b64encode(th_path.read_bytes()).decode("ascii")
 
     story_block = (
-        f"\nEpisode Story Context (evaluate whether the visual frames genuinely match the spoken narrative rather than generic unrelated rain/mountain filler):\n{str(story_context_ar).strip()[:500]}\n"
+        f"\nEpisode Story Context (evaluate whether the visual frames genuinely match the spoken narrative rather than generic unrelated rain/mountain filler):\n{str(story_context_ar).strip()}\n"
         if str(story_context_ar or "").strip()
         else ""
     )
