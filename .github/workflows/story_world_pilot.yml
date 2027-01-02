@@ -16,7 +16,7 @@ jobs:
   write:
     if: contains(github.event.head_commit.message, '[run-pilot]')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     outputs:
       ids: ${{ steps.write.outputs.ids }}
     steps:

@@ -131,10 +131,25 @@ class Authoring(unittest.TestCase):
 
     def test_her_correction_replaces_the_draft_and_is_looked_at(self):
         better = {**SCENE, "grade": {"exposure": 1.4}}
-        result, asked = self.run_author([{"story_world": {"broken": 1}}, {"verdict": "fix", "story_world": better}, {"verdict": "keep"}])
+        result, asked = self.run_author([{"story_world": {"broken": 1}}, {"story_world": better}, {"verdict": "keep"}])
         self.assertEqual(better, result["scenes"]["s"])
         self.assertIn("unknown keys broken", asked[1][0])
         self.assertEqual(3, len(asked))
+
+    def test_writing_mistakes_never_use_up_her_looks_at_the_picture(self):
+        # Pilot 2027-01-02: both looks went to missing "shape" and "material", and two unseen places were filmed.
+        unreadable, fixed = {"broken": 1}, {**SCENE, "grade": {"exposure": 1.4}}
+        result, asked = self.run_author([{"story_world": unreadable}, {"story_world": unreadable}, {"story_world": SCENE}, {"verdict": "fix", "story_world": fixed}, {"verdict": "keep"}])
+        self.assertEqual({"s": fixed}, result["scenes"])
+        self.assertEqual([0, 0, 0, 1, 1], [len(k.get("images", ())) for _, k in asked])
+
+    def test_a_last_correction_she_never_saw_is_not_filmed(self):
+        result, _ = self.run_author([{"story_world": SCENE}, *[{"verdict": "fix", "story_world": SCENE}] * author.MAX_LOOKS])
+        self.assertEqual(({}, "FIX_NOT_SEEN"), (result["scenes"], result["report"]["s"]["status"]))
+
+    def test_a_place_that_stays_unreadable_is_dropped(self):
+        result, asked = self.run_author([{"story_world": {"broken": 1}}] * 9)
+        self.assertEqual(({}, "INVALID", 1 + author.MAX_REPAIRS), (result["scenes"], result["report"]["s"]["status"], len(asked)))
 
     def test_silence_or_rejection_renders_nothing(self):
         for replies, status in (([], "NOT_WRITTEN"), ([{"story_world": SCENE}], "NOT_REVIEWED"), ([{"story_world": SCENE}, {"verdict": "reject"}], "REJECTED_BY_AUTHOR")):
