@@ -119,6 +119,7 @@ export async function executeDualReasoning(db, env = {}, {
   routingTier = null,
   forceGeminiPrimary = false,
   judgesOthersWork = false, // a reviewer never runs on the writer's paid model
+  orderName = '', // names one piece of work, so a late paid answer finds its way back to it
   acceptPaidText = null, // (text) => usable text, or null to go on with the free route
 } = {}) {
   const t0 = Date.now();
@@ -302,7 +303,7 @@ export async function executeDualReasoning(db, env = {}, {
     const { callPaidGrok } = await import("../../_infrastructure/providers/grok-gateway.js");
     const grok = await callPaidGrok(db, env, {
       prompt: cleanPrompt.text, systemPrompt: cleanSystem?.text || '', channelId: cleanChannel, employeeId: canonEmp.id, capability,
-      correlationId: corr, idempotencyKey: `grok:${capability}:${corr}:${traceId}`, maxTokens: Math.min(8192, Math.max(Number(maxTokens) || 0, 4096)),
+      correlationId: corr, idempotencyKey: `grok:${capability}:${corr}:${traceId}`, orderName, maxTokens: Math.min(8192, Math.max(Number(maxTokens) || 0, 4096)),
       temperature, jsonMode, maxTimeoutMs: windowMs, leaseFence: fetchImpl?.__studioLeaseFence || null,
       fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
     }).catch(() => null);

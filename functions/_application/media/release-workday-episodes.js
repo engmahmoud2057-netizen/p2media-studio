@@ -1002,6 +1002,7 @@ ${shariaRules}
       channelId,
       employeeId: 'AGT-04',
       capability: 'production_workday_episode_release',
+      orderName: `${releaseKey}:${state?.revision_attempts || 0}:writer`,
       // Only this slot owns retries. A generic checkpoint cannot commit its episode.
       checkpointOnDualFailure: false,
       onFailure: failure => {

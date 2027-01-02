@@ -311,6 +311,7 @@ export async function runMiniLongformCouncil(env, {
   engineMenuAr = '',
   engineChoices = rotateEngineChoices(''),
   savedPitchesCheckpoint = null,
+  orderName = '',
   onFailure = null,
   beforeCritic = async () => null,
   fetchImpl = null,
@@ -375,6 +376,7 @@ ${siblingBlock}${notesBlock}
       channelId,
       employeeId: 'AGT-01',
       capability: 'longform_mini_council_pitch',
+      orderName,
       onFailure,
       checkpointOnDualFailure: false,
       temperature: 0.78,
@@ -394,7 +396,7 @@ ${siblingBlock}${notesBlock}
         stage: 'pitch',
         code: pitchRes?.model ? norm.reason : 'MINI_COUNCIL_PITCH_LLM_FAILED',
         retryable: true,
-        notes_ar: ['تعذر توليد 3 أفكار وثائقية متميزة من المجلس المصغّر.'],
+        notes_ar: pitchRes?.model ? ['تعذر توليد 3 أفكار وثائقية متميزة من المجلس المصغّر.'] : [],
       };
     }
     pitchModelUsed = String(pitchRes.model);
@@ -470,7 +472,7 @@ ${JSON.stringify(norm.pitches, null, 2)}
       retryable: true,
       pitches: norm.pitches,
       pitch_model: pitchModelUsed,
-      notes_ar: ['تعذر استلام حكم خالد (AGT-14) المستقل بسبب عطل مزود مؤقت.'],
+      notes_ar: [],
     };
   }
 
@@ -591,6 +593,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
   const progress = Object.fromEntries(PROGRESS_KEYS.filter((k) => prior[k]).map((k) => [k, prior[k]]));
   const startedAt = requestContext()?.start;
   let stepsDone = 0;
+  const orderFor = (step) => `${releaseKey}:${prevRevisions}:${step}`;
   let providerFailure = null;
   const onFailure = (info) => { providerFailure = String(info?.error_code || '').slice(0, 80) || null; };
 
@@ -792,6 +795,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
         priorNotes: prior.notes || [],
         engineMenuAr: unifiedContract.directive_ar,
         savedPitchesCheckpoint: prior.pitches_checkpoint || null,
+        orderName: orderFor('pitch'),
         onFailure,
         beforeCritic: async (pitches) => {
           stepsDone += 1;
@@ -930,6 +934,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
           channelId,
           employeeId: 'AGT-04',
           capability: 'production_workday_episode_release',
+          orderName: orderFor('revision'),
           checkpointOnDualFailure: false,
           temperature: 0.5,
           jsonMode: true,
@@ -1043,6 +1048,7 @@ ${podCraft.directive_ar}
             channelId,
             employeeId: 'AGT-04',
             capability: 'production_workday_episode_release',
+            orderName: orderFor('2a'),
             checkpointOnDualFailure: false,
             temperature: 0.72,
             jsonMode: true,
@@ -1113,6 +1119,7 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
             channelId,
             employeeId: 'AGT-04',
             capability: 'production_workday_episode_release',
+            orderName: orderFor('2b'),
             checkpointOnDualFailure: false,
             temperature: 0.7,
             jsonMode: true,
@@ -1170,7 +1177,7 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
 
       // Step 2C — every chapter of the accepted text becomes a list of shots with its own sounds.
       const shotList = await writeLongformShotList({
-        env, db, fetchImpl, channelId, chRow, draft, onFailure,
+        env, db, fetchImpl, channelId, chRow, draft, onFailure, orderName: orderFor('shots'),
         corrections: Number(progress.script_checkpoint?.corrections || 0),
         sources: engineChoices.sources,
         engineMenuAr: buildDynamicEngineMenuDirective({ channelId, format: 'long', channelBible: chRow }),

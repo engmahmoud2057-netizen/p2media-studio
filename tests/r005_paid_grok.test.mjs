@@ -29,10 +29,13 @@ const WRITER = 'production_workday_episode_release';
 const ANSWER = '{"title_ar":"سكينة"}';
 const listed = (id, input = 20000, output = 60000) => ({ id, aliases: [], prompt_text_token_price: input, completion_text_token_price: output });
 const GROK_47 = listed('grok-4.7');
-const grokReply = (model, { text = ANSWER, status = 'completed', ticks = 300_000_000, served = model } = {}) => Response.json({
-  id: 'resp-grok-1', model: served, status,
-  output: [{ type: 'reasoning', summary: [] }, { type: 'message', content: [{ type: 'output_text', text }] }],
-  usage: { input_tokens: 1000, output_tokens: 2000, total_tokens: 3000, cost_in_usd_ticks: ticks },
+const grokReply = (model, { text = ANSWER, ended = 'stop', ticks = 300_000_000, served = model } = {}) => Response.json({
+  id: 'resp-grok-1', model: served, choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: ended }],
+  usage: { prompt_tokens: 1000, completion_tokens: 1500, total_tokens: 3000, completion_tokens_details: { reasoning_tokens: 500 }, cost_in_usd_ticks: ticks },
+});
+const grokLook = (model, text) => Response.json({
+  id: 'resp-grok-2', model, status: 'completed', output: [{ type: 'reasoning', summary: [] }, { type: 'message', content: [{ type: 'output_text', text }] }],
+  usage: { input_tokens: 1000, output_tokens: 2000, total_tokens: 3000, cost_in_usd_ticks: 300_000_000 },
 });
 
 async function setup({ spent = [] } = {}) {
@@ -71,7 +74,7 @@ async function ask(d1, { models = [GROK_47], answer = (model) => grokReply(model
   const sent = [];
   const fetchImpl = async (url, init = {}) => {
     if (url === 'https://api.grok.com/v1/language-models') return Response.json({ models });
-    assert.equal(url, 'https://api.grok.com/v1/responses');
+    assert.equal(url, 'https://api.grok.com/v1/chat/completions');
     const body = JSON.parse(init.body);
     sent.push(body);
     return answer(body.model, body);
@@ -107,14 +110,14 @@ test('Grok is limited to the council, episode ideas, writing and the backup film
   assert.equal(estimatePaidGrokUsd('س'.repeat(200000), 4096), null);
 });
 
-test('A Grok answer is billed from the provider receipt and stores nothing at the provider', async () => {
+test('A Grok answer is billed from the provider receipt', async () => {
   const d1 = await setup();
   try {
     const { result, sent, rows } = await ask(d1);
     assert.equal(result.ok, true);
     assert.equal(result.text, ANSWER);
     assert.equal(result.cost_usd, 0.03);
-    assert.equal(sent[0].store, false);
+    assert.deepEqual([sent[0].deferred, sent[0].reasoning_effort, sent[0].response_format.type], [true, 'low', 'json_object']);
     assert.deepEqual(rows.map((r) => ({ ...r, estimated_usd: undefined })), [{ model: 'grok-4.7', status: 'SETTLED', actual_usd: 0.03, estimated_usd: undefined, cost_source: 'PROVIDER_REPORTED' }]);
   } finally { d1.close(); }
 });
@@ -146,7 +149,7 @@ test('A failed, hung, cut or foreign Grok 5 answer is never returned, and the ne
   const cases = [
     [() => new Response('', { status: 429 }), 'GROK_HTTP_429', 'FAILED', 0],
     [() => { throw new Error('timeout'); }, 'GROK_OUTCOME_UNKNOWN', 'UNKNOWN_OUTCOME', null],
-    [(m) => grokReply(m, { status: 'incomplete' }), 'GROK_UNUSABLE_ANSWER', 'SETTLED', 0.03],
+    [(m) => grokReply(m, { ended: 'length' }), 'GROK_UNUSABLE_ANSWER', 'SETTLED', 0.03],
     [(m) => grokReply(m, { text: '{"title_ar":' }), 'GROK_UNUSABLE_ANSWER', 'SETTLED', 0.03],
     [(m) => grokReply(m, { served: 'other-model' }), 'GROK_UNUSABLE_ANSWER', 'SETTLED', 0.03],
   ];
@@ -178,7 +181,7 @@ async function runWriter(t, { elapsedMs = 9000, grok = (model) => grokReply(mode
   const order = [];
   const guard = installNoLiveEgressGuard(async (url, init) => {
     if (url === 'https://api.grok.com/v1/language-models') return Response.json({ models: [GROK_47] });
-    if (url === 'https://api.grok.com/v1/responses') { order.push('grok'); return grok(JSON.parse(init.body).model); }
+    if (url === 'https://api.grok.com/v1/chat/completions') { order.push('grok'); return grok(JSON.parse(init.body).model); }
     if (url.startsWith('https://api.sandbase.ai/v1/models')) return Response.json({ enabled: true, id: 'deepseek/deepseek-v4.1-flash:free', name: 'deepseek/deepseek-v4.1-flash:free', model_card: { prompt_token_price: '0', completion_token_price: '0' }, data: [{ id: 'deepseek/deepseek-v4.1-flash:free', context_length: 131072 }] });
     if (url === 'https://api.sandbase.ai/v1/chat/completions') {
       if (JSON.parse(init.body).model.endsWith(':free')) { order.push('free'); return new Response('', { status: 503 }); }
@@ -278,7 +281,7 @@ test('The morning council is asked from Grok first, and an answer that breaks th
     });
     const fetchImpl = async (url) => {
       if (url.endsWith('/language-models')) return Response.json({ models: [GROK_47] });
-      if (url.endsWith('/v1/responses')) { order.push('grok'); return grokReply('grok-4.7', { text }); }
+      if (url === 'https://api.grok.com/v1/chat/completions') { order.push('grok'); return grokReply('grok-4.7', { text }); }
       if (url.includes('sandbase')) order.push('free');
       return new Response('busy', { status: 503 });
     };
@@ -344,7 +347,7 @@ test('When Google cannot review, the site transcribes and judges the film inside
     if (url === 'https://api.grok.com/v1/stt') {
       return speechStatus === 200 ? Response.json({ text: 'سكينة', duration: 480, words: [{ text: 'سكينة', start: 0, end: 0.5 }] }) : new Response('', { status: speechStatus });
     }
-    return grokReply('grok-4.7', { text: JSON.stringify(verdict) });
+    return grokLook('grok-4.7', JSON.stringify(verdict));
   };
   const post = async (body, auth = 'Bearer bridge-fixture') => {
     const response = await checkFilm({
@@ -415,4 +418,85 @@ test('One slow answer does not silence Grok for an hour; a refusal does', async 
     return answer.ok;
   };
   assert.deepEqual([await ask('UNKNOWN_OUTCOME', 5), await ask('UNKNOWN_OUTCOME', 12), await ask('FAILED', 12), await ask('FAILED', 61)], [false, true, false, true]);
+});
+
+/** The provider's desk: it takes an order, gives a number, and keeps the answer. */
+function desk({ readyAfter = Infinity, state = {} } = {}) {
+  Object.assign(state, { orders: 0, asked: 0 });
+  return { state, fetchImpl: async (url) => {
+    if (url.endsWith('/language-models')) return Response.json({ models: [GROK_47] });
+    if (url.endsWith('/chat/completions')) { state.orders += 1; return Response.json({ request_id: `order-${state.orders}` }); }
+    assert.match(url, /deferred-completion\/order-\d+$/);
+    state.asked += 1;
+    if (state.lost) return new Response('', { status: state.lost });
+    if (state.asked <= (state.readyAfter ?? readyAfter)) return new Response(null, { status: state.asked === 2 ? 503 : 202 });
+    return grokReply('grok-4.7');
+  } };
+}
+const write = (d1, env, fetchImpl, over = {}) => callPaidGrok(d1.db, env, {
+  prompt: 'اكتب', channelId: 'tamanina_space', capability: WRITER, maxTimeoutMs: 30000, pause: async () => {}, fetchImpl, ...over,
+});
+
+test('An answer slower than one request is collected by the next one and paid for once', async (t) => {
+  const d1 = await setup();
+  const env = prodEnv(d1.db);
+  const { state, fetchImpl } = desk();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const pause = async (ms) => { now += ms; };
+  const first = await write(d1, env, fetchImpl, { pause });
+  assert.equal(first.error_code, 'GROK_STILL_WRITING');
+  const spent = () => d1.sql.prepare("SELECT status, COUNT(*) n, SUM(COALESCE(actual_usd, estimated_usd)) usd FROM omega_emergency_spend_ledger WHERE id LIKE 'OMG-GRK-%'").get();
+  assert.deepEqual([spent().status, spent().n, spent().usd > 0], ['UNKNOWN_OUTCOME', 1, true], 'money that may be spent stays counted');
+
+  state.readyAfter = 0;
+  now += 15 * 60000;
+  const other = await write(d1, env, fetchImpl, { pause, prompt: 'حاجة تانية' });
+  assert.deepEqual([other.ok, state.orders], [true, 2], 'another text is another order, and a slow answer does not rest the model');
+  const second = await write(d1, env, fetchImpl, { pause });
+  assert.deepEqual([second.ok, second.text, second.cost_usd, state.orders], [true, ANSWER, 0.03, 2]);
+  assert.equal(d1.sql.prepare("SELECT COUNT(*) n FROM omega_emergency_spend_ledger WHERE status <> 'SETTLED'").get().n, 0);
+  assert.equal((await write(d1, env, fetchImpl, { pause })).ok && state.orders, 3, 'a collected answer is not handed out twice');
+});
+
+test('Waiting survives a busy provider, and a lost or expired order is written again', async () => {
+  const d1 = await setup();
+  const env = prodEnv(d1.db);
+  const busy = desk({ readyAfter: 3 });
+  assert.deepEqual([(await write(d1, env, busy.fetchImpl)).ok, busy.state.asked], [true, 4]);
+  busy.state.lost = 404;
+  assert.equal((await write(d1, env, busy.fetchImpl)).error_code, 'GROK_HTTP_404');
+  assert.equal(d1.sql.prepare("SELECT status FROM omega_emergency_spend_ledger WHERE cost_source = 'LOST_HTTP_404'").get().status, 'UNKNOWN_OUTCOME');
+  d1.sql.exec("UPDATE omega_emergency_spend_ledger SET created_at = '2026-01-01T00:00:00Z'");
+  busy.state.lost = null;
+  assert.equal((await write(d1, env, busy.fetchImpl)).ok, true);
+  assert.equal(busy.state.orders, 3);
+});
+
+test('The kill switch also stops collecting', async () => {
+  const d1 = await setup();
+  d1.sql.exec("UPDATE omega_control_state SET kill_switch_active = 1 WHERE id = 'global'");
+  const { state, fetchImpl } = desk({ readyAfter: 0 });
+  assert.equal((await write(d1, prodEnv(d1.db), fetchImpl)).error_code, 'OMEGA_KILL_SWITCH_OR_DISABLED');
+  assert.deepEqual([state.orders, state.asked], [0, 0]);
+});
+
+test('A late answer finds its piece of work even when the numbers in the request changed, and no other work gets it', async () => {
+  const d1 = await setup();
+  const env = prodEnv(d1.db);
+  const { state, fetchImpl } = desk();
+  const council = { capability: 'longform_mini_council_pitch', maxTimeoutMs: 1000 };
+  const late = await write(d1, env, fetchImpl, { ...council, prompt: 'مشاهدات 100', orderName: 'run-1:0:pitch' });
+  assert.equal(late.error_code, 'GROK_STILL_WRITING');
+  state.readyAfter = 0;
+  assert.deepEqual([(await write(d1, env, fetchImpl, { ...council, prompt: 'مشاهدات 101', orderName: 'run-1:1:pitch' })).ok, state.orders], [true, 2], 'a new revision is new work');
+  assert.deepEqual([(await write(d1, env, fetchImpl, { ...council, prompt: 'مشاهدات 102', orderName: 'run-1:0:pitch' })).ok, state.orders], [true, 2]);
+});
+
+test('Every episode writer, long and short, names its work', () => {
+  const read = (name) => fs.readFileSync(path.join(REPO_ROOT, 'functions/_application/media', name), 'utf8');
+  const long = read('release-longform-episode-use-case.js');
+  for (const step of ['pitch', 'revision', '2a', '2b', 'shots']) assert.ok(long.includes(`orderFor('${step}')`), step);
+  assert.match(read('longform-shot-list-use-case.js'), /orderName: orderName &&/);
+  assert.match(read('release-workday-episodes.js'), /orderName: `\$\{releaseKey\}/);
 });
