@@ -306,7 +306,7 @@ export function resolveChannelLongformPolicy(channelId = '', channelRowOrBible =
       target_minutes_max: 10,
       chapters_min: 6,
       chapters_max: 9,
-      preferred_engine: 'engine_athar_cinema',
+      preferred_engine: '',
       preferred_publish_time_cairo: '21:00',
       promo_short_crosslink_enabled: false,
     });
@@ -326,7 +326,7 @@ export function resolveChannelLongformPolicy(channelId = '', channelRowOrBible =
     target_minutes_max: maxM,
     chapters_min: cMin,
     chapters_max: cMax,
-    preferred_engine: String(cfg.preferred_engine || 'engine_athar_cinema').trim() || 'engine_athar_cinema',
+    preferred_engine: String(cfg.preferred_engine || '').trim(),
     preferred_publish_time_cairo: prefTime,
     promo_short_crosslink_enabled: cfg.promo_short_crosslink_enabled !== false,
   });

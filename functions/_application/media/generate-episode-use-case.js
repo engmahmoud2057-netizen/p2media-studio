@@ -121,6 +121,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
    • مصدر الصورة/الفيديو لكل مشهد على حدة (\`visual_source\`) — صفر تقييد ولا Hardcoding:
      - \`"archive_clip"\` + استعلام بحثي في \`stock_query_en\`: دمج مقطع فيديو ديني/تراثي/وثائقي/حرمين/واقعي حقيقي مرخّص (Creative Commons / Public Domain من Internet Archive أو Wikimedia) يُؤكّد المعنى بدمج تحويلي أصيل مع تعليقكم المصري وتايبوجرافي حديث (آمن 100% لسياسات الربح YPP وصفر Copyright Strikes!)
      - \`"motion_director"\` + \`motion_brief_ar\`: مشهد موشن مرسوم بالكامل تصممه يارا وتراجع معاينته بنفسها (حتى 60 ثانية في الحلقة).
+     - \`"story_world"\` + \`story_world_brief_ar\`: مكان ثلاثي الأبعاد تبنيه يارا وتصوّره بضوء حقيقي (حتى 10 ثواني في الشورت)، ومعاه \`stock_query_en\`.
      - \`"stock_footage"\` + أي وصف إنجليزي سينمائي حر في \`stock_query_en\` (من Pixabay/Pexels/Wikimedia)
      - \`"flux_ai_scenic"\` + أي وصف فني إنجليزي حديث حر في \`flux_prompt_en\` (توليد لوحة أصلية مجاناً بـ Cloudflare FLUX مع مراعاة الحشمة الشرعية على القنوات الإيمانية)
      - \`"motion_board"\` + أي نمط موشن (\`islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics\`)

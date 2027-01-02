@@ -1,8 +1,9 @@
 /**
- * R005 — Paid Grok: writes and judges episodes after the free route fails, inside the one $1/day ledger.
+ * R005 — Paid Grok: the first writer of an episode, never its judge, inside the one $1/day ledger.
  * Isolated SQLite D1 + fake transport only ($0.00, zero live egress).
  */
 
+import { buildAstraProviderHealth } from '../functions/_domain/astra/astra-council-projection-policy.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,6 +20,7 @@ import { callPaidGrok } from '../functions/_infrastructure/providers/grok-gatewa
 import {
   PAID_GROK_MAX_CALL_USD, choosePaidGrokModel, estimatePaidGrokUsd, isPaidGrokEnabled,
 } from '../functions/_domain/provider/paid-grok-policy.js';
+import { onRequestPost as writeScene } from '../functions/api/scene-author.js';
 import { REPO_ROOT, createIsolatedD1, installNoLiveEgressGuard } from './helpers/r003_isolated_harness.mjs';
 
 const WRITER = 'production_workday_episode_release';
@@ -78,7 +80,7 @@ async function ask(d1, { models = [GROK_47], answer = (model) => grokReply(model
   return { result, sent, rows: d1.sql.prepare("SELECT model, status, actual_usd, estimated_usd, cost_source FROM omega_emergency_spend_ledger WHERE id LIKE 'OMG-GRK-%'").all() };
 }
 
-test('Grok 5 is used as soon as the account lists it at an approved price, and never before', () => {
+test('The highest Grok version the account lists at an approved price is used, whatever its number', () => {
   const choose = (models, resting) => choosePaidGrokModel({ models }, resting);
   assert.equal(choose([GROK_47]), 'grok-4.7');
   assert.equal(choose([GROK_47, listed('grok-5-beta', 10000, 30000)]), 'grok-5-beta');
@@ -86,15 +88,18 @@ test('Grok 5 is used as soon as the account lists it at an approved price, and n
   assert.equal(choose([GROK_47, listed('grok-5', 50000, 250000)]), 'grok-4.7', 'a dearer Grok 5 needs a new Founder decision');
   assert.equal(choose([GROK_47, { id: 'grok-5' }]), 'grok-4.7', 'an unknown price is not an approved price');
   assert.equal(choose([GROK_47, listed('grok-5-beta')], ['grok-5-beta']), 'grok-4.7');
-  assert.equal(choose([listed('grok-9')]), null);
+  assert.equal(choose([listed('grok-4.6'), listed('grok-9'), listed('grok-10-beta'), listed('grok-5')]), 'grok-10-beta');
+  assert.equal(choose([listed('grok-4.20'), listed('grok-4.6'), listed('grok-4.5')]), 'grok-4.6', '4.20 is 4.2, not 4.20 releases');
+  assert.equal(choose([listed('grok-4.20'), listed('grok-code-9'), listed('grok-9-image'), listed('grok-3')]), null);
+  assert.equal(choose([{ ...listed('grok-5-0101'), aliases: ['grok-5'] }, GROK_47]), 'grok-5');
   assert.equal(choosePaidGrokModel(null), null);
 });
 
-test('Grok is limited to episode writing and judging in production, with a key and the switch on', () => {
+test('Grok is limited to the council, episode ideas and writing in production, with a key and the switch on', () => {
   const at = (env, scope = {}) => isPaidGrokEnabled(prodEnv(null, env), { capability: WRITER, channelId: 'tamanina_space', ...scope });
   assert.equal(at({}), true);
   for (const env of [{ XAI_API_KEY: '' }, { P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED: 'false' }, { P2MEDIA_RUNTIME_ENV: 'preview' }, { P2MEDIA_PREVIEW_ISOLATED: 'true' }]) assert.equal(at(env), false);
-  for (const capability of ['private_telegram_conversation', 'telegram_executive_reasoning', 'arena_synapse_eval', 'studio_final_av_qa']) assert.equal(at({}, { capability }), false);
+  for (const capability of ['private_telegram_conversation', 'telegram_executive_reasoning', 'arena_synapse_eval', 'studio_final_av_qa', 'production_workday_episode_review', 'longform_mini_council_khalid_veto']) assert.equal(at({}, { capability }), false);
   assert.equal(at({}, { channelId: 'zozo_crew' }), false);
   assert.ok(estimatePaidGrokUsd('س'.repeat(20000), 8192) <= PAID_GROK_MAX_CALL_USD);
   assert.equal(estimatePaidGrokUsd('س'.repeat(200000), 4096), null);
@@ -114,7 +119,7 @@ test('A Grok answer is billed from the provider receipt and stores nothing at th
 
 test('Grok keeps to its share, the daily cap and the kill switch before any paid request', async () => {
   for (const [spent, sql, code] of [
-    [[{ model: 'grok-4.7', usd: 0.69 }], null, 'EMERGENCY_DAILY_CAP_REACHED'],
+    [[{ model: 'grok-4.7', usd: 0.84 }], null, 'EMERGENCY_DAILY_CAP_REACHED'],
     [[{ model: 'deepseek/deepseek-v4.1-flash', usd: 0.99 }], null, 'EMERGENCY_DAILY_CAP_REACHED'],
     [[], "UPDATE omega_control_state SET kill_switch_active = 1 WHERE id = 'global'", 'OMEGA_KILL_SWITCH_OR_DISABLED'],
   ]) {
@@ -197,20 +202,130 @@ async function runWriter(t, { elapsedMs = 9000, grok = (model) => grokReply(mode
   } finally { clock.mock.restore(); guard.restore(); d1.close(); }
 }
 
-test('The Studio accepts a Grok script with its real cost recorded, only after the free route failed', async (t) => {
+test('The Studio accepts a Grok script written first, with its real cost recorded', async (t) => {
   const { result, order, traced } = await runWriter(t, { grok: (model) => grokReply(model, { ticks: 800_000_000 }) });
-  assert.deepEqual([...new Set(order)], ['free', 'grok']);
+  assert.deepEqual(order, ['grok']);
   assert.equal(result.provider, 'xai_grok_paid');
   assert.deepEqual(traced, { provider: 'xai_grok_paid', cost: 0.08 });
 });
 
 test('Without Grok, with Grok failing, or with too little time, the writer still gets the cheaper paid model', async (t) => {
   const failing = await runWriter(t, { grok: () => new Response('', { status: 500 }) });
-  assert.deepEqual([...new Set(failing.order)], ['free', 'grok', 'cheap_paid']);
+  assert.deepEqual([...new Set(failing.order)], ['grok', 'free', 'cheap_paid']);
+  assert.equal(failing.order.filter((step) => step === 'grok').length, 1, 'a failed Grok call is never paid for twice');
   assert.equal(failing.result.provider, 'sandbase_deepseek_paid_emergency');
   for (const options of [{ env: { XAI_API_KEY: '' } }, { elapsedMs: 62000 }]) {
     const { result, order } = await runWriter(t, options);
     assert.ok(!order.includes('grok'));
     assert.equal(result.provider, 'sandbase_deepseek_paid_emergency');
   }
+});
+
+test('the Studio gets scenes written by Grok through the site, never the key, and a clear refusal otherwise', async () => {
+  const d1 = await setup();
+  const env = prodEnv(d1.db, { STUDIO_BRIDGE_KEY: 'bridge-fixture' });
+  const sent = [];
+  const fetchImpl = async (url, init = {}) => {
+    if (url.endsWith('/language-models')) return Response.json({ models: [GROK_47] });
+    sent.push(JSON.parse(init.body));
+    return grokReply('grok-4.7', { text: '{"scenes":[]}' });
+  };
+  const post = async (body, { auth = 'Bearer bridge-fixture', over = {} } = {}) => {
+    const response = await writeScene({
+      request: new Request('https://site.test/api/scene-author', { method: 'POST', headers: { Authorization: auth }, body: JSON.stringify(body) }),
+      env: { ...env, ...over }, fetchImpl,
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const ask_ = { prompt: 'اكتب مشهد', channel_id: 'tamanina_space' };
+
+  assert.equal((await post(ask_, { auth: 'Bearer wrong' })).status, 401);
+  assert.equal((await post(ask_, { over: { STUDIO_BRIDGE_KEY: '' }, auth: '' })).status, 401, 'no configured secret means closed, not open');
+  assert.equal((await post({ channel_id: 'tamanina_space' })).status, 400);
+  assert.equal((await post({ ...ask_, channel_id: 'zozo_crew' })).body.error, 'GROK_DISABLED');
+  assert.equal(sent.length, 0);
+
+  const good = await post(ask_);
+  assert.deepEqual([good.status, good.body.ok, good.body.text, good.body.model], [200, true, '{"scenes":[]}', 'grok-4.7']);
+  assert.ok(!JSON.stringify(good.body).includes(env.XAI_API_KEY));
+  assert.equal(d1.sql.prepare("SELECT COUNT(*) n FROM omega_emergency_spend_ledger WHERE capability='studio_scene_authoring' AND status='SETTLED'").get().n, 1);
+  assert.equal((await post({ ...ask_, prompt: 'ن'.repeat(90000) })).body.error, 'GROK_CALL_TOO_LARGE');
+  assert.equal(sent.length, 1);
+});
+
+const councilSlot = (topic, axis) => ({
+  topic_ar: topic, hook_ar: 'لحظة هدوء تغيّر يومك كله', why_chosen_ar: 'فكرة قريبة من حياة المشاهد اليومية',
+  next_action_ar: `كتابة افتتاحية قصيرة عن ${axis}`, acceptance_metric_ar: 'افتتاحية واضحة في أول ثانيتين', decision: 'APPROVE_SLOT', owner_role_id: 'AGT-04',
+});
+const COUNCIL = JSON.stringify({
+  meeting_summary_ar: 'اخترنا فكرتين هادئتين لقناة اليوم', limitation_ar: 'الأرقام العامة لا تكشف أسباب المشاهدة', pre_release_check_ar: 'مراجعة النص قبل أي نشر',
+  today_primary_slot: councilSlot('الأمانة حين لا يراك أحد', 'الأمانة'), today_secondary_slot: councilSlot('كلمة طيبة أصلحت بيتًا كاملًا', 'الكلمة الطيبة'),
+});
+
+test('The morning council is asked from Grok first, and an answer that breaks the council contract goes on to the free model', async () => {
+  const { executePublicCouncilDecision } = await import('../functions/_omega-dual-intelligence.js');
+  const { cairoNow } = await import('../functions/_creator-core.js');
+  const { proof } = await import('../functions/_infrastructure/d1/workday-evidence-and-receipts.js');
+  const convene = async (text) => {
+    const d1 = await setup();
+    d1.sql.exec("ALTER TABLE creator_meetings ADD COLUMN meeting_date TEXT; ALTER TABLE creator_meetings ADD COLUMN meeting_slot TEXT;");
+    const order = [];
+    const env = prodEnv(d1.db, {
+      P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active', P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase', P2MEDIA_DEEPSEEK_QUALIFIED: 'true', P2MEDIA_GEMINI_VISION_ONLY: 'true',
+      P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429', P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true',
+    });
+    const fetchImpl = async (url) => {
+      if (url.endsWith('/language-models')) return Response.json({ models: [GROK_47] });
+      if (url.endsWith('/v1/responses')) { order.push('grok'); return grokReply('grok-4.7', { text }); }
+      if (url.includes('sandbase')) order.push('free');
+      return new Response('busy', { status: 503 });
+    };
+    try {
+      const result = await measuredRequest(env, () => executePublicCouncilDecision(d1.db, env, {
+        councilDate: cairoNow().date, publicSubscribers: 45, publicVideoCount: 12, resumeScheduledCouncil: true, fetchImpl,
+      }));
+      return { result, order, env, spent: d1.sql.prepare("SELECT capability, status FROM omega_emergency_spend_ledger WHERE model LIKE 'grok-%'").all().map((r) => ({ ...r })) };
+    } finally { d1.close(); }
+  };
+  const good = await convene(COUNCIL);
+  assert.equal(good.result.ok, true, JSON.stringify(good.result));
+  assert.equal(good.result.provider, 'xai_grok_paid');
+  assert.deepEqual(good.order, ['grok']);
+  assert.deepEqual(good.spent, [{ capability: 'public_youtube_council_decision', status: 'SETTLED' }]);
+  assert.equal(proof(good.result, good.env).cost_usd, 0.03);
+  const broken = await convene('{"meeting_summary_ar":"ناقص"}');
+  assert.equal(broken.order[0], 'grok');
+  assert.ok(broken.order.includes('free'), 'the free route still gets its turn');
+});
+
+test('The council stops using Grok early enough to leave money for the episodes', async () => {
+  const d1 = await setup({ spent: [{ model: 'grok-4.7', usd: 0.39 }] });
+  try {
+    assert.equal((await ask(d1, { capability: 'live_workday_task' })).result.error_code, 'EMERGENCY_DAILY_CAP_REACHED');
+    assert.equal((await ask(d1)).result.ok, true);
+  } finally { d1.close(); }
+});
+
+test('One rule decides which saved receipts are approved, in code and in SQL', async () => {
+  const { approvedReceiptCostSql, isApprovedReceiptCost } = await import('../functions/_domain/provider/paid-receipt-policy.js');
+  const d1 = await setup();
+  try {
+    for (const [provider, cost, ok] of [
+      ['sandbase_deepseek_free', 0, true], ['sandbase_deepseek_free', 0.01, false], ['sandbase_deepseek_paid_emergency', 0.05, true],
+      ['sandbase_deepseek_paid_emergency', 0.06, false], ['xai_grok_paid', 0.12, true], ['xai_grok_paid', 0.13, false], ['xai_grok_paid', -1, false], ['constructor', 0.01, false],
+    ]) {
+      const receipt = { provider, cost_usd: cost };
+      assert.equal(isApprovedReceiptCost(receipt), ok, `${provider} ${cost}`);
+      const row = d1.sql.prepare(`SELECT ${approvedReceiptCostSql('j', '$.receipt')} AS ok FROM (SELECT ? AS j)`).get(JSON.stringify({ receipt }));
+      assert.equal(Boolean(row.ok), ok, `SQL ${provider} ${cost}`);
+    }
+    assert.equal(isApprovedReceiptCost(null), false);
+  } finally { d1.close(); }
+});
+
+test('The site says plainly whether Grok has a key, and never shows the key', () => {
+  const health = (grokKeyPresent) => buildAstraProviderHealth({ healthRows: [{ provider: 'gemini', status: 'HEALTHY' }], grokKeyPresent });
+  assert.equal(health(true).grok.tone, 'green');
+  assert.equal(health(false).grok.label, 'المفتاح لسه متضافش');
+  assert.ok(!('grok' in health()));
 });

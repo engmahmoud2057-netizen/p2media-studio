@@ -8,13 +8,13 @@
 import { recordAuthorizedTransportReceipt } from '../../_studio-transport.js';
 import { ensureEmergencySpendTable, refusePaidDispatch, reservePaidSpend, resolveEmergencyDailyCapUsd } from '../../_omega-paid-emergency.js';
 import {
-  PAID_GROK_DAILY_SHARE,
   PAID_GROK_ORIGIN,
   PAID_GROK_PROVIDER,
   choosePaidGrokModel,
   estimatePaidGrokUsd,
   isPaidGrokEnabled,
   paidGrokCost,
+  paidGrokDailyShare,
   paidGrokEffort,
 } from '../../_domain/provider/paid-grok-policy.js';
 
@@ -75,7 +75,7 @@ export async function callPaidGrok(db, env, {
   const capUsd = resolveEmergencyDailyCapUsd(env);
   const refused = await reservePaidSpend(db, env, {
     resId, dayUtc: nowIso.slice(0, 10), capability, channelId, correlationId, idemKey: String(idempotencyKey || resId).slice(0, 200),
-    model, estUsd, capUsd, nowIso, share: { usd: capUsd * PAID_GROK_DAILY_SHARE },
+    model, estUsd, capUsd, nowIso, share: { usd: capUsd * paidGrokDailyShare(capability) },
   });
   if (refused) return refused;
 

@@ -162,7 +162,7 @@ export function providerHealthPanel(m, e, icon) {
     : 'غير مسجّل';
   const provider=(label,data)=>`<div class="provider"><b dir="ltr">${label}</b><span class="tag ${e(data?.tone||'')}">${e(data?.label||'غير معروف')}</span></div>`;
   return `<section class="providers"><h2>${icon('resources',21)}حالة المزوّدين</h2>
-    ${provider('Gemini',h.gemini)}${provider('SandBase',h.sandbase)}
+    ${h.grok?provider('Grok',h.grok):''}${provider('Gemini',h.gemini)}${provider('SandBase',h.sandbase)}
     <div class="provider"><small>إنفاق الطوارئ اليوم</small><bdi dir="ltr">${e(spendText)}</bdi></div>
   </section>`;
 }

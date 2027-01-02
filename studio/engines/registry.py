@@ -16,6 +16,7 @@ Safety invariants enforced outside every plugin:
 from __future__ import annotations
 
 import html
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -278,3 +279,23 @@ register_scene_engine(
     ),
     _motion_director_plugin,
 )
+
+# Pilot only: no employee, council or episode can reach this engine until the Founder turns it on.
+if os.environ.get("STORY_WORLD_ENABLED") == "1":
+    try:
+        from studio.engines.story_world_engine import run_story_world_plugin as _story_world_plugin
+    except ImportError:
+        from story_world_engine import run_story_world_plugin as _story_world_plugin
+
+    register_scene_engine(
+        SceneEngineMeta(
+            engine_id="story_world",
+            title_ar="محرك «عالم القصة»: الموظف يبني المكان بنفسه ويصوّره بإضاءة حقيقية",
+            kind="python_video",
+            cost_usd=0.0,
+            supports_tamanina=True,
+            requires_gpu=False,
+            description_ar="مكان ثلاثي الأبعاد كامل من وصف الموظف: ضوء وظلال وبحر ورمال وغبار وكاميرا سينما، على المعالج فقط وبدون أي قالب.",
+        ),
+        _story_world_plugin,
+    )

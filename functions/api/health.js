@@ -22,6 +22,7 @@ export async function onRequestGet({ env }) {
     episodes_count: counts[1],
     capabilities: {
       gemini_configured: Boolean(env?.GEMINI_API_KEY),
+      grok_configured: Boolean(env?.XAI_API_KEY),
       youtube_api_configured: Boolean(env?.YOUTUBE_API_KEY || env?.YOUTUBE_REFRESH_TOKEN),
       tiktok_api_configured: Boolean(env?.TIKTOK_ACCESS_TOKEN),
       telegram_gm_configured: Boolean(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN),

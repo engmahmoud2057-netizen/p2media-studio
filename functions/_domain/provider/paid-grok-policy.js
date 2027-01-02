@@ -3,30 +3,41 @@
  * =====================================================================
  * Single owner of when the Founder's paid Grok account may be used, which model, and how much one call may cost.
  *
- * Grok writes and judges episodes only after the free route failed. It shares the one daily paid ledger and never takes
- * the last part of it, so the cheaper paid route always has money left for the rest of the day.
+ * Grok leads from the morning council to the last scene; the free route is its fallback (Founder order 2027-01-02). It never judges:
+ * Hajar and Khalid stay on another model, so no episode is approved by the mind that wrote it. It makes no pictures or
+ * video. It shares the one daily paid ledger and never takes the last part of it, so the cheaper paid route always has
+ * money left for the rest of the day.
  * Prices and model names: https://docs.grok.com/developers/models (read 2027-01-02).
  */
 
 export const PAID_GROK_PROVIDER = 'xai_grok_paid';
 export const PAID_GROK_ORIGIN = 'https://api.grok.com';
-/** Best first. A model is used only when the account itself lists it, so Grok 5 starts on its own once access opens. */
-export const PAID_GROK_MODELS = Object.freeze(['grok-5', 'grok-5-beta', 'grok-4.7']);
+/** A text model by its public name. Dated, coding and image models have longer names and never match. */
+const GROK_TEXT_MODEL = /^grok-(\d+(?:\.\d+)?)(-beta)?$/;
+/** Below this the free writer is the better one. */
+const GROK_MIN_VERSION = 4.5;
 /** The dearest price the Founder approved ($ per million tokens). A model listed above it is never called. */
 export const PAID_GROK_MAX_PRICE = Object.freeze({ input: 2, output: 6 });
 export const PAID_GROK_MAX_CALL_USD = 0.12;
-export const PAID_GROK_DAILY_SHARE = 0.7;
+export const PAID_GROK_DAILY_SHARE = 0.85;
+/** The council and its tasks stop earlier, so a busy morning always leaves Grok money to write the episodes. */
+const COUNCIL_DAILY_SHARE = 0.4;
 /** A reasoning model that answers at low effort still needs more time than the plain writer. */
 export const PAID_GROK_MIN_WINDOW_MS = 30000;
+const PAID_GROK_LEAD_MAX_MS = 45000;
+const PAID_GROK_LEAVE_FOR_FREE_MS = 46000;
 const MAX_PROMPT_TOKENS = 30000;
 const REASONING_RESERVE_TOKENS = 3000;
 
-/** Only the work a viewer hears or that decides a release. Founder private messages never go to this provider. */
+const COUNCIL_CAPABILITIES = new Set([
+  'public_youtube_council_decision', 'live_workday_council', 'live_workday_task', 'council_planning', 'council_novelty_retry',
+]);
+/** The council's ideas and work, the words a viewer hears, and the written direction of each scene (its prompts included). Founder private messages never go to this provider. */
 const CAPABILITY_EFFORT = Object.freeze({
+  ...Object.fromEntries([...COUNCIL_CAPABILITIES].map((name) => [name, 'low'])),
   production_workday_episode_release: 'low',
-  production_workday_episode_review: 'low',
   longform_mini_council_pitch: 'low',
-  longform_mini_council_khalid_veto: 'low',
+  studio_scene_authoring: 'low',
 });
 
 const isOn = (value) => String(value ?? '').trim().toLowerCase() === 'true';
@@ -40,17 +51,30 @@ export function isPaidGrokEnabled(env = {}, { capability = '', channelId = '' } 
     && Object.hasOwn(CAPABILITY_EFFORT, capability);
 }
 
+/** Time Grok may take as the first writer: it must leave the free route a full turn. 0 means the free route goes first. */
+export function paidGrokLeadWindowMs(remainingMs) {
+  const spare = Math.min(PAID_GROK_LEAD_MAX_MS, Number(remainingMs) - PAID_GROK_LEAVE_FOR_FREE_MS);
+  return spare >= PAID_GROK_MIN_WINDOW_MS ? spare : 0;
+}
+
+export const paidGrokDailyShare = (capability) => (COUNCIL_CAPABILITIES.has(capability) ? COUNCIL_DAILY_SHARE : PAID_GROK_DAILY_SHARE);
+
 export const paidGrokEffort = (capability) => CAPABILITY_EFFORT[capability] || 'low';
 
-/** `listing`: the account's own GET /v1/language-models. Prices there are US cents per 100 million tokens. */
+/**
+ * The highest version the account itself lists, a finished version before its beta (Founder order 2027-01-02).
+ * `listing`: the account's own GET /v1/language-models. Prices there are US cents per 100 million tokens.
+ */
 export function choosePaidGrokModel(listing, unhealthyModels = []) {
-  const offered = new Map();
+  const offered = [];
   for (const entry of Array.isArray(listing?.models) ? listing.models : []) {
-    for (const name of [entry?.id, ...(Array.isArray(entry?.aliases) ? entry.aliases : [])]) offered.set(name, entry);
+    for (const model of [entry?.id, ...(Array.isArray(entry?.aliases) ? entry.aliases : [])]) {
+      const [, version, beta] = GROK_TEXT_MODEL.exec(model) || [];
+      if (Number(version) >= GROK_MIN_VERSION) offered.push({ model, entry, rank: Number(version) - (beta ? 0.001 : 0) });
+    }
   }
-  for (const model of PAID_GROK_MODELS) {
-    const entry = offered.get(model);
-    if (!entry || unhealthyModels.includes(model)) continue;
+  for (const { model, entry } of offered.sort((a, b) => b.rank - a.rank)) {
+    if (unhealthyModels.includes(model)) continue;
     const input = Number(entry.prompt_text_token_price) / 10000;
     const output = Number(entry.completion_text_token_price) / 10000;
     if (input > 0 && output > 0 && input <= PAID_GROK_MAX_PRICE.input && output <= PAID_GROK_MAX_PRICE.output) return model;

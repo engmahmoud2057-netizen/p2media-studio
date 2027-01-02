@@ -74,6 +74,7 @@ import {
   releaseFastTrackZeroOutputEpisode,
   replenishEvergreenReserveEpisode,
 } from '../_application/media/fast-track-and-reserve.js';
+import { remakeDailyLongform } from '../_application/media/longform-daily-runs.js';
 
 export {
   truncateOnWordBoundary,
@@ -331,6 +332,11 @@ export async function onRequest({ request, env: rawEnv }) {
       remediateBlockedFn: remediateBlockedEpisodes,
       conveneMeetingFn: conveneChannelExecutiveMeeting,
     });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+
+  if (action === 'remake_daily_long') {
+    const res = await remakeDailyLongform(env.DB, { channelId: String(body.channel_id || ''), day: cairoNow().date });
     return jsonResponse(res.ok ? 200 : 409, res);
   }
 

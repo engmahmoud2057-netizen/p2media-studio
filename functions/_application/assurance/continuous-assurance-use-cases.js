@@ -31,6 +31,8 @@ import {
 import {
   getOmegaActivationState,
 } from '../../_omega-live-orchestrator.js';
+import { PAID_GROK_PROVIDER } from '../../_domain/provider/paid-grok-policy.js';
+import { isApprovedReceiptCost } from '../../_domain/provider/paid-receipt-policy.js';
 import {
   sanitizeOutgoingExecutiveReply,
   OMEGA_PHASE9_CONSTANTS,
@@ -376,11 +378,12 @@ export async function inspectCouncilEvidence(db,channelId) {
         && typeof r.cost_usd === 'number' && Number.isFinite(r.cost_usd)
         && r.cost_usd >= 0 && r.cost_usd <= 0.05
         && (usage.cost_usd === r.cost_usd || usage.cost_usd === null || usage.cost_usd === undefined);
+      const paidGrokVerified = r.provider === PAID_GROK_PROVIDER && isApprovedReceiptCost(r) && usage.cost_usd === r.cost_usd;
       if(row.status==='COMPLETED' && task.task_id===row.id && task.task_ar?.trim() && task.reason_ar?.trim()
         && a.employee_id===task.owner_role_id && row.employee_id===a.employee_id && a.text_ar?.trim()
         && hasVerifiedLiveTrace(row) && model.capability==='live_workday_task'
         && r.trace_id===row.execution_id && model.response_id===r.response_id && !receipts.has(r.response_id)
-        && model.model===r.model && model.provider===r.provider && (freeCostVerified || authorizedPaidEmergencyVerified)
+        && model.model===r.model && model.provider===r.provider && (freeCostVerified || authorizedPaidEmergencyVerified || paidGrokVerified)
         && Number.isSafeInteger(r.total_tokens) && r.total_tokens>0 && usage.total_tokens===r.total_tokens
         && (task.tool!=='public_trends'||a.observation?.views?.length>=2)) {
         receipts.add(r.response_id);

@@ -12,3 +12,20 @@ export const DISTINCT_CHAPTERS = [
 export function makeChapterText(n) {
   return DISTINCT_CHAPTERS[(Math.max(1, Number(n)) - 1) % DISTINCT_CHAPTERS.length];
 }
+
+/** True for the long episode's shot list request (step 2C). */
+export const isShotListPrompt = (prompt) => prompt.includes('**قائمة اللقطات**');
+
+/** A complete answer to that request: one shot about every `step` words of each chapter it asked for. */
+export function shotListReply(prompt, { step = 18 } = {}) {
+  const asked = JSON.parse(prompt.match(/مش تعليمات ليكم\): (\[.*\])\n/u)[1]);
+  return { chapters: asked.map(({ chapter, voiceover }) => {
+    const words = voiceover.trim().split(/\s+/u);
+    const shots = [];
+    for (let at = 0; at === 0 || at + 6 < words.length; at += step) {
+      const n = `${chapter}-${shots.length + 1}`;
+      shots.push({ from_ar: words.slice(at, at + 5).join(' '), visual_source: 'flux', flux_prompt_en: `desert road at dawn, view ${n}, no humans`, stock_query_en: `desert road dawn view ${n}` });
+    }
+    return { chapter, sound_layers: [{ name: 'ريح', kind: 'noise', low_hz: 80, high_hz: 600, gain_db: -26 }], shots };
+  }) };
+}

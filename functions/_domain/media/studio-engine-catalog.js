@@ -54,7 +54,30 @@ export const CANONICAL_STUDIO_ENGINE_CATALOG = Object.freeze([
       'فعّله بـ `"visual_source": "motion_director"` مع `"motion_brief_ar"`: الصورة، وإيه اللي بيتحرك، وعند أنهي كلمة، وإيه يتسلّم للمشهد اللي بعده. من غير أي شكل أو لون جاهز. الحد 60 ثانية موشن في الحلقة. لا يستخدم لمشاهد التلاوة.',
     best_for_ar: 'تحويل معنى أو رقم أو استعارة لمشهد مرسوم يتحرك مع الكلام، لما مفيش كاميرا تقدر تصوّره.',
   }),
+  Object.freeze({
+    engine_id: 'story_world',
+    aliases: Object.freeze([]),
+    title_ar: 'محرك «عالم القصة» 3D: يارا تبني المكان نفسه وتصوّره بضوء حقيقي وكاميرا بتتحرك جواه',
+    kind: 'python_video',
+    cost_usd: 0,
+    requires_gpu: false,
+    supports_tamanina: true,
+    supported_formats: Object.freeze(['short', 'long']),
+    scene_params_hint_ar:
+      'فعّله للقطة أو مشهد قصير بـ `"visual_source": "story_world"` مع `"story_world_brief_ar"`: المكان، وزمنه، والضوء جاي منين، والكاميرا بتكشف إيه في الآخر. أي مكان تتخيله: بحر، تلج، صحراء، غابة، غرفة، مدينة قديمة. اكتب معاه `stock_query_en` لأن اللقطة بتتقارن بلقطة حقيقية من غير ما الحكم يعرف مين مين، والأقوى بتدخل الحلقة. الوقت المتاح حوالي 10 ثواني في الشورت و14 في الطويل، فاختاره للحظة اللي تستاهله. من غير أشخاص ولا كائنات حية.',
+    best_for_ar: 'مكان من التاريخ أو الخيال مفيش كاميرا وصلت له، لما الدخول جوه المكان نفسه هو القصة.',
+  }),
 ]);
+
+/** Every way the Studio can film a scene. The list starts at a different one each day, so none wins by standing first. */
+export function rotateEngineChoices(day = '') {
+  const offset = Math.floor(Date.parse(`${String(day).slice(0, 10)}T00:00:00Z`) / 86400000) || 0;
+  const turn = (list) => list.map((_, i) => list[(i + offset) % list.length]);
+  return {
+    engines: turn(['engine_d_hybrid', 'flux_ai_scenic', 'motion_director', 'story_world', 'stock', 'engine_athar_cinema', 'modern_parallax_canvas', 'engine_c_motion_board']),
+    sources: turn(['flux', 'motion_director', 'story_world', 'stock', 'athar_cinema', 'motion_board']),
+  };
+}
 
 function safeParseObject(raw) {
   if (!raw) return {};

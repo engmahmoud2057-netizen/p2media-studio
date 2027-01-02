@@ -348,7 +348,7 @@ export async function onRequestGet({ request, env: rawEnv }) {
       contract_digest: R003_READ_CONTRACT_CANONICAL_SHA256,
       request_generation: requestGeneration,
       requested_scope: requestedScope,
-      ...(view === 'astra' ? { astra: {...await astraRead(db,ch,latestEpisode,{emergencyCapUsd:resolveEmergencyDailyCapUsd(env)}),control:control?{
+      ...(view === 'astra' ? { astra: {...await astraRead(db,ch,latestEpisode,{emergencyCapUsd:resolveEmergencyDailyCapUsd(env),grokKeyPresent:Boolean(env.XAI_API_KEY)}),control:control?{
         revision:control.revision,episode_id:control.ep?.id,format:control.ep?.format,sceneCount,
         global:String(env.P2MEDIA_R003_AUTHORIZED_SCOPES||'').split(',').some(k=>k.trim()==='p2media:global')
       }:null} } : {}),

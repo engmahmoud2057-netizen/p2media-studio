@@ -1241,6 +1241,7 @@ def mix_halal_soundscape_under_voice_wav(
     sfx_at_sec: float = 0.02,
     seed: int = 42,
     allow_cc0_fetch: bool = False,
+    sound_layers: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Mixes Stereo Halal natural ambience (with broadcast sidechain voice ducking!) and/or momentary
     natural foley/transition SFX (including Long-Form multi-shot `extra_foley_cues`) into `voice_wav` in-place.
@@ -1276,7 +1277,7 @@ def mix_halal_soundscape_under_voice_wav(
     if safe_amb == "none" and safe_query:
         safe_amb = infer_halal_ambient_from_description(safe_query)
 
-    if safe_amb == "none" and not scheduled_cues and not safe_query:
+    if safe_amb == "none" and not scheduled_cues and not safe_query and not sound_layers:
         return {"applied": False, "ambient": "none", "foley_cue": "none", "cues_applied": [], "source": "intentional_silence"}
 
     with wave.open(str(voice_wav), "rb") as vf:
@@ -1338,9 +1339,30 @@ def mix_halal_soundscape_under_voice_wav(
                 mixed[start_idx : start_idx + cnt] += cue_arr[:cnt] * sfx_lin
                 cues_applied.append(cue_name)
 
+    # 3) The sounds Fares wrote himself, performed as written. Air and water step back under speech and come forward in its pauses.
+    written = {"heard": [], "refused": []}
+    if sound_layers:
+        # Loaded here like the rest of this engine's numeric code: many tools import this file without ever mixing a sound.
+        try:
+            from studio.sound_recipe import perform_layers
+        except ImportError:
+            from sound_recipe import perform_layers
+        written = perform_layers(sound_layers, n_frames / float(sr), sample_rate=sr, seed=seed, forbidden=contains_forbidden_music_token, is_clean=is_audio_free_of_musical_tones)
+        speaking = np.abs(v_stereo).max(axis=1) > 0.01
+        if written["heard"] and speaking.any():
+            bed = written["bed"] * _compute_sidechain_duck_curve(v_stereo, sr, duck_db=-4.5)
+            level = lambda x: float(np.sqrt(np.mean(x[speaking] ** 2)) + 1e-9)  # noqa: E731
+            room_left = level(v_stereo) * 10 ** (-12 / 20) / level(bed)
+            if room_left < 1:
+                bed = bed * room_left
+                written["refused"].append(f"the whole background was lowered {-20 * math.log10(room_left):.0f} dB to keep the words clear")
+            mixed += bed + written["moments"]
+        elif written["heard"]:
+            mixed += written["bed"] + written["moments"]
+
     cue_applied = cues_applied[0] if cues_applied else "none"
-    if amb_label == "none" and not cues_applied:
-        return {"applied": False, "ambient": "none", "foley_cue": "none", "cues_applied": [], "source": "nothing_mixed"}
+    if amb_label == "none" and not cues_applied and not written["heard"]:
+        return {"applied": False, "ambient": "none", "foley_cue": "none", "cues_applied": [], "source": "nothing_mixed", "heard": [], "refused": written["refused"]}
 
     # Soft-knee broadcast peak limiter above 0.92 (ZERO harsh digital clipping!)
     knee = 0.92
@@ -1363,6 +1385,8 @@ def mix_halal_soundscape_under_voice_wav(
             "foley_cue": cue_applied,
             "cues_applied": cues_applied,
             "source": amb_source,
+            "heard": written["heard"],
+            "refused": written["refused"],
             "sidechain_ducking": bed_arr is not None,
             "ambient_gain_db": round(max(-34.0, min(-18.0, float(ambient_gain_db))), 1) if bed_arr is not None else None,
             "sfx_gain_db": round(max(-26.0, min(-10.0, float(sfx_gain_db))), 1) if cues_applied else None,

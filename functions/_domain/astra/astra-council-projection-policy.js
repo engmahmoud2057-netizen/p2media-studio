@@ -422,7 +422,7 @@ export function buildAstraRecentEpisodes(rows = []) {
 /**
  * Builds the non-sensitive Provider Health & Daily Emergency Budget bar.
  */
-export function buildAstraProviderHealth({ healthRows = [], emergencySpend = null, emergencyCapUsd = DEFAULT_EMERGENCY_DAILY_CAP_USD } = {}) {
+export function buildAstraProviderHealth({ healthRows = [], emergencySpend = null, emergencyCapUsd = DEFAULT_EMERGENCY_DAILY_CAP_USD, grokKeyPresent } = {}) {
   const list = Array.isArray(healthRows) ? healthRows : [];
   if (!list.length && !emergencySpend) return null;
   const byProvider = Object.fromEntries(list.map((r) => [String(r?.provider || ''), r]));
@@ -440,6 +440,7 @@ export function buildAstraProviderHealth({ healthRows = [], emergencySpend = nul
   return {
     sandbase: mapStatus(sb),
     gemini: mapStatus(gem),
+    ...(typeof grokKeyPresent === 'boolean' ? { grok: grokKeyPresent ? { label: 'بيكتب أولًا', tone: 'green' } : { label: 'المفتاح لسه متضافش', tone: 'warn' } } : {}),
     emergency_spent_usd: spent !== null ? Math.round(spent * 1000) / 1000 : null,
     emergency_cap_usd: cap,
   };

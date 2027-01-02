@@ -3946,7 +3946,9 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             select_best_licensed_clip,
         )
         from studio.motion_scene_author import approved_scene_text, author_motion_scenes
-        from studio.visual_intent_director import build_visual_contract, plan_episode_visuals, stock_query_for
+        from studio.shot_list import FPS, FRAME, chapter_sounds, cut_chapter, exact_track, expand_shots, fit_frames, read_wav, records_at, screen_seconds, word_times, write_wav
+        from studio.story_world.author import author_episode_worlds
+        from studio.visual_intent_director import build_visual_contract, channel_forbids_ai_living_beings, plan_episode_visuals, stock_query_for
     except ImportError:
         from religious_content_guard import assert_tamanina_modesty_prompt_safe, audit_religious_content, fetch_verified_quran_verse
         from cinema_camera_engine import select_organic_fallback_camera_motion
@@ -3964,7 +3966,9 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             select_best_licensed_clip,
         )
         from motion_scene_author import approved_scene_text, author_motion_scenes
-        from visual_intent_director import build_visual_contract, plan_episode_visuals, stock_query_for
+        from shot_list import FPS, FRAME, chapter_sounds, cut_chapter, exact_track, expand_shots, fit_frames, read_wav, records_at, screen_seconds, word_times, write_wav
+        from story_world.author import author_episode_worlds
+        from visual_intent_director import build_visual_contract, channel_forbids_ai_living_beings, plan_episode_visuals, stock_query_for
 
     def _norm_mode(raw_m: str) -> str:
         m = str(raw_m or "").strip()
@@ -3981,9 +3985,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         shutil.rmtree(work)
     work.mkdir(parents=True, exist_ok=True)
 
-    sc = episode.get("script") or {}
+    # A long chapter is filmed as its shots; from here on a scene is one shot, and `_chapter` says where it belongs.
+    sc = {**(episode.get("script") or {})}
+    sc["scenes"] = expand_shots(sc.get("scenes") or [])
     visual_routes = []
-    raw_scenes = sc.get("scenes") or []
+    raw_scenes = sc["scenes"]
     ch_id = str(episode.get("channel_id") or os.environ.get("CREATOR_CHANNEL_ID") or "tamanina_space").strip()
     is_religious_channel = ch_id == "tamanina_space"
     music_allowed = bool(sc.get("music_allowed", False)) if not is_religious_channel else False
@@ -4159,6 +4165,123 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         motion_plan = {"scenes": {}, "report": [{"status": "AUTHOR_FAILED", "error": str(motion_err)[:200]}], "requests": 0}
     for entry in motion_plan["report"]:
         print(f"[AGT-05 MOTION DIRECTOR] {json.dumps(entry, ensure_ascii=False)[:400]}")
+    try:
+        world_plan = author_episode_worlds(episode, sc, channel_id=ch_id, long_form=vid_w > vid_h, forbid_living=channel_forbids_ai_living_beings(ch_id, sc))
+    except Exception as world_err:
+        world_plan = {"scenes": {}, "report": [{"status": "AUTHOR_FAILED", "error": str(world_err)[:200]}]}
+    for entry in world_plan["report"]:
+        print(f"[AGT-05 STORY WORLD] {json.dumps(entry, ensure_ascii=False)[:400]}")
+
+    sound_design: list[dict[str, Any]] = []
+    chapter_film: dict[str, Any] = {}
+    try:
+        from studio.engine_c_motion_board import split_arabic_caption_phrases as _split_caps
+    except ImportError:
+        from engine_c_motion_board import split_arabic_caption_phrases as _split_caps
+
+    def speak(s: dict[str, Any], line: str, idx: int) -> tuple[Path, float]:
+        """One request for the voice of a scene, or of a whole chapter; then a short rest."""
+        raw_wav = work / f"seg_{idx}_raw.wav"
+        # Honor employee-selected voice (scene-level -> episode-level) across all 30 official Gemini voices!
+        raw_voice_in = str(
+            s.get("voice_name")
+            or s.get("locked_voice")
+            or sc.get("voice_name")
+            or sc.get("locked_voice")
+            or ""
+        ).strip()
+        scene_voice = resolve_valid_gemini_voice(
+            raw_voice_in,
+            channel_id=ch_id,
+            default_voice=default_voices_pool[ep_seed % len(default_voices_pool)],
+        )
+        if raw_voice_in and raw_voice_in != scene_voice:
+            print(f"[VOICE SANITIZER] Replaced non-Gemini voice label {raw_voice_in!r} -> {scene_voice!r} (channel={ch_id})")
+        raw_char_in = str(s.get("character") or sc.get("character") or "").strip()
+        scene_char = raw_char_in or ("الراوي الهادئ" if (ch_id == "tamanina_space" or is_religious_channel) else "الراوي التمثيلي")
+        scene_dialect = str(s.get("dialect") or sc.get("dialect") or episode.get("dialect") or "egyptian").strip().lower()
+        line_has_ar = bool(re.search(r"[\u0600-\u06FF]", line))
+        if not line_has_ar or scene_dialect in ("english", "en", "en-us", "en-gb", "american", "british"):
+            scene_dialect = "english"
+        # Honor employee-authored voice direction verbatim (scene-level -> script-level); only fall back when omitted
+        scene_acting = str(
+            s.get("voice_acting_style_en")
+            or s.get("voice_direction")
+            or sc.get("voice_acting_style_en")
+            or sc.get("voice_direction")
+            or ""
+        ).strip()
+        if not scene_acting:
+            if scene_dialect == "english":
+                scene_acting = (
+                    "natural, warm, engaging English documentary and storytelling narration; "
+                    "crisp articulation, dynamic human pacing, zero robotic monotone"
+                )
+            elif ch_id == "tamanina_space" or is_religious_channel:
+                scene_acting = (
+                    "warm, calm, serene, deeply compassionate spiritual reflection voice; "
+                    "gentle measured pacing, intimate human warmth, zero monotone, zero shouting"
+                )
+            else:
+                scene_acting = (
+                    "expressive documentary and storytelling voice acting; "
+                    "engaging dynamic pacing, clear dramatic emphasis matching the scene emotion, natural human energy"
+                )
+        # Keep strict Gemini 3.8 TTS voice lock on tamanina_space (never silently drop to VoiceTut/Zozo!);
+        # only allow VoiceTut fallback if ALLOW_VOICE_FALLBACK=1 was explicitly configured in the environment.
+        prev_fb = os.environ.get("ALLOW_VOICE_FALLBACK", "0")
+        try:
+            if ch_id != "tamanina_space" and scene_dialect == "egyptian":
+                os.environ["ALLOW_VOICE_FALLBACK"] = "1"
+            _, eng = synthesize_character_voice(
+                line, scene_voice, scene_char, scene_dialect, raw_wav,
+                acting_style_override=scene_acting, channel_id=ch_id,
+            )
+        finally:
+            os.environ["ALLOW_VOICE_FALLBACK"] = prev_fb
+        wav_p = work / f"seg_{idx}_narration.wav"
+        run_cmd(["ffmpeg", "-y", "-i", str(raw_wav), "-af", "apad=pad_dur=0.35", "-ar", "48000", "-ac", "2", str(wav_p)])
+        dur_s = max(3.5, math.ceil(probe_duration(wav_p) * 100) / 100)
+        tts_engines_used.append(eng)
+        return wav_p, dur_s
+
+    def add_sounds(s: dict[str, Any], wav_p: Path, dur_s: float, idx: int, layers: Any, cues: list[dict[str, Any]]) -> None:
+        # AGT-06 Halal Stereo Soundscape, Multi-Shot/Long-Form Foley Cues & Sidechain Voice Ducking (ZERO music, AFTER Whisper alignment!)
+        raw_amb = str(s.get("ambient_sound") or sc.get("ambient_sound") or "").strip()
+        raw_cue = str(s.get("foley_cue") or s.get("transition_sfx") or s.get("sfx") or "").strip()
+        raw_snd_q = str(s.get("sound_query_en") or "").strip()
+        raw_amb_db = s.get("ambient_volume_db") if isinstance(s.get("ambient_volume_db"), (int, float)) else -23.5
+        raw_sfx_db = s.get("sfx_volume_db") if isinstance(s.get("sfx_volume_db"), (int, float)) else -15.5
+        raw_sfx_at = s.get("sfx_at_sec") if isinstance(s.get("sfx_at_sec"), (int, float)) else 0.02
+        sub_cues = extract_chapter_subshot_foley_cues({**s, "foley_cues": [*(s.get("foley_cues") or []), *cues]} if cues else s, dur_s, default_sfx_gain_db=float(raw_sfx_db))
+        if raw_amb or raw_cue or raw_snd_q or sub_cues or layers:
+            try:
+                snd_res = mix_halal_soundscape_under_voice_wav(
+                    wav_p,
+                    ambient_sound=raw_amb,
+                    foley_cue=raw_cue,
+                    sound_query_en=raw_snd_q,
+                    extra_foley_cues=sub_cues,
+                    duration_sec=dur_s,
+                    work_dir=work,
+                    ambient_gain_db=float(raw_amb_db),
+                    sfx_gain_db=float(raw_sfx_db),
+                    sfx_at_sec=float(raw_sfx_at),
+                    seed=ep_seed + idx * 17,
+                    allow_cc0_fetch=bool(raw_snd_q),
+                    sound_layers=layers,
+                )
+                if snd_res.get("heard") or snd_res.get("refused"):
+                    sound_design.append({"scene": idx + 1, "heard": snd_res.get("heard") or [], "refused": snd_res.get("refused") or []})
+                    print(f"[AGT-06 WRITTEN SOUND] {json.dumps(sound_design[-1], ensure_ascii=False)[:600]}")
+                if snd_res.get("applied"):
+                    print(
+                        f"[AGT-06 HALAL FOLEY] Scene {idx+1}: amb='{snd_res.get('ambient')}' "
+                        f"cues={snd_res.get('cues_applied')} src='{snd_res.get('source')}' "
+                        f"ducking={snd_res.get('sidechain_ducking')} (zero music)"
+                    )
+            except Exception as amb_err:
+                print(f"[WARN] AGT-06 Halal soundscape skipped on scene {idx+1} (non-fatal): {amb_err}")
 
     for idx, s in enumerate(raw_scenes):
         is_quran = bool(s.get("is_quran_recitation"))
@@ -4193,111 +4316,38 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             line = str(s.get("voiceover") or "").strip()
             if not line:
                 continue
-            raw_wav = work / f"seg_{idx}_raw.wav"
-            # Honor employee-selected voice (scene-level -> episode-level) across all 30 official Gemini voices!
-            raw_voice_in = str(
-                s.get("voice_name")
-                or s.get("locked_voice")
-                or sc.get("voice_name")
-                or sc.get("locked_voice")
-                or ""
-            ).strip()
-            scene_voice = resolve_valid_gemini_voice(
-                raw_voice_in,
-                channel_id=ch_id,
-                default_voice=default_voices_pool[ep_seed % len(default_voices_pool)],
-            )
-            if raw_voice_in and raw_voice_in != scene_voice:
-                print(f"[VOICE SANITIZER] Replaced non-Gemini voice label {raw_voice_in!r} -> {scene_voice!r} (channel={ch_id})")
-            raw_char_in = str(s.get("character") or sc.get("character") or "").strip()
-            scene_char = raw_char_in or ("الراوي الهادئ" if (ch_id == "tamanina_space" or is_religious_channel) else "الراوي التمثيلي")
-            scene_dialect = str(s.get("dialect") or sc.get("dialect") or episode.get("dialect") or "egyptian").strip().lower()
-            line_has_ar = bool(re.search(r"[\u0600-\u06FF]", line))
-            if not line_has_ar or scene_dialect in ("english", "en", "en-us", "en-gb", "american", "british"):
-                scene_dialect = "english"
-            # Honor employee-authored voice direction verbatim (scene-level -> script-level); only fall back when omitted
-            scene_acting = str(
-                s.get("voice_acting_style_en")
-                or s.get("voice_direction")
-                or sc.get("voice_acting_style_en")
-                or sc.get("voice_direction")
-                or ""
-            ).strip()
-            if not scene_acting:
-                if scene_dialect == "english":
-                    scene_acting = (
-                        "natural, warm, engaging English documentary and storytelling narration; "
-                        "crisp articulation, dynamic human pacing, zero robotic monotone"
-                    )
-                elif ch_id == "tamanina_space" or is_religious_channel:
-                    scene_acting = (
-                        "warm, calm, serene, deeply compassionate spiritual reflection voice; "
-                        "gentle measured pacing, intimate human warmth, zero monotone, zero shouting"
-                    )
-                else:
-                    scene_acting = (
-                        "expressive documentary and storytelling voice acting; "
-                        "engaging dynamic pacing, clear dramatic emphasis matching the scene emotion, natural human energy"
-                    )
-            # Keep strict Gemini 3.8 TTS voice lock on tamanina_space (never silently drop to VoiceTut/Zozo!);
-            # only allow VoiceTut fallback if ALLOW_VOICE_FALLBACK=1 was explicitly configured in the environment.
-            prev_fb = os.environ.get("ALLOW_VOICE_FALLBACK", "0")
-            try:
-                if ch_id != "tamanina_space" and scene_dialect == "egyptian":
-                    os.environ["ALLOW_VOICE_FALLBACK"] = "1"
-                _, eng = synthesize_character_voice(
-                    line, scene_voice, scene_char, scene_dialect, raw_wav,
-                    acting_style_override=scene_acting, channel_id=ch_id,
-                )
-            finally:
-                os.environ["ALLOW_VOICE_FALLBACK"] = prev_fb
-            wav_p = work / f"seg_{idx}_narration.wav"
-            run_cmd(["ffmpeg", "-y", "-i", str(raw_wav), "-af", "apad=pad_dur=0.35", "-ar", "48000", "-ac", "2", str(wav_p)])
-            dur_s = max(3.5, math.ceil(probe_duration(wav_p) * 100) / 100)
-            tts_engines_used.append(eng)
+            film = s.get("_spoken_by")
+            if film and s["_shot"] == 0:
+                # The chapter is spoken once; its shots are cut from that one reading, on the words where they begin.
+                chapter_line = str(film["voiceover"]).strip()
+                whole_wav, whole_sec = speak(film, chapter_line, idx)
+                chapter_words = chapter_line.split()
+                aligned = _align_words_faster_whisper(whole_wav, chapter_words, whole_sec)
+                said = word_times(chapter_words, aligned, _detect_speech_span(whole_wav, whole_sec))
+                members = raw_scenes[idx:idx + len(s["_shots"])]
+                voice, begins, said = cut_chapter(read_wav(whole_wav), said, members)
+                write_wav(whole_wav, voice)
+                layers, cues = chapter_sounds(film, members, begins)
+                add_sounds(film, whole_wav, begins[-1] / FPS, idx, layers, cues)
+                chapter_film = {"audio": read_wav(whole_wav), "begins": begins, "said": said}
+            if film:
+                first, last = chapter_film["begins"][s["_shot"]], chapter_film["begins"][s["_shot"] + 1]
+                wav_p = work / f"seg_{idx}_narration.wav"
+                write_wav(wav_p, chapter_film["audio"][first * FRAME:last * FRAME])
+                dur_s = screen_seconds(last - first)
+                _w_spans = [(max(0.0, a - first / FPS), min(dur_s, b - first / FPS)) for a, b in chapter_film["said"][s["_words"][0]:s["_words"][1]]]
+                _s_span = None
+            else:
+                wav_p, dur_s = speak(s, line, idx)
+                _line_words = line.split()
+                _w_spans = _align_words_faster_whisper(wav_p, _line_words, dur_s) if _line_words else None
+                _s_span = None if _w_spans else _detect_speech_span(wav_p, dur_s)
             narration_for_query = line
-            try:
-                from studio.engine_c_motion_board import split_arabic_caption_phrases as _split_caps
-            except ImportError:
-                from engine_c_motion_board import split_arabic_caption_phrases as _split_caps
-            _line_words = line.strip().split()
-            _w_spans = _align_words_faster_whisper(wav_p, _line_words, dur_s) if _line_words else None
-            _s_span = None if _w_spans else _detect_speech_span(wav_p, dur_s)
             scene_caption_phrases = _split_caps(line, dur_s, max_words=6, word_spans=_w_spans, speech_span=_s_span)
             if _w_spans:
                 print(f"[WHISPER PHRASE SYNC] Scene {idx+1}: {len(scene_caption_phrases)} voice-locked RTL phrases ({len(_w_spans)} words)")
-            # AGT-06 Halal Stereo Soundscape, Multi-Shot/Long-Form Foley Cues & Sidechain Voice Ducking (ZERO music, AFTER Whisper alignment!)
-            raw_amb = str(s.get("ambient_sound") or sc.get("ambient_sound") or "").strip()
-            raw_cue = str(s.get("foley_cue") or s.get("transition_sfx") or s.get("sfx") or "").strip()
-            raw_snd_q = str(s.get("sound_query_en") or "").strip()
-            raw_amb_db = s.get("ambient_volume_db") if isinstance(s.get("ambient_volume_db"), (int, float)) else -23.5
-            raw_sfx_db = s.get("sfx_volume_db") if isinstance(s.get("sfx_volume_db"), (int, float)) else -15.5
-            raw_sfx_at = s.get("sfx_at_sec") if isinstance(s.get("sfx_at_sec"), (int, float)) else 0.02
-            sub_cues = extract_chapter_subshot_foley_cues(s, dur_s, default_sfx_gain_db=float(raw_sfx_db))
-            if raw_amb or raw_cue or raw_snd_q or sub_cues:
-                try:
-                    snd_res = mix_halal_soundscape_under_voice_wav(
-                        wav_p,
-                        ambient_sound=raw_amb,
-                        foley_cue=raw_cue,
-                        sound_query_en=raw_snd_q,
-                        extra_foley_cues=sub_cues,
-                        duration_sec=dur_s,
-                        work_dir=work,
-                        ambient_gain_db=float(raw_amb_db),
-                        sfx_gain_db=float(raw_sfx_db),
-                        sfx_at_sec=float(raw_sfx_at),
-                        seed=ep_seed + idx * 17,
-                        allow_cc0_fetch=bool(raw_snd_q),
-                    )
-                    if snd_res.get("applied"):
-                        print(
-                            f"[AGT-06 HALAL FOLEY] Scene {idx+1}: amb='{snd_res.get('ambient')}' "
-                            f"cues={snd_res.get('cues_applied')} src='{snd_res.get('source')}' "
-                            f"ducking={snd_res.get('sidechain_ducking')} (zero music)"
-                        )
-                except Exception as amb_err:
-                    print(f"[WARN] AGT-06 Halal soundscape skipped on scene {idx+1} (non-fatal): {amb_err}")
+            if not film:
+                add_sounds(s, wav_p, dur_s, idx, s.get("sound_layers"), [])
             scene_spec = {
                 "mode": _norm_mode(str(s.get("motion_mode") or default_mode)),
                 "duration_sec": dur_s,
@@ -4360,7 +4410,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             if motion_scene:
                 scene_spec["custom_engine_id"] = "motion_director"
                 scene_spec["motion_scene"] = motion_scene
-            elif scene_spec["custom_engine_id"] == "motion_director":
+            elif idx in world_plan["scenes"]:
+                scene_spec["custom_engine_id"] = "story_world"
+                scene_spec["story_world"] = world_plan["scenes"][idx]
+            elif scene_spec["custom_engine_id"] in ("motion_director", "story_world"):
                 scene_spec["custom_engine_id"] = ""
             # Plug-and-Play Scene Engine Registry (studio/engines/ — isolated try/except sandbox for employee/FORGE engines!)
             # Note: video-producing engines (`athar_cinema`, `engine_athar_cinema`, or any future `python_video` plugin)
@@ -4402,9 +4455,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         # Decide this scene's visual source 100% freely from AGT-15/AGT-05's visual_mode + per-scene script (NEVER force hybrid over custom motion graphics!)
         explicit_src = str(s.get("visual_source") or "").strip().lower()
         finished_video = str(scene_spec.get("_prebuilt_plugin_video_path") or "")
-        if explicit_src == "motion_director" and not finished_video:
-            # The motion scene did not make it: use the other picture the employee wrote for this same scene.
-            explicit_src = "flux_ai_scenic" if s.get("flux_prompt_en") else ("stock_footage" if s.get("stock_query_en") else "motion_board")
+        if explicit_src in ("motion_director", "story_world") and not finished_video:
+            # That scene did not make it: use the other picture the employee wrote for this same scene.
+            filmed = idx in world_plan.get("use_footage", [])
+            explicit_src = "flux_ai_scenic" if s.get("flux_prompt_en") and not filmed else ("stock_footage" if s.get("stock_query_en") else "motion_board")
         want_athar = not finished_video and (
             explicit_src in ("athar_cinema", "engine_athar_cinema", "force_ratio", "map_duel", "symbols", "cinema_plate")
             or str(s.get("custom_engine_id") or sc.get("custom_engine_id") or "").strip().lower() in ("athar_cinema", "engine_athar_cinema")
@@ -4961,7 +5015,23 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         # Uniform YouTube broadcast loudness mastering (-14 LUFS, -1.5 dBTP, 160k stereo AAC) for BOTH Shorts & Long-Form!
         # Keeps Quran recitations 100% pure (no harsh EQ), while balancing level differences across chapters/scenes.
         master_af = "aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-14:TP=-1.5:LRA=11"
-        if len(segments_list) == 1:
+        if any("_spoken_by" in raw_scenes[r["idx"]] for r in rendered_scene_records):
+            # Cuts inside speech: the sound is one exact track, and each picture lasts exactly its frames.
+            track = work / "chapter_track.wav"
+            frames = exact_track([r["wav_p"] for r in rendered_scene_records], track)
+            concat_vid = work / "tam_scenes.txt"
+            concat_vid.write_text("\n".join(f"file '{fit_frames(p, n, work).resolve()}'" for p, n in zip(segments_list, frames)), encoding="utf-8")
+            run_cmd([
+                "ffmpeg", "-y",
+                "-f", "concat", "-safe", "0", "-i", str(concat_vid), "-i", str(track),
+                "-map", "0:v", "-map", "1:a",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", "24", "-pix_fmt", "yuv420p",
+                "-af", master_af,
+                "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+                "-movflags", "+faststart",
+                str(target_mp4),
+            ])
+        elif len(segments_list) == 1:
             run_cmd([
                 "ffmpeg", "-y",
                 "-i", str(segments_list[0]),
@@ -4995,11 +5065,14 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         cum_t = 0.0
         for c_idx, rec in enumerate(rendered_scene_records):
             raw_sc_obj = raw_scenes[rec["idx"]] if rec["idx"] < len(raw_scenes) and isinstance(raw_scenes[rec["idx"]], dict) else {}
+            if raw_sc_obj.get("_shot"):  # the same chapter goes on
+                cum_t += float(rec.get("dur_s") or 0.0)
+                continue
             ch_title = str(
                 raw_sc_obj.get("chapter_title_ar")
                 or raw_sc_obj.get("on_screen_title_ar")
                 or (rec.get("scene_spec") or {}).get("headline_ar")
-                or f"الفصل {c_idx + 1}"
+                or f"الفصل {raw_sc_obj.get('_chapter', c_idx) + 1}"
             ).strip()[:64]
             mm = int(cum_t) // 60
             ss_rem = int(cum_t) % 60
@@ -5096,7 +5169,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 print(f"[WARN] Dedicated FLUX thumbnail poster fallback to clean hero frame: {tf_err}")
 
     if not dedicated_thumb_bg_ok:
-        hero_idx_raw = sc.get("hero_scene_index")
+        hero_idx_raw = next((i for i in sorted(clean_hero_frames) if str(raw_scenes[i].get("_chapter")) == str(sc.get("hero_scene_index"))), None)
         chosen_hero_jpg: Path | None = None
         try:
             if hero_idx_raw is not None and int(hero_idx_raw) in clean_hero_frames:
@@ -5400,7 +5473,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         champion_cs_png = _build_4frame_contact_sheet_png(out_mp4, work / f"{ep_clean}_cinema_cs_0.png")
 
         story_context_lines = [f"العنوان: {str(episode.get('title_ar') or '').strip()}"]
-        for _si, _srec in enumerate(rendered_scene_records[:6], 1):
+        for _si, _srec in enumerate(rendered_scene_records if len(rendered_scene_records) <= 6 else records_at(rendered_scene_records, (0.12, 0.36, 0.62, 0.86)), 1):
             _sp = _srec.get("scene_spec") or {}
             _vo_snip = str(_sp.get("body_ar") or _sp.get("headline_ar") or "").strip()[:85]
             if _vo_snip:
@@ -5621,6 +5694,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     visual_contract = build_visual_contract(rendered_scene_records, raw_scenes, stock_attributions)
     qa_report["visual_contract"] = visual_contract
     qa_report["motion_director"] = motion_plan["report"]
+    qa_report["story_world"] = world_plan["report"]
+    qa_report["sound_design"] = sound_design
     qa_report["visual_plan"] = {"status": visual_plan["status"], "receipt": visual_plan["receipt"]}
     render_meta = {
         "visual_contract": visual_contract,

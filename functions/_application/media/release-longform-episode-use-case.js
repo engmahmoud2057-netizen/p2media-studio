@@ -16,6 +16,10 @@
  *       3) Opt-in channel flag (`character_bible_json.longform_daily.enabled === true`).
  */
 
+import { buildChannelVoiceDirective, pickChannelVoiceSamples, spokenDialectMismatchNote } from '../../_domain/media/spoken-dialect-policy.js';
+import { buildDynamicEngineMenuDirective, rotateEngineChoices } from '../../_domain/media/studio-engine-catalog.js';
+import { recallSoundDesign } from '../../_domain/media/sound-design-policy.js';
+import { writeLongformShotList } from './longform-shot-list-use-case.js';
 import {
   parseChannelMissionContract,
   buildChannelMissionDirective,
@@ -45,7 +49,9 @@ import {
   dropSpokenSubtitleCopies,
   nextRevisionBase,
   shouldYieldLongformStep,
+  longformReleaseKey,
 } from '../../_domain/media/longform-progress-policy.js';
+import { longformRunsOfDay } from './longform-daily-runs.js';
 import { requestContext } from '../../_studio-transport.js';
 import { loadRecent14DayTopicsAndVerses } from '../../_infrastructure/d1/repetition-repository.js';
 import { hydrateEnvConfig } from '../../_omega-env-config.js';
@@ -136,7 +142,7 @@ ${JSON.stringify({ title_ar, hook_ar, description_ar, pinned_comment_ar, chapter
 
 رجّعي اللي اتغيّر بس. أي فصل أو حقل مش مذكور هيفضل زي ما هو حرفياً. الفصل المعدّل يفضل من 95 إلى 150 كلمة في \`voiceover\`.
 JSON صالح فقط:
-{"title_ar": "لو اتغيّر", "hook_ar": "لو اتغيّر", "description_ar": "لو اتغيّر", "pinned_comment_ar": "لو اتغيّر", "chapters": [{"chapter": 3, "voiceover": "النص الجديد كامل", "flux_prompt_en": "لو اتغيّرت الصورة"}]}`;
+{"title_ar": "لو اتغيّر", "hook_ar": "لو اتغيّر", "description_ar": "لو اتغيّر", "pinned_comment_ar": "لو اتغيّر", "chapters": [{"chapter": 3, "voiceover": "النص الجديد كامل", "shots": "لو الرفض بسبب صورة أو صوت: قائمة لقطات الفصل كاملة بعد التصليح"}]}`;
 }
 
 const LONGFORM_POD_CRAFT_SPECS = Object.freeze([
@@ -184,7 +190,7 @@ function buildCompactAudiencePsychHintAr(psychBrief) {
 
 const REQUEST_CLOCK_MS = 104000;
 const REQUEST_CALL_LIMIT = 40;
-const PROGRESS_KEYS = ['mini_council', 'pitches_checkpoint', 'wave_2a_checkpoint', 'draft_checkpoint', 'revision_base', 'revision_round', 'carried_from'];
+const PROGRESS_KEYS = ['mini_council', 'pitches_checkpoint', 'wave_2a_checkpoint', 'script_checkpoint', 'draft_checkpoint', 'revision_base', 'revision_round', 'carried_from'];
 
 const TERMINAL_SHORT_SLOT_STATUSES = new Set(['COMPLETED', 'COMPLETED_REJECTED', 'OUTCOME_UNVERIFIED']);
 
@@ -218,7 +224,7 @@ export async function checkDailyShortsCompletedGate(db, channelId = 'tamanina_sp
       `studio-workday-release:${channelId}:${wdDate}:secondary`,
     ).all().catch(() => ({ results: [] })),
     db.prepare(
-      `SELECT COUNT(*) AS cnt FROM creator_episodes
+      `SELECT COUNT(*) AS cnt, SUM(publish_status IN ('rendering', 'qa_recheck_pending')) AS in_studio FROM creator_episodes
         WHERE channel_id = ?
           ${shortFmtSql}
           AND publish_status IN (
@@ -267,11 +273,12 @@ export async function checkDailyShortsCompletedGate(db, channelId = 'tamanina_sp
   if (hasActiveStudioLock) {
     return { ready: false, reason: 'ACTIVE_STUDIO_LOCK_FOR_SHORTS', ...summary };
   }
+  // The day's two Shorts are up. A spare one, or one held for a fix, is not a reason to keep the long episode waiting.
+  if (uploadedShortsToday >= 2 && !Number(pendingShortsRow?.in_studio || 0)) {
+    return { ready: true, reason: 'DAILY_SHORTS_BOTH_UPLOADED', ...summary };
+  }
   if (pendingShorts > 0) {
     return { ready: false, reason: 'SHORTS_STILL_IN_RENDER_OR_QA_QUEUE', ...summary };
-  }
-  if (uploadedShortsToday >= 2) {
-    return { ready: true, reason: 'DAILY_SHORTS_BOTH_UPLOADED', ...summary };
   }
   if (primaryTerminal && secondaryTerminal && uploadedShortsToday >= 1) {
     return { ready: true, reason: 'DAILY_SHORTS_TERMINAL_WITH_UPLOADED_OUTPUT', ...summary };
@@ -302,6 +309,7 @@ export async function runMiniLongformCouncil(env, {
   todaySiblings = [],
   priorNotes = [],
   engineMenuAr = '',
+  engineChoices = rotateEngineChoices(''),
   savedPitchesCheckpoint = null,
   onFailure = null,
   beforeCritic = async () => null,
@@ -335,7 +343,7 @@ ${siblingBlock}${notesBlock}
 المطلوب: اقتراح **3 أفكار حلقات طويلة (5–10 دقائق) مختلفة جذرياً عن بعضها — بحرية إبداعية كاملة 100%** في النوع والأسلوب والمحرك البصري واللهجة (مصري أو فصحى) بما يحقق هدف القناة الأساسي ويرفع ساعات المشاهدة و\`Suggested Videos\`.
 قواعد الحرية والجودة:
 1) **حرية مطلقة في نوع الحلقة (لا يوجد نوع مفروض!):** يمكنكم ابتكار أي شكل يخدم هدف القناة: قصة درامية/إنسانية عميقة، وثائقي تاريخي أو جغرافي، رحلة تفكر علمي/كوني، تحليل نفسي وإيماني، تدبر قرآني، استكشاف عادات ومعاملات حياتية، مقارنة فكرية، أو أي فورمات جديد تبتكرونه — **القيد الوحيد هو عدم التكرار وعدم «مطّ شورت قصير» أو كتابة وعظ إنشائي ممل!**
-2) **حرية مطلقة في المحرك البصري والأسلوب (لا يوجد محرك إجباري!):** اختاروا لكل فكرة المحرك الذي يخدمها فعلاً من سجل المحركات أو الاستوديو (\`engine_athar_cinema\` بمكونات Omni V3، أو \`engine_d_hybrid\`، أو \`stock\` 4K، أو \`flux_ai_scenic\`، أو \`modern_parallax_canvas\`، أو \`engine_c_motion_board\`، أو أي محرك مضاف للقناة — بشرط الحشمة التامة: صفر وجوه/رؤوس/حيوانات/موسيقى).
+2) **حرية مطلقة في المحرك البصري والأسلوب (لا يوجد محرك إجباري!):** اختاروا لكل فكرة المحرك الذي يخدمها فعلاً من سجل المحركات أو الاستوديو (${engineChoices.engines.map((id) => `\`${id}\``).join('، ')}، أو أي محرك مضاف للقناة — بشرط الحشمة التامة: صفر وجوه/رؤوس/حيوانات/موسيقى).
 3) كل فكرة من الـ 3 تكون في **عالم وأسلوب مختلف تماماً** وتملك قوساً سردياً طبيعياً من **${lfPolicy.chapters_min}–${lfPolicy.chapters_max} فصول** يجعل المشاهد يكمل حتى الدقيقة الأخيرة.
 
 أرجع JSON صالح فقط:
@@ -348,7 +356,7 @@ ${siblingBlock}${notesBlock}
       "why_longform_not_stretched_short_ar": "لماذا تستحق الفكرة 5–10 دقائق فعلاً دون ملل أو مطّ؟",
       "chapter_outline_ar": ["الفصل 1: ...", "الفصل 2: ...", "الفصل 3: ...", "الفصل 4: ...", "الفصل 5: ...", "الفصل 6: ..."],
       "visual_angle_ar": "الرؤية البصرية والإخراجية الحرة والمحرك/الأسلوب الأنسب لهذه الحلقة",
-      "recommended_engine": "اختر بحرية: engine_athar_cinema | engine_d_hybrid | flux_ai_scenic | stock | modern_parallax_canvas | engine_c_motion_board",
+      "recommended_engine": "اختر بحرية: ${engineChoices.engines.join(' | ')}",
       "inspired_by_longform_signal": "معرّف الإشارة أو أصلية 100%",
       "estimated_watch_hours_appeal_ar": "لماذا سيكمل المشاهد حتى الدقيقة الأخيرة؟"
     }
@@ -510,10 +518,8 @@ export async function releaseDailyLongformEpisode(rawEnv, {
   }
 
   const wdDate = String(workdayDate || cairoNow().date).slice(0, 10);
-  const releaseKey = `studio-longform-release:${channelId}:${wdDate}:daily`;
-  const existingClaim = await db.prepare(
-    `SELECT status, response_json, updated_at FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'studio_longform_release' LIMIT 1`
-  ).bind(releaseKey).first().catch(() => null);
+  const existingClaim = (await longformRunsOfDay(db, channelId, wdDate).catch(() => [])).at(-1) || null;
+  const releaseKey = existingClaim?.idempotency_key || longformReleaseKey(channelId, wdDate);
 
   let prior = extractJsonSafe(existingClaim?.response_json) || {};
   if (existingClaim?.status === 'COMPLETED' && prior.episode_id) {
@@ -613,7 +619,8 @@ export async function releaseDailyLongformEpisode(rawEnv, {
     const nextRev = isContentRevision ? (prevRevisions + 1) : prevRevisions;
     const nextAtt = prevAttempts + 1;
     const terminal = nextRev >= MAX_REVISIONS || nextAtt >= PERSISTENT_TRANSIENT_MAX_ATTEMPTS;
-    Object.assign(progress, statePatch);
+    // A rejected text takes its shot list with it; a model that did not answer takes nothing.
+    Object.assign(progress, isContentRevision ? { script_checkpoint: null } : {}, statePatch);
     await storeProgress(terminal ? 'COMPLETED_REJECTED' : 'RETRYABLE_ERROR', {
       revision_attempts: nextRev,
       code: reasonCode,
@@ -666,7 +673,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       audiencePsychBrief,
     ] = await Promise.all([
       loadRecent14DayTopicsAndVerses(db, channelId),
-      db.prepare(`SELECT title_ar, script_json FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 15`).bind(channelId).all().catch(() => ({ results: [] })),
+      db.prepare(`SELECT title_ar, script_json, qa_report_json, avg_pct_viewed FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 15`).bind(channelId).all().catch(() => ({ results: [] })),
       db.prepare(`SELECT id, title_ar, hook_ar, script_json FROM creator_episodes WHERE channel_id = ? AND substr(created_at, 1, 10) = ?`).bind(channelId, wdDate).all().catch(() => ({ results: [] })),
       db.prepare(
         `SELECT json_extract(script_json, '$.scheduled_publish_at') AS sched_utc
@@ -749,7 +756,9 @@ export async function releaseDailyLongformEpisode(rawEnv, {
     ].filter(Boolean).join('\n').slice(0, 2600);
 
     const missionContract = parseChannelMissionContract(chRow);
-    const missionDirectiveAr = buildChannelMissionDirective(missionContract);
+    const voiceSamples = pickChannelVoiceSamples((recentEpsRes?.results || []).map((r) => ({ script: extractJsonSafe(r.script_json) || {} })));
+    const missionDirectiveAr = [buildChannelMissionDirective(missionContract), buildChannelVoiceDirective(missionContract.dialect, voiceSamples)].filter(Boolean).join('\n');
+    const engineChoices = rotateEngineChoices(wdDate);
     const activeRadarBrief = marwanLongformBrief || marwanBrief;
     const unifiedContract = buildUnifiedVisualVoiceContractDirective({
       marwanBrief: activeRadarBrief,
@@ -772,6 +781,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
         chRow,
         lfPolicy,
         missionDirectiveAr,
+        engineChoices,
         marwanLongformBrief,
         marwanShortBrief: marwanBrief,
         salmaBrief,
@@ -867,7 +877,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       `• الموضوع والزاوية الوثائقية: ${winningPitch.topic_ar}`,
       `• الافتتاحية المخططة (Hook): ${winningPitch.hook_ar}`,
       `• هيكل الفصول المقترح (${(winningPitch.chapter_outline_ar || []).length} فصول): ${(winningPitch.chapter_outline_ar || []).join(' ← ')}`,
-      winningPitch.visual_angle_ar ? `• الرؤية البصرية للمحرك (${winningPitch.recommended_engine || lfPolicy.preferred_engine}): ${winningPitch.visual_angle_ar}` : '',
+      winningPitch.visual_angle_ar ? `• الرؤية البصرية للمحرك (${winningPitch.recommended_engine || (lfPolicy.preferred_engine || 'engine_d_hybrid')}): ${winningPitch.visual_angle_ar}` : '',
       miniCouncil.khalid_summary_ar ? `• حكم خالد (AGT-14): ${miniCouncil.khalid_summary_ar}` : '',
       (miniCouncil.required_structural_fixes_ar || []).length
         ? `• تعديلات خالد الإلزامية في الكتابة والإخراج:\n  - ${miniCouncil.required_structural_fixes_ar.join('\n  - ')}`
@@ -908,8 +918,11 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       const collision = prior.carried_from ? findCollision(finalEp, finalEp.script.topic_ar, finalEp.script.surah_ayah_ref) : '';
       if (collision) return await dropIdea(collision);
     } else {
-      let draft = null;
-      if (progress.revision_base) {
+      const saveScript = (text, corrections) => checkpoint({ wave_2a_checkpoint: null, script_checkpoint: { draft: text, genModelUsed, corrections } });
+      let draft = progress.script_checkpoint?.draft || null;
+      if (draft) {
+        genModelUsed = String(progress.script_checkpoint.genModelUsed || 'script_resumed');
+      } else if (progress.revision_base) {
         const base = progress.revision_base;
         const revisionRes = await callGeminiCreator(env, buildTargetedRevisionPrompt({ chRow, missionDirectiveAr, base }), {
           ...(fetchImpl ? { fetchImpl } : {}),
@@ -970,9 +983,7 @@ ${podCraft.directive_ar}
 *(ستُكتب فصول النصف الثاني ${wavePlan.act1_count + 1} إلى ${wavePlan.total_chapters} في الموجة التالية 2B تلقائياً بنفس الصوت والهوية لضمان أعلى عمق وسرعة بدون قص!)*
 قواعد الموجة الأولى (2A):
 1) اكتبي **${wavePlan.act1_count} فصول سردية عميقة في \`scenes\`**؛ كل فصل يمثّل دقيقة تقريباً (**95 إلى 150 كلمة عربية غنية ومشوّقة في \`voiceover\`**).
-2) لكل فصل ضع \`"chapter_title_ar"\` جذاب (2–5 كلمات لبناء فصول يوتيوب \`00:00\` تلقائياً)، ووجّه البصريات بحرية 100% (اختيار حر للمحرك: \`engine_athar_cinema\` بمكونات Omni V3 أو \`engine_d_hybrid\` أو \`stock\` أو \`flux_ai_scenic\` أو \`modern_parallax_canvas\` أو \`engine_c_motion_board\` — بدون أي محرك أو صوت أو لون مفروض!):
-   - إن اخترت **«أثَر-أومني V3»** لفصل فمرّر \`"sub_shots"\` (2 لقطات/فصل) وركّب بحرية \`cinema_plate\` / \`map_duel\` / \`force_ratio\` / \`symbols\`؛ وإن اخترت محركاً آخر فمرّر \`stock_query_en\` أو \`flux_prompt_en\` أو \`custom_scene_html\` بحرية.
-   - ترجمة الشاشة بتتكتب تلقائياً من \`voiceover\`، فماتكرريهاش؛ ضيفي \`on_screen_subtitle_ar\` بس لو عايزة نص مختلف عن المنطوق.
+2) لكل فصل ضع \`"chapter_title_ar"\` جذاب (2–5 كلمات لبناء فصول يوتيوب \`00:00\` تلقائياً). الصور والأصوات ليها خطوة لوحدها بعد ما الكلام يخلص (قائمة اللقطات)، فاكتبي كلام يتشاف: أماكن وأشياء وأفعال بتحصل قدام العين. ترجمة الشاشة بتتكتب تلقائياً من \`voiceover\`، فماتكرريهاش؛ ضيفي \`on_screen_subtitle_ar\` بس لو عايزة نص مختلف عن المنطوق.
 3) التزم بضوابط الشرع والدقة التاريخية: صفر موسيقى (\`music_allowed: false\`)، صفر أحاديث ضعيفة، وفي القصص التاريخية والسيرة التزم بالثابت في المصادر الموثوقة ولا تخترع أعماراً أو تواريخ رقمية غير مؤكدة. في \`REFLECTION_ONLY\` اترك \`surah_ayah_ref: null\` بدون كتابة آيات في \`voiceover\` (أو في \`AYAH_ANCHORED\` اجعل فصل الآية \`is_quran_recitation: true, voiceover: "", reciter_edition: "ar.alafasy"\` برقم \`سورة:آية\` دقيق).
 4) غلاف يوتيوب عريض 16:9 (\`1280x720\`) عالي الـ CTR في \`thumbnail_flux_prompt_en\` + \`thumbnail_hook_ar\` (2–4 كلمات خاطفة) + هاشتاجات بحثية قوية **بدون \`#shorts\`**.
 
@@ -980,6 +991,7 @@ ${podCraft.directive_ar}
 {
   "format": "long",
   "dialect": "egyptian | fusha",
+  "dialect_reason_ar": "لو اخترتوا فصحى: السبب، وإلا فاضي",
   "topic_ar": "${winningPitch.topic_ar.replace(/"/g, '')}",
   "release_decision": "APPROVE",
   "title_ar": "عنوان فضولي عميق عالي الـ CTR أقل من 68 حرف",
@@ -992,7 +1004,7 @@ ${podCraft.directive_ar}
   },
   "sharia_review": {"passed": true, "notes_ar": "مراجعة المصادر والضوابط الشرعية"},
   "script": {
-    "production_engine": "${winningPitch.recommended_engine || 'اختر بحرية من سجل المحركات أو engine_d_hybrid / stock / flux_ai_scenic / engine_athar_cinema'}",
+    "production_engine": "${winningPitch.recommended_engine || engineChoices.engines.join(' / ')}",
     "series_brand_ar": "اسم سلسلة اختياري أو اسم القناة (≤24 حرف)",
     "dialect": "egyptian | fusha",
     "voice_name": "اسم الصوت المختار بحرية من أصوات Gemini الـ 30 حسب روح الحلقة",
@@ -1015,17 +1027,10 @@ ${podCraft.directive_ar}
       {
         "scene_role": "chapter_1_hook",
         "chapter_title_ar": "عنوان الفصل الأول",
-        "visual_source": "اختر بحرية: athar_cinema | stock | flux | motion_director | motion_board",
-        "custom_engine_id": "اختياري — معرّف أي محرك من studio/engines/ أو اتركه فارغاً",
         "voice_name": "نفس الصوت المختار بحرية أعلاه",
         "locked_voice": "نفس الصوت المختار بحرية أعلاه",
         "voice_acting_style_en": "Performance note for this chapter",
-        "ambient_sound": "صوت بيئة طبيعي مطابق لمكان الفصل بدون موسيقى (مثل none | room_tone | courtyard_air | desert_breeze | night_crickets | water_stream | quiet_street | tea_cafe_quiet | rain | wind | fireplace | footsteps_walk)",
-        "foley_cue": "مؤثر انتقال/فولي طبيعي لحظي اختياري (none | air_whoosh | breath_swell | paper_flip | tea_pour | footstep_step | door_soft | wood_knock | water_drop | heartbeat_soft | match_light)",
-        "sound_query_en": "اختياري: وصف إنجليزي لصوت طبيعي CC0 خالٍ من الموسيقى",
         "on_screen_title_ar": "عنوان الفصل الأول",
-        "flux_prompt_en": "الصورة اللي بتخدم معنى الفصل ده بالذات (أو motion_brief_ar لو مشهد موشن)",
-        "stock_query_en": "3 إلى 6 كلمات إنجليزي لنفس الشيء والمكان والوقت",
         "voiceover": "نص سردي غني من 95 إلى 150 كلمة لهذا الفصل..."
       }
     ]
@@ -1069,9 +1074,10 @@ ${podCraft.directive_ar}
           const continuity = extractLongformSagaContinuity(wave2a.script.scenes);
           const lockedVoice = String(wave2a.script?.voice_name || 'Charon').trim();
           const lockedDialect = String(wave2a.script?.dialect || wave2a.dialect || 'egyptian').trim();
-          const lockedEngine = String(wave2a.script?.production_engine || winningPitch.recommended_engine || lfPolicy.preferred_engine).trim();
+          const lockedEngine = String(wave2a.script?.production_engine || winningPitch.recommended_engine || (lfPolicy.preferred_engine || 'engine_d_hybrid')).trim();
           const prompt2b = `${IMMUTABLE_HARD_RED_LINES_AR}
 أنت نور الكاتبة (AGT-04) + مالك المخرج السينمائي (AGT-15) لقناة «${chRow.name}».
+${buildChannelVoiceDirective(lockedDialect, voiceSamples)}
 هذه هي **الموجة الثانية والأخيرة (2B)** لاستكمال نفس الحلقة الطويلة بدون أي تكرار للفصول السابقة:
 • العنوان المثبّت: «${wave2a.title_ar}»
 • الموضوع: ${wave2a.topic_ar || winningPitch.topic_ar}
@@ -1083,7 +1089,7 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
 
 قواعد الموجة الثانية (2B):
 1) اكتبي **${wavePlan.act2_count} فصول سردية عميقة في \`scenes\`**؛ كل فصل **95 إلى 150 كلمة عربية** متصلة عضوياً بما قبله وتُغلق الحلقة بخاتمة مؤثرة غير وعظية (بدون قفز أو تلخيص سريع).
-2) حافظي على نفس الصوت (\`${lockedVoice}\`) ونفس المحرك والأسلوب البصري (ولكل فصل \`chapter_title_ar\` و\`visual_source\` و\`sub_shots\` أو \`flux_prompt_en\`/\`stock_query_en\` بحرية مع الالتزام الكامل بالحشمة: صفر وجوه/رؤوس/حيوانات/موسيقى). ترجمة الشاشة بتتكتب تلقائياً من \`voiceover\`، فماتكرريهاش؛ ضيفي \`on_screen_subtitle_ar\` بس لو عايزة نص مختلف عن المنطوق.
+2) حافظي على نفس الصوت (\`${lockedVoice}\`) ولكل فصل \`chapter_title_ar\`. الصور والأصوات ليها خطوة لوحدها بعد الكلام. ترجمة الشاشة بتتكتب تلقائياً من \`voiceover\`، فماتكرريهاش؛ ضيفي \`on_screen_subtitle_ar\` بس لو عايزة نص مختلف عن المنطوق.
 3) الدقة التاريخية والشرعية: التزمي بالثابت في المصادر الموثوقة ولا تخترعي أعماراً أو تواريخ رقمية غير مؤكدة؛ وفي \`REFLECTION_ONLY\` لا تكتبي آيات داخل \`voiceover\`.
 
 أرجع JSON صالح فقط بهذا الشكل:
@@ -1092,16 +1098,10 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
     {
       "scene_role": "chapter_${wavePlan.act1_count + 1}",
       "chapter_title_ar": "عنوان الفصل التالي",
-      "visual_source": "athar_cinema | stock | flux | motion_director | motion_board",
       "voice_name": "${lockedVoice}",
       "locked_voice": "${lockedVoice}",
       "voice_acting_style_en": "Performance direction matching Act I",
-      "ambient_sound": "اختر مفتاحاً واحداً فقط (بدون جمل طويلة): none | room_tone | courtyard_air | desert_breeze | night_crickets | water_stream | quiet_street | tea_cafe_quiet | rain | wind | fireplace | footsteps_walk | dawn_birds",
-      "foley_cue": "اختر مفتاحاً واحداً فقط (بدون جمل طويلة): none | air_whoosh | breath_swell | paper_flip | tea_pour | footstep_step | door_soft | wood_knock | water_drop | heartbeat_soft | cloth_rustle | match_light",
-      "sound_query_en": "",
       "on_screen_title_ar": "عنوان الفصل",
-      "flux_prompt_en": "الصورة اللي بتخدم معنى الفصل ده بالذات (أو motion_brief_ar لو مشهد موشن)",
-      "stock_query_en": "3 إلى 6 كلمات إنجليزي لنفس الشيء والمكان والوقت",
       "voiceover": "نص سردي غني من 95 إلى 150 كلمة يكمل القصة حتى الخاتمة..."
     }
   ]
@@ -1155,7 +1155,41 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
         });
       }
 
-      const blob = `${draft.title_ar} ${draft.hook_ar || ''} ${draft.description_ar || ''} ${JSON.stringify(scenes)}`;
+      // Asked once: the team chose Egyptian but the narration came back formal. It never blocks an episode twice.
+      const dialectNote = progress.revision_round ? null : spokenDialectMismatchNote(draft);
+      if (dialectNote) return await reviseDraft('SPOKEN_DIALECT_MISMATCH', draft, [dialectNote], dialectNote);
+      const checked = await validateDraft(channelId, draft, parseValidSurahAyahRef);
+      if (checked.error) {
+        const note = `اضبط ضابط الآيات بدقة (${checked.error}): إما REFLECTION_ONLY بدون أي آية، أو AYAH_ANCHORED بتلاوة بشرية معتمدة.`;
+        return await reviseDraft(checked.error, draft, [note], note);
+      }
+
+      const selectedTopic = String(draft.topic_ar || winningPitch.topic_ar || draft.title_ar).trim();
+      const collision = findCollision(draft, selectedTopic, checked.ref);
+      if (collision) return await dropIdea(collision);
+
+      // Step 2C — every chapter of the accepted text becomes a list of shots with its own sounds.
+      const shotList = await writeLongformShotList({
+        env, db, fetchImpl, channelId, chRow, draft, onFailure,
+        corrections: Number(progress.script_checkpoint?.corrections || 0),
+        sources: engineChoices.sources,
+        engineMenuAr: buildDynamicEngineMenuDirective({ channelId, format: 'long', channelBible: chRow }),
+        soundMemoryAr: recallSoundDesign(recentEpsRes?.results),
+        pause: async () => {
+          if (stepsDone && !progress.script_checkpoint) await saveScript(draft, 0);
+          return yieldIfShort();
+        },
+        save: async (withShots, corrections) => {
+          stepsDone += 1;
+          await saveScript(withShots, corrections);
+        },
+      });
+      if (shotList.paused) return shotList.paused;
+      if (shotList.failed) return await deferLongform('LLM_CALL_FAILED_SHOT_LIST');
+      draft = shotList.draft;
+      const chaptersOnOnePicture = shotList.chaptersLeft;
+
+      const blob = `${draft.title_ar} ${draft.hook_ar || ''} ${draft.description_ar || ''} ${JSON.stringify(draft.script.scenes)}`;
       if (detectCrossChannelContamination(channelId, blob)?.contaminated) {
         return await deferLongform('CROSS_CHANNEL_CONTAMINATION_BLOCKED', {
           isContentRevision: true,
@@ -1168,15 +1202,6 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
         const note = `التزم بضابط الحشمة الشرعية الكامل في كل الأوصاف البصرية. الألفاظ المرفوضة: ${(modesty.matched_terms || []).join('، ')}`;
         return await reviseDraft('POLICY_RELIGIOUS_MODESTY_GUARD', draft, [note], note);
       }
-      const checked = await validateDraft(channelId, draft, parseValidSurahAyahRef);
-      if (checked.error) {
-        const note = `اضبط ضابط الآيات بدقة (${checked.error}): إما REFLECTION_ONLY بدون أي آية، أو AYAH_ANCHORED بتلاوة بشرية معتمدة.`;
-        return await reviseDraft(checked.error, draft, [note], note);
-      }
-
-      const selectedTopic = String(draft.topic_ar || winningPitch.topic_ar || draft.title_ar).trim();
-      const collision = findCollision(draft, selectedTopic, checked.ref);
-      if (collision) return await dropIdea(collision);
 
       const draftedLongTags = Array.isArray(draft.seo?.youtube_tags) ? draft.seo.youtube_tags.filter(Boolean) : [];
       const seoRaw = extractAgt08SeoPackage([], {
@@ -1221,8 +1246,8 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
           ...draft.script,
           ...(Object.keys(normPal).length ? { palette: normPal } : {}),
           topic_ar: selectedTopic,
-          production_engine: draft.script.production_engine || winningPitch.recommended_engine || lfPolicy.preferred_engine,
-          visual_engine: draft.script.visual_engine || draft.script.production_engine || winningPitch.recommended_engine || lfPolicy.preferred_engine,
+          production_engine: draft.script.production_engine || winningPitch.recommended_engine || (lfPolicy.preferred_engine || 'engine_d_hybrid'),
+          visual_engine: draft.script.visual_engine || draft.script.production_engine || winningPitch.recommended_engine || (lfPolicy.preferred_engine || 'engine_d_hybrid'),
           pinned_comment_ar: String(draft.pinned_comment_ar || 'شاركنا رأيك في التعليقات، وصلِّ على النبي ﷺ 🤍').trim(),
           scheduled_publish_at: pubSchedule?.scheduled_publish_at_utc || null,
           scheduled_publish_at_cairo: pubSchedule?.scheduled_publish_at_cairo || null,
@@ -1232,6 +1257,7 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
           requires_gpu: false,
           verse_mode: checked.mode,
           surah_ayah_ref: checked.ref,
+          ...(chaptersOnOnePicture.length ? { chapters_on_one_picture: chaptersOnOnePicture } : {}),
         },
       };
 
@@ -1258,7 +1284,7 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
       }
 
       // Saved before Hajar's review, so an interrupted review resumes on this exact draft.
-      await checkpoint({ wave_2a_checkpoint: null, revision_base: null, draft_checkpoint: { finalEp, seoFinal, ypp, totalWords, genModelUsed } });
+      await checkpoint({ wave_2a_checkpoint: null, script_checkpoint: null, revision_base: null, draft_checkpoint: { finalEp, seoFinal, ypp, totalWords, genModelUsed } });
       const paused = await yieldIfShort();
       if (paused) return paused;
     }
@@ -1390,6 +1416,7 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
       episode_id: epId,
       title_ar: finalEp.title_ar,
       chapters_count: finalEp.script.scenes.length,
+      shots_count: finalEp.script.scenes.reduce((n, scene) => n + Math.max(1, scene?.shots?.length || 0), 0),
       total_words: totalWords,
       publish_status: 'ypp_approved_ready_to_render',
       ypp_score: ypp.score,

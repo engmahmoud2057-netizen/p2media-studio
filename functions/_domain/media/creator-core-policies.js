@@ -529,6 +529,9 @@ export const MODEST_HIJAB_QUALIFIER_RE = /\b(?:hijab|hijabi|niqab|abaya|headscar
  * - BLOCKS ONLY immodest imagery or uncovered women/girls (showing hair, immodest attire, or unqualified
  *   female prompts that default to uncovered hair on stock/AI generators).
  */
+/** A chapter and the shots that film it: every picture is read by the same rule. */
+const withShots = (scene) => [scene, ...(Array.isArray(scene?.shots) ? scene.shots : [])];
+
 export function detectReligiousModestyViolation(payload = {}, { channelId = '' } = {}) {
   const effectiveChannel = String(channelId || payload?.channel_id || '').trim().toLowerCase();
   if (effectiveChannel && effectiveChannel !== 'tamanina_space') {
@@ -550,8 +553,8 @@ export function detectReligiousModestyViolation(payload = {}, { channelId = '' }
         payload?.director_shot?.physical_action,
         payload?.director_shot?.pose,
         payload?.director_shot?.expression,
-        ...(Array.isArray(payload?.scenes) ? payload.scenes.flatMap((s) => [s?.scene_image_prompt_en, s?.image_prompt, s?.visual_prompt, s?.video_query, s?.stock_query_en, s?.flux_prompt_en]) : []),
-        ...(Array.isArray(payload?.script?.scenes) ? payload.script.scenes.flatMap((s) => [s?.scene_image_prompt_en, s?.image_prompt, s?.visual_prompt, s?.video_query, s?.stock_query_en, s?.flux_prompt_en]) : []),
+        ...(Array.isArray(payload?.scenes) ? payload.scenes.flatMap(withShots).flatMap((s) => [s?.scene_image_prompt_en, s?.image_prompt, s?.visual_prompt, s?.video_query, s?.stock_query_en, s?.flux_prompt_en]) : []),
+        ...(Array.isArray(payload?.script?.scenes) ? payload.script.scenes.flatMap(withShots).flatMap((s) => [s?.scene_image_prompt_en, s?.image_prompt, s?.visual_prompt, s?.video_query, s?.stock_query_en, s?.flux_prompt_en]) : []),
       ];
   const combinedRaw = fields.filter(Boolean).map((v) => String(v)).join(' | ');
   if (!combinedRaw.trim()) return { blocked: false, code: null, matched_terms: [] };

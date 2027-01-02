@@ -25,7 +25,7 @@ import {
   EMERGENCY_PAID_SANDBASE_MODEL,
 } from '../functions/_omega-paid-emergency.js';
 import { claimStudioEpisode } from '../functions/_studio-atomic-claim.js';
-import { makeChapterText } from './helpers/longform_chapters.mjs';
+import { makeChapterText, isShotListPrompt, shotListReply } from './helpers/longform_chapters.mjs';
 
 function makeSqliteD1() {
   const sql = new DatabaseSync(':memory:');
@@ -137,6 +137,13 @@ test('Saga v2 E2E: Wave 2A checkpoints cleanly in D1 on Stage 2B outage and resu
       const promptText = (body.messages || []).map((m) => String(m.content || '')).join('\n');
       const model = body.model || sbModel;
 
+      if (isShotListPrompt(promptText)) {
+        return Response.json({
+          id: 'sb-shots', model,
+          choices: [{ message: { content: JSON.stringify(shotListReply(promptText)) } }],
+          usage: { prompt_tokens: 200, completion_tokens: 200, total_tokens: 400, cost: 0, cost_usd: 0 },
+        });
+      }
       if (promptText.includes('revision_items مصفوفة') || promptText.includes('راجعي JSON الحلقة الحالية فقط')) {
         stageHits.hajar += 1;
         return Response.json({
@@ -191,7 +198,7 @@ test('Saga v2 E2E: Wave 2A checkpoints cleanly in D1 on Stage 2B outage and resu
         return Response.json({
           id: `sb-2a-${stageHits.wave2a}`, model,
           choices: [{ message: { content: JSON.stringify({
-            format: 'long', dialect: 'egyptian',
+            format: 'long', dialect: 'fusha',
             topic_ar: 'قصة أبي بصير وثبات الوفاء بالعهد في صلح الحديبية',
             release_decision: 'APPROVE',
             title_ar: 'الهروب اللي غيّر شروط صلح الحديبية',
@@ -201,7 +208,7 @@ test('Saga v2 E2E: Wave 2A checkpoints cleanly in D1 on Stage 2B outage and resu
             seo: { youtube_tags: ['صلح الحديبية', 'السيرة النبوية', 'أبو بصير', 'الوفاء بالعهد', 'مساحة طمأنينة', 'وثائقي إسلامي'], youtube_hashtags: ['#السيرة_النبوية', '#صلح_الحديبية', '#مساحة_طمأنينة'] },
             sharia_review: { passed: true, notes_ar: 'مراجعة شرعية سليمة.' },
             script: {
-              production_engine: 'engine_athar_cinema', dialect: 'egyptian', voice_name: 'Charon',
+              production_engine: 'engine_athar_cinema', dialect: 'fusha', voice_name: 'Charon',
               voice_acting_style_en: 'Calm documentary storyteller', font_family: 'Amiri',
               palette: { bg: '#0E1726', accent: '#E2B06B', text: '#F5F2EA' },
               thumbnail_style: 'cinematic_minimal', thumbnail_hook_ar: 'الشرط اللي انقلب',

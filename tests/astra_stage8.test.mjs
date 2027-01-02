@@ -50,7 +50,7 @@ for(const [a,[route]] of Object.entries(actions))test('Stage8 '+a+' authenticate
    assert.equal(data.action,a);
    assert.equal(data.channel_id,id);
    return Response.json({ok:true,id:'reply',channel:{id},remediated_count:1,released:[{ok:true,episode_id:'ep'}],rescue:{ok:true,mutated:true},ypp_report:{score:87},
-   status:({toggle_autopilot:'autopilot_updated',add_channel:'channel_created',update_character_bible:'character_bible_locked',audit_ypp:'ypp_audited',transition_state:'state_transitioned'})[a]});
+   status:({toggle_autopilot:'autopilot_updated',add_channel:'channel_created',update_character_bible:'character_bible_locked',audit_ypp:'ypp_audited',transition_state:'state_transitioned',remake_daily_long:'LONG_EPISODE_REMAKE_OPENED'})[a]});
  };
  assert.equal((await command(req(route,x,false),env,next)).status,401);
  assert.equal((await command(req(route,x),{...env,P2MEDIA_FF_R003_UI_COMMANDS_V2:false},next)).status,403);

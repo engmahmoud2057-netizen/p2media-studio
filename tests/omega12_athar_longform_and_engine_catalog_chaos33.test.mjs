@@ -27,6 +27,7 @@ import { maybeDispatchLateStudioRender } from '../functions/_application/institu
 import { clipLongEpisodeToShorts } from '../functions/_application/media/remediation-and-analytics-use-cases.js';
 import { postJanaFirstCommentsForPublicEpisodes } from '../functions/_application/analytics/competitor-scout-use-cases.js';
 import { cairoNow } from '../functions/_creator-core.js';
+import { isShotListPrompt, shotListReply } from './helpers/longform_chapters.mjs';
 
 function makeMemoryD1() {
   const sql = new DatabaseSync(':memory:');
@@ -167,6 +168,13 @@ test('Chaos #33.3: End-to-End 6-Chapter 5–10m Long-Form Release (`longform_dai
     if (u === sbChatUrl) {
       sbCalls += 1;
       const prompt = JSON.parse(init.body).messages.at(-1).content;
+      if (isShotListPrompt(prompt)) {
+        return Response.json({
+          id: 'sb-shots', model: sbModel,
+          choices: [{ message: { content: JSON.stringify(shotListReply(prompt)) } }],
+          usage: { prompt_tokens: 200, completion_tokens: 200, total_tokens: 400, cost: 0, cost_usd: 0 },
+        });
+      }
       if (prompt.includes('revision_items مصفوفة') || prompt.includes('راجعي JSON الحلقة الحالية فقط')) {
         return Response.json({
           id: `sb-lf-rev-${sbCalls}`,
@@ -528,6 +536,26 @@ test('Chaos #33.4: Strict Shorts-First Render Dispatch Priority — Shorts alway
     assert.equal(d3.dispatched, true);
     assert.equal(d3.episode_id, 'EP-LONG-EARLY');
     assert.equal(dispatchedPayloads[1]?.inputs?.format, 'long');
+
+    // 4) One long episode a day, and one more for each run the Founder asked for.
+    sql.prepare(`UPDATE creator_episodes SET publish_status = 'youtube_upload_scheduled', youtube_video_id = 'LONGYTID001', created_at = ? WHERE id = 'EP-LONG-EARLY'`).run(`${today}T07:00:00Z`);
+    sql.prepare(`INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, created_at, updated_at) VALUES ('EP-LONG-AGAIN', 'tamanina_space', 'long', 'طويلة 2', 'هوك', 'وصف', '{}', '{}', '{}', 'ypp_approved_ready_to_render', ?, ?)`)
+      .run(`${today}T16:00:00Z`, `${today}T16:00:00Z`);
+    const dispatch = () => sql.exec("DELETE FROM studio_ops") || maybeDispatchLateStudioRender(env, { channelId: 'tamanina_space', cairo: { date: today, hhmm: '18:00' }, fetchImpl: mockGhFetch });
+    const run = (suffix) => sql.prepare("INSERT INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at) VALUES (?, 'studio_longform_release', 'tamanina_space', 'c', 'COMPLETED', '{}', '1', '1')")
+      .run(`studio-longform-release:tamanina_space:${today}:daily${suffix}`);
+    run('');
+    assert.equal((await dispatch()).reason, 'WINDOW_DAILY_TARGET_MET');
+    run(':r1');
+    assert.deepEqual(await dispatch().then((r) => [r.reason, r.episode_id]), ['DISPATCHED_EARLY_STUDIO_RENDER', 'EP-LONG-AGAIN']);
+
+    // 5) The day's two Shorts are up: a spare third one, ready or held, does not keep the long episode waiting.
+    sql.prepare(`INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, created_at, updated_at) VALUES ('EP-SHORT-3', 'tamanina_space', 'short', 'شورت 3', 'هوك', 'وصف', '{}', '{}', '{}', 'ypp_approved_ready_to_render', ?, ?)`)
+      .run(`${today}T09:00:00Z`, `${today}T09:00:00Z`);
+    assert.deepEqual(await dispatch().then((r) => [r.reason, r.episode_id]), ['DISPATCHED_EARLY_STUDIO_RENDER', 'EP-LONG-AGAIN']);
+    sql.prepare("UPDATE creator_episodes SET publish_status = 'qa_blocked_needs_fix' WHERE id = 'EP-SHORT-3'").run();
+    assert.deepEqual(await dispatch().then((r) => [r.reason, r.episode_id]), ['DISPATCHED_EARLY_STUDIO_RENDER', 'EP-LONG-AGAIN']);
+    assert.equal((await checkDailyShortsCompletedGate(DB, 'tamanina_space', today)).ready, true);
   } finally {
     sql.close();
   }
@@ -706,6 +734,13 @@ test('Chaos #33.7: Long-Form Full 12-Layer OMEGA + All Employee Craft + Competit
     if (u === sbChatUrl) {
       sbCalls += 1;
       const prompt = JSON.parse(init.body).messages.at(-1).content;
+      if (isShotListPrompt(prompt)) {
+        return Response.json({
+          id: 'sb-shots', model: sbModel,
+          choices: [{ message: { content: JSON.stringify(shotListReply(prompt)) } }],
+          usage: { prompt_tokens: 200, completion_tokens: 200, total_tokens: 400, cost: 0, cost_usd: 0 },
+        });
+      }
       if (prompt.includes('revision_items مصفوفة') || prompt.includes('راجعي JSON الحلقة الحالية فقط')) {
         return Response.json({
           id: `sb-lf37-rev-${sbCalls}`,

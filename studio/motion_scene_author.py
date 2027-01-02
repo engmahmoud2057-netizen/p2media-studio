@@ -179,7 +179,7 @@ def author_motion_scenes(
         missing = [i for i in batch if i not in drafts]
         if missing:
             written = call(AUTHOR_PROMPT.format(grammar=grammar, living_rule=living_rule, identity=json.dumps(identity, ensure_ascii=False),
-                                                scenes=json.dumps([brief(i) for i in missing], ensure_ascii=False)), temperature=0.9)
+                                                scenes=json.dumps([brief(i) for i in missing], ensure_ascii=False)), temperature=0.9, written_for=channel_id)
             drafts.update({i: written[f"scene_{i}"].get("motion_scene") for i in missing if f"scene_{i}" in written})
         if not drafts:
             result["report"] += [{"scene": i + 1, "status": "NOT_WRITTEN"} for i in batch]

@@ -177,7 +177,7 @@ export async function releaseFastTrackZeroOutputEpisode(rawEnv, {
       db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 12').bind(channelId).all().catch(() => ({ results: [] })),
       loadRecent14DayTopicsAndVerses(db, channelId, targetDate, { forEpisodeRelease: true }),
       db.prepare(
-        `SELECT script_json FROM creator_episodes
+        `SELECT title_ar, script_json, qa_report_json, avg_pct_viewed FROM creator_episodes
           WHERE channel_id = ? AND publish_status NOT IN ('cancelled','qa_exhausted_escalated')
             AND json_valid(script_json)
           ORDER BY created_at DESC LIMIT 3`
@@ -540,7 +540,7 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
       db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 15').bind(channelId).all().catch(() => ({ results: [] })),
       loadRecent14DayTopicsAndVerses(db, channelId, targetDate, { forEpisodeRelease: true }),
       db.prepare(
-        `SELECT script_json FROM creator_episodes
+        `SELECT title_ar, script_json, qa_report_json, avg_pct_viewed FROM creator_episodes
           WHERE channel_id = ? AND publish_status NOT IN ('cancelled','qa_exhausted_escalated')
             AND json_valid(script_json)
           ORDER BY created_at DESC LIMIT 3`

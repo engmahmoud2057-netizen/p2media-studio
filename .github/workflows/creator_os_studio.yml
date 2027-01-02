@@ -226,6 +226,7 @@ jobs:
         env:
           P2MEDIA_STUDIO_RUNTIME: production
           CINEMA_LAB_PRODUCTION_ENABLED: '1'
+          STORY_WORLD_ENABLED: '1'
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEY_BACKUP: ${{ secrets.GEMINI_API_KEY_BACKUP }}
           GEMINI_API_KEY_BACKUP_2: ${{ secrets.GEMINI_API_KEY_BACKUP_2 }}

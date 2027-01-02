@@ -11,7 +11,8 @@ test('Fix #1: Hajar reviewStudioDraft forbids cosmetic REVISE on internal JSON l
   assert.ok(src.includes('المشهد صحيح يُبقى كما هو'), 'Must forbid adding no-op confirmatory notes to revision_items');
 
   const lfSrc = fs.readFileSync(path.resolve('functions/_application/media/release-longform-episode-use-case.js'), 'utf8');
-  assert.ok(lfSrc.includes('اختر مفتاحاً واحداً فقط (بدون جمل طويلة): none | room_tone | courtyard_air'), 'Wave 2B must enumerate canonical ambient_sound keys');
+  // The drift is gone at its source: the narration waves no longer ask for a sound key. Sounds are written in the shot list step.
+  assert.ok(!lfSrc.includes('"ambient_sound"') && !lfSrc.includes('"foley_cue"'), 'the narration waves must not ask for sound keys');
 });
 
 test('Fix #2: Raw Google Autocomplete suggestions are NEVER blindly appended when AI writer already authored >= 4 tags', () => {

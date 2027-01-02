@@ -84,6 +84,7 @@ import { loadRecent14DayTopicsAndVerses } from "../../_infrastructure/d1/repetit
 import { probeLiveCapabilities } from "../../_infrastructure/providers/live-capabilities-probe.js";
 import { syncLiveYouTubeChannelStats } from "../../_infrastructure/youtube/channel-stats-sync.js";
 import { parsePublicCouncilDecision } from "./council-decision-parser.js";
+import { PAID_GROK_PROVIDER, isApprovedPaidGrokReceipt } from "../../_domain/provider/paid-grok-policy.js";
 import {
   isQualifiedOpenRouterFreeModel,
 } from "../../_domain/provider/dual-routing-policies.js";
@@ -372,6 +373,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       && ['PROVIDER_REPORTED','TOKEN_ESTIMATED'].includes(receipt.usage?.cost_evidence_source)
       && typeof receipt.usage?.cost_usd==='number' && receipt.usage.cost_usd>=0 && receipt.usage.cost_usd<=0.05
       && result.prior_trace_id;
+    const grokCouncil=receipt?.provider_returned===true && isApprovedPaidGrokReceipt(receipt.provider,receipt.usage);
     const geminiBackupCouncil=(scheduled || founderFollowup) && result.scheduled_backup===true && result.failover_triggered===true
       && receipt?.provider==='google_gemini_backup_free'
       && ['gemini-3.8-flash','gemini-4-hydrogen','gemini-3.7-flash','gemini-3.6-flash'].includes(receipt.model)
@@ -386,8 +388,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       && receipt.usage?.cost_usd===0
       && receipt.usage?.cost_evidence_source==='OPENROUTER_FREE_TIER'
       && result.prior_trace_id;
-    if ((!geminiPrimary && !deepseekSecondary && !protectedCouncil && !emergencyPaidCouncil && !geminiBackupCouncil && !openRouterBackupCouncil) || result.provider !== receipt.provider
-        || result.model !== receipt.model || (!emergencyPaidCouncil && receipt.usage?.cost_usd !== 0) || !result.trace_id
+    if ((!geminiPrimary && !deepseekSecondary && !protectedCouncil && !emergencyPaidCouncil && !grokCouncil && !geminiBackupCouncil && !openRouterBackupCouncil) || result.provider !== receipt.provider
+        || result.model !== receipt.model || (!emergencyPaidCouncil && !grokCouncil && receipt.usage?.cost_usd !== 0) || !result.trace_id
         || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '') || containsCredentialPattern(receipt.response_id)
         || receipt.response_id === env.SANDBASE_API_KEY
         || receipt.response_id === env.OPENROUTER_API_KEY
@@ -824,7 +826,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
       && reply.provider_response.model === reply.model
       && (!councilPolicy.qualifiedDual
         ? reply.model === 'gemini-4-hydrogen'
-        : reply.dual_trace_id && (reply.model === 'gemini-4-hydrogen'
+        : reply.dual_trace_id && (reply.model === 'gemini-4-hydrogen' || reply.provider === PAID_GROK_PROVIDER
             || (reply.failover_triggered && /^deepseek\/deepseek-v4\.1-flash(?:-1017)?:free$/.test(reply.model)))));
     const validDecision = (parsed, reply) => Boolean(parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar
       && (!strictHydrogen || parsed?.today_secondary_slot?.topic_ar) && acceptsPinnedReply(reply));
