@@ -25,8 +25,10 @@ export const PAID_GROK_DAILY_SHARE = 0.85;
 const COUNCIL_DAILY_SHARE = 0.4;
 /** A reasoning model that answers at low effort still needs more time than the plain writer. */
 export const PAID_GROK_MIN_WINDOW_MS = 30000;
-const PAID_GROK_LEAD_MAX_MS = 45000;
-const PAID_GROK_LEAVE_FOR_FREE_MS = 46000;
+/** Three episode ideas were still being written after 42s (2027-01-02 18:31), and the answer was lost. */
+const PAID_GROK_LEAD_MAX_MS = 80000;
+/** Enough for one quick backup answer. Keeping 46s here made Grok lose its turn, unseen, after a slow start (2027-01-02 18:16). */
+const PAID_GROK_LEAVE_FOR_FREE_MS = 14000;
 const MAX_PROMPT_TOKENS = 30000;
 const REASONING_RESERVE_TOKENS = 3000;
 /** The documentation gives no count for one picture; this is the safe side until bills show it. */
@@ -61,7 +63,7 @@ export function isPaidGrokEnabled(env = {}, { capability = '', channelId = '' } 
     && Object.hasOwn(CAPABILITY_EFFORT, capability);
 }
 
-/** Time Grok may take as the first writer: it must leave the free route a full turn. 0 means the free route goes first. */
+/** Time Grok may take as the first writer, leaving time for one backup answer. 0 means too little is left for Grok to finish. */
 export function paidGrokLeadWindowMs(remainingMs) {
   const spare = Math.min(PAID_GROK_LEAD_MAX_MS, Number(remainingMs) - PAID_GROK_LEAVE_FOR_FREE_MS);
   return spare >= PAID_GROK_MIN_WINDOW_MS ? spare : 0;

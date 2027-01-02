@@ -20,6 +20,7 @@ import {
 
 const LISTING_TTL_MS = 30 * 60 * 1000;
 const REST_AFTER_FAILURE_MS = 60 * 60 * 1000;
+const REST_AFTER_NO_ANSWER_MS = 10 * 60 * 1000;
 let listingCache = null;
 
 async function readAccountListing(key, fetchFn) {
@@ -33,11 +34,12 @@ async function readAccountListing(key, fetchFn) {
   return listing;
 }
 
-/** Models that failed, hung or answered unusably within the last hour rest, so Grok 5 steps back to 4.7 by itself. */
+/** Models that failed or answered unusably within the last hour rest, so Grok 5 steps back to 4.7 by itself. One slow answer rests it only until the next turn. */
 async function restingModels(db) {
   const rows = await db.prepare(`SELECT DISTINCT model FROM omega_emergency_spend_ledger
-    WHERE model LIKE 'grok-%' AND created_at >= ? AND (status IN ('FAILED','UNKNOWN_OUTCOME') OR cost_source LIKE '%_UNUSABLE')`)
-    .bind(new Date(Date.now() - REST_AFTER_FAILURE_MS).toISOString()).all();
+    WHERE model LIKE 'grok-%' AND ((created_at >= ? AND (status = 'FAILED' OR cost_source LIKE '%_UNUSABLE'))
+      OR (created_at >= ? AND status = 'UNKNOWN_OUTCOME'))`)
+    .bind(...[REST_AFTER_FAILURE_MS, REST_AFTER_NO_ANSWER_MS].map((ms) => new Date(Date.now() - ms).toISOString())).all();
   return (rows?.results || []).map((row) => row.model);
 }
 

@@ -18,7 +18,7 @@ import { studioCall } from '../functions/_studio-flight.js';
 import { measuredRequest } from '../functions/_studio-transport.js';
 import { callPaidGrok } from '../functions/_infrastructure/providers/grok-gateway.js';
 import {
-  PAID_GROK_MAX_CALL_USD, choosePaidGrokModel, estimatePaidGrokUsd, isPaidGrokEnabled,
+  PAID_GROK_MAX_CALL_USD, choosePaidGrokModel, paidGrokLeadWindowMs, estimatePaidGrokUsd, isPaidGrokEnabled,
 } from '../functions/_domain/provider/paid-grok-policy.js';
 import { onRequestPost as writeScene } from '../functions/api/scene-author.js';
 import { onRequestPost as checkFilm } from '../functions/api/film-check.js';
@@ -397,4 +397,22 @@ test('A refusal keeps the provider’s reason and never the key', async () => {
     fetchImpl: async (url) => (String(url).endsWith('/language-models') ? Response.json({ models: [GROK_47] }) : new Response('no credits for xai-abc123', { status: 403 })),
   });
   assert.deepEqual([answer.error_code, answer.detail], ['GROK_HTTP_403', 'no credits for [key]']);
+});
+
+test('A slow start does not cost Grok its turn: 62 seconds left is enough, 40 is not', () => {
+  assert.deepEqual([104000, 62000, 48000, 40000].map(paidGrokLeadWindowMs), [80000, 48000, 34000, 0]);
+});
+
+test('One slow answer does not silence Grok for an hour; a refusal does', async () => {
+  const ask = async (status, minutesAgo) => {
+    const d1 = await setup({ spent: [{ model: 'grok-4.7', usd: 0.01 }] });
+    d1.sql.prepare('UPDATE omega_emergency_spend_ledger SET status = ?, created_at = ?').run(status, new Date(Date.now() - minutesAgo * 60000).toISOString());
+    const answer = await callPaidGrok(d1.db, prodEnv(d1.db), {
+      prompt: 'اكتب', channelId: 'tamanina_space', capability: WRITER,
+      fetchImpl: async (url) => (String(url).endsWith('/language-models') ? Response.json({ models: [GROK_47] }) : grokReply('grok-4.7')),
+    });
+    d1.close();
+    return answer.ok;
+  };
+  assert.deepEqual([await ask('UNKNOWN_OUTCOME', 5), await ask('UNKNOWN_OUTCOME', 12), await ask('FAILED', 12), await ask('FAILED', 61)], [false, true, false, true]);
 });
