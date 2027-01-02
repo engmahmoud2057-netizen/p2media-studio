@@ -18,6 +18,7 @@
 
 import { buildChannelVoiceDirective, pickChannelVoiceSamples, spokenDialectMismatchNote } from '../../_domain/media/spoken-dialect-policy.js';
 import { buildDynamicEngineMenuDirective, rotateEngineChoices } from '../../_domain/media/studio-engine-catalog.js';
+import { firstShortPublicAtMs } from '../../_domain/media/shorts-first-policy.js';
 import { recallSoundDesign } from '../../_domain/media/sound-design-policy.js';
 import { writeLongformShotList } from './longform-shot-list-use-case.js';
 import {
@@ -1236,7 +1237,16 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
       const cleanDesc = sanitizeEpisodeDescriptionWithHashtags(draft.description_ar || draft.title_ar, seoFinal);
       const normPal = normalizeEpisodePalette(draft.script?.palette);
       const occupiedUtcSlots = (occupiedSlotsRes?.results || []).map((r) => String(r?.sched_utc || '').trim()).filter(Boolean);
+      const uploadedShorts = await db.prepare(
+        `SELECT publish_status, updated_at, json_extract(script_json, '$.scheduled_publish_at') AS scheduled_publish_at,
+                json_extract(script_json, '$.recommended_publish_time_cairo') AS recommended_time
+           FROM creator_episodes
+          WHERE channel_id = ? AND COALESCE(format, 'short') = 'short' AND json_valid(script_json)
+            AND publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
+            AND COALESCE(TRIM(youtube_video_id), '') <> '' AND substr(created_at, 1, 10) = ?`
+      ).bind(channelId, wdDate).all();
       const pubSchedule = resolveCollisionFreePublishSchedule({
+        notBeforeMs: firstShortPublicAtMs(uploadedShorts.results),
         preferredHhmm: draft.script?.recommended_publish_time_cairo || lfPolicy.preferred_publish_time_cairo,
         baseDateCairo: wdDate,
         occupiedUtcSlots,
