@@ -200,17 +200,83 @@ export async function recordIndividualEmployeeMemory(db, {
   return { id, employee_id: employeeId, lesson_ar: cleanLesson, evidence_source: evidenceSource };
 }
 
-export async function loadIndividualEmployeeMemories(db, { channelId = 'zozo_crew', employeeIds = [], limit = 12 } = {}) {
+export async function upsertSpecialistLearningMemory(db, {
+  id = '',
+  channelId = 'zozo_crew',
+  employeeId = 'AGT-03',
+  lessonAr = '',
+  evidenceSource = '',
+} = {}) {
+  if (!db || !String(id || '').trim() || !String(lessonAr || '').trim() || !String(evidenceSource || '').trim()) return null;
+  await ensureAutonomousCompanyTables(db);
+  const cairo = cairoNow();
+  const cleanId = String(id).trim().slice(0, 140);
+  const cleanLesson = String(lessonAr).trim().slice(0, 320);
+  const cleanEvidence = String(evidenceSource).trim().slice(0, 180);
+  const existing = await db.prepare(
+    'SELECT id, lesson_ar, times_applied FROM employee_individual_memory WHERE id = ? AND channel_id = ? LIMIT 1'
+  ).bind(cleanId, channelId).first().catch(() => null);
+  if (existing?.id) {
+    if (existing.lesson_ar === cleanLesson) {
+      await db.prepare(
+        'UPDATE employee_individual_memory SET lesson_date = ?, evidence_source = ? WHERE id = ? AND channel_id = ?'
+      ).bind(cairo.date, cleanEvidence, cleanId, channelId).run().catch(() => null);
+    } else {
+      await db.prepare(
+        'UPDATE employee_individual_memory SET lesson_date = ?, lesson_ar = ?, evidence_source = ? WHERE id = ? AND channel_id = ?'
+      ).bind(cairo.date, cleanLesson, cleanEvidence, cleanId, channelId).run().catch(() => null);
+    }
+    return { id: cleanId, employee_id: employeeId, lesson_ar: cleanLesson, evidence_source: cleanEvidence, updated: true };
+  }
+  const inserted = await db.prepare(
+    `INSERT OR IGNORE INTO employee_individual_memory (
+      id, channel_id, employee_id, lesson_date, lesson_ar, evidence_source, times_applied, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)`
+  ).bind(cleanId, channelId, String(employeeId), cairo.date, cleanLesson, cleanEvidence, cairo.iso).run().catch(() => null);
+  if (!inserted?.success) return null;
+  return { id: cleanId, employee_id: employeeId, lesson_ar: cleanLesson, evidence_source: cleanEvidence, inserted: true };
+}
+
+export async function loadIndividualEmployeeMemories(db, {
+  channelId = 'zozo_crew',
+  employeeIds = [],
+  limit = 12,
+  excludeStudioRevisions = false,
+  diversifyByEmployee = false,
+} = {}) {
   if (!db) return [];
   await ensureAutonomousCompanyTables(db);
+  const whereExtra = excludeStudioRevisions ? "AND COALESCE(evidence_source, '') NOT LIKE 'studio-revision:%'" : '';
+  const orderSql = excludeStudioRevisions
+    ? "ORDER BY CASE WHEN id LIKE 'salma-cohort:%' THEN 0 ELSE 1 END, lesson_date DESC, created_at DESC"
+    : 'ORDER BY created_at DESC';
   const rows = (await db.prepare(
     `SELECT id, employee_id, lesson_date, lesson_ar, evidence_source, times_applied, last_applied_decision_id, last_applied_at
      FROM employee_individual_memory
-     WHERE channel_id = ?
-     ORDER BY created_at DESC LIMIT ?`
-  ).bind(channelId, Math.max(12, limit * 2)).all().catch(() => ({ results: [] }))).results || [];
+     WHERE channel_id = ? ${whereExtra}
+     ${orderSql} LIMIT ?`
+  ).bind(channelId, Math.max(24, limit * 4)).all().catch(() => ({ results: [] }))).results || [];
   const filtered = employeeIds.length ? rows.filter((r) => employeeIds.includes(r.employee_id)) : rows;
-  return filtered.slice(0, limit);
+  if (!diversifyByEmployee) return filtered.slice(0, limit);
+  // Round-robin across employees so every specialist (AGT-01/04/05/06/08/12/15) gets represented!
+  const buckets = new Map();
+  for (const r of filtered) {
+    const k = String(r.employee_id || 'UNKNOWN');
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push(r);
+  }
+  const diverse = [];
+  let added = true;
+  while (diverse.length < limit && added) {
+    added = false;
+    for (const list of buckets.values()) {
+      if (list.length && diverse.length < limit) {
+        diverse.push(list.shift());
+        added = true;
+      }
+    }
+  }
+  return diverse;
 }
 
 export async function proposeAutonomousInitiative(db, {

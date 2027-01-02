@@ -16,8 +16,11 @@ import {
   normalizeCtrPercent,
   computeImpressionWeightedCtr,
   computeStayedToWatchPct,
+  analyzeYouTubeCohortPerformance,
 } from "../../_domain/analytics/audience-policies.js";
 import { ensureAudienceIntelligenceTables } from "../../_infrastructure/youtube/youtube-analytics-gateway.js";
+import { upsertSpecialistLearningMemory } from "../../_autonomous-company.js";
+import { evaluateBanditVsSimplerBaseline } from "../science/artificial-scientist-use-cases.js";
 
 export async function computeOptimalPublishSchedule(db, { channelId = 'zozo_crew' } = {}) {
   const fallback = unavailablePublishSchedule();
@@ -206,6 +209,15 @@ export async function runSalmaAudienceLearningEngine(db, { channelId = 'zozo_cre
   const shortDurAvp = avgAvp(shortDurVideos);
   const longDurAvp = avgAvp(longDurVideos);
   const durationSampleMet = shortDurVideos.length >= MIN_SAMPLE_PER_COHORT && longDurVideos.length >= MIN_SAMPLE_PER_COHORT;
+  const cohortIntel = analyzeYouTubeCohortPerformance(shorts, episodes);
+  const topSubText = cohortIntel.subscriber_conversion.sample_met
+    ? ` | الأعلى تحويلاً للمشتركين (${cohortIntel.subscriber_conversion.total_subscribers_gained} مشترك): ${cohortIntel.subscriber_conversion.top_converters.map((x) => `«${x.title_ar.slice(0, 28)}» (+${x.subscribers_gained})`).join('، ')}`
+    : '';
+  const topFontCtr = cohortIntel.cover_and_font_ctr.by_font[0] || null;
+  const topLayoutCtr = cohortIntel.cover_and_font_ctr.by_layout[0] || null;
+  const topCoverNote = (topFontCtr?.weighted_ctr_pct || topLayoutCtr?.weighted_ctr_pct)
+    ? ` | أعلى تباين مرصود (≥100 انطباع): ${[topFontCtr?.weighted_ctr_pct ? `خط ${topFontCtr.key} (${topFontCtr.weighted_ctr_pct}%)` : '', topLayoutCtr?.weighted_ctr_pct ? `تخطيط ${topLayoutCtr.key} (${topLayoutCtr.weighted_ctr_pct}%)` : ''].filter(Boolean).join(' · ')}`
+    : '';
 
   // Aggregate traffic sources across collected videos
   const trafficTotals = {};
@@ -249,7 +261,7 @@ export async function runSalmaAudienceLearningEngine(db, { channelId = 'zozo_cre
       min_sample_met: shorts.length >= MIN_SAMPLE_PER_COHORT,
       confidence_level: shorts.length >= MIN_SAMPLE_PER_COHORT ? 'observational_signal' : 'insufficient_sample',
       finding_ar: shorts.length >= MIN_SAMPLE_PER_COHORT
-        ? `تحليل ${shorts.length} فيديو رسمي: متوسط Stayed-to-Watch في Shorts Feed = ${avgStayedPct !== null ? `${avgStayedPct}%` : 'قيد القياس'} ومتوسط الإكمال avg_pct_viewed = ${avgAvp(shorts) ?? 'قيد القياس'}%${topShort ? ` | الأعلى بقاءً: «${topShort.title_ar.slice(0, 42)}» (Stayed-to-Watch=${topShort.stayed_to_watch_pct ?? 'N/A'}%، إكمال=${topShort.avg_pct_viewed ?? 'N/A'}%)` : ''}${weakShort ? ` مقابل الأضعف: «${weakShort.title_ar.slice(0, 38)}» (Stayed-to-Watch=${weakShort.stayed_to_watch_pct ?? 'N/A'}%، إكمال=${weakShort.avg_pct_viewed ?? 'N/A'}%)` : ''}.`
+        ? `تحليل ${shorts.length} فيديو رسمي: متوسط Stayed-to-Watch في Shorts Feed = ${avgStayedPct !== null ? `${avgStayedPct}%` : 'قيد القياس'} ومتوسط الإكمال avg_pct_viewed = ${avgAvp(shorts) ?? 'قيد القياس'}%${topShort ? ` | الأعلى بقاءً: «${topShort.title_ar.slice(0, 42)}» (Stayed-to-Watch=${topShort.stayed_to_watch_pct ?? 'N/A'}%، إكمال=${topShort.avg_pct_viewed ?? 'N/A'}%)` : ''}${weakShort ? ` مقابل الأضعف: «${weakShort.title_ar.slice(0, 38)}» (Stayed-to-Watch=${weakShort.stayed_to_watch_pct ?? 'N/A'}%، إكمال=${weakShort.avg_pct_viewed ?? 'N/A'}%)` : ''}${topSubText}.`
         : `بانتظار ${MIN_SAMPLE_PER_COHORT} فيديوهات مكتملة النوافذ لتقييم أنماط الهوك والسرد لهذه القناة.`,
       actionable_recommendation_ar: isZozo
         ? 'بدء أول 1.8 ثانية بصدام فوري بين شخصيتين بدون مقدمة تعريفية، ومقارنة البقاء الفعلي عبر نوافذ 24h/72h/7d/30d.'
@@ -272,7 +284,7 @@ export async function runSalmaAudienceLearningEngine(db, { channelId = 'zozo_cre
       min_sample_met: ctrSampleMet,
       confidence_level: ctrHighConfidenceMet ? 'moderate_observational' : (ctrSampleMet ? 'low_sample_observational' : 'pending_reporting_data'),
       finding_ar: ctrSampleMet
-        ? `معدل نقر الصور المصغرة المرجّح بالانطباعات (Thumbnail Impression CTR — تصفح وبحث فقط، وليس Shorts Feed Stayed-to-Watch) = ${ctrSummary.impression_weighted_ctr_pct}% عبر ${ctrSummary.total_impressions} انطباع رسمي من YouTube Reporting API${ctrHighConfidenceMet ? '' : ' (عينة صغيرة < 1,000 انطباع — مؤشر رصدي أولي فقط وليس دليلاً سببياً)'}.`
+        ? `معدل نقر الصور المصغرة المرجّح بالانطباعات (Thumbnail Impression CTR — تصفح وبحث فقط، وليس Shorts Feed Stayed-to-Watch) = ${ctrSummary.impression_weighted_ctr_pct}% عبر ${ctrSummary.total_impressions} انطباع رسمي من YouTube Reporting API${ctrHighConfidenceMet ? '' : ' (عينة صغيرة < 1,000 انطباع — مؤشر رصدي أولي فقط وليس دليلاً سببياً)'}${topCoverNote}.`
         : `حالة بيانات الـ CTR الرسمية: ${ctrSummary.status} (مطلوب ≥ ${MIN_IMPRESSIONS_FOR_CTR_CONCLUSION} انطباع من YouTube Reporting API — ممنوع افتراض CTR=0 أو اختلاق تقييمات أغلفة قبل وصول التقرير).`,
       actionable_recommendation_ar: ctrSampleMet
         ? (isZozo
@@ -355,6 +367,64 @@ export async function runSalmaAudienceLearningEngine(db, { channelId = 'zozo_cre
         importance: 8,
       }).catch(() => {});
       memoryUpdatedCount += 1;
+
+      // Distribute concise, evidence-backed specialist lesson into `employee_individual_memory` (idempotent upsert, preserves times_applied!)
+      const conciseSpecialistLesson = `${String(f.finding_ar || '').slice(0, 165)} ← ${String(f.actionable_recommendation_ar || '').slice(0, 145)}`;
+      await upsertSpecialistLearningMemory(db, {
+        id: `salma-cohort:${channelId}:${f.target_agent_id}:${f.dimension_key}`,
+        channelId,
+        employeeId: f.target_agent_id,
+        lessonAr: conciseSpecialistLesson,
+        evidenceSource: `salma_youtube_cohort:${f.dimension_key}:n=${f.sample_size}`,
+      }).catch(() => {});
+    }
+  }
+
+  // Dedicated AGT-06 (Fares — Voice & Halal Soundscape) evidence-backed specialist memory from live YouTube voice/sound cohorts
+  let faresMemoryUpdated = false;
+  if (cohortIntel.voice_and_sound_retention.sample_met) {
+    const topV = cohortIntel.voice_and_sound_retention.by_voice.slice(0, 3);
+    const topA = cohortIntel.voice_and_sound_retention.by_ambient.slice(0, 3);
+    const vText = topV.map((x) => `${x.key} (إكمال ${x.avg_avp}%، +${x.total_subs} مشترك / ${x.videos} فيديو)`).join(' | ');
+    const aText = topA.length ? ` | أجواء صوتية مرصودة: ${topA.map((x) => `${x.key} (${x.avg_avp}%)`).join('، ')}` : '';
+    const faresLesson = `قياس رصدي لأداء الأصوات والمؤثرات (${cohortIntel.videos_joined} فيديو): ${vText}${aText}. نوّع الصوت والجو الصوتي الحلال لخدمة إحساس المشهد وتجنّب تكرار نفس القالب.`;
+    const savedFares = await upsertSpecialistLearningMemory(db, {
+      id: `salma-cohort:${channelId}:AGT-06:voice_and_sound_retention`,
+      channelId,
+      employeeId: 'AGT-06',
+      lessonAr: faresLesson,
+      evidenceSource: `salma_youtube_cohort:voice_and_sound_retention:n=${cohortIntel.videos_joined}`,
+    }).catch(() => null);
+    faresMemoryUpdated = Boolean(savedFares);
+  }
+
+  // Deterministically sync `omega_bandit_arms` from mature (>=24h) official YouTube outcomes (idempotent, never double-counts!)
+  let banditArmsSynced = 0;
+  const banditEvaluations = {};
+  if (cohortIntel.bandit_arms.length > 0) {
+    for (const arm of cohortIntel.bandit_arms) {
+      const armId = `arm:${channelId}:${arm.context_bucket}:${arm.arm_key}`.slice(0, 140);
+      const resArm = await db.prepare(
+        `INSERT INTO omega_bandit_arms (
+           id, channel_id, arm_key, context_bucket, pulls, discounted_pulls,
+           discounted_reward_sum, pending_delayed_count, discount_gamma, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(channel_id, arm_key, context_bucket) DO UPDATE SET
+           pulls = excluded.pulls,
+           discounted_pulls = excluded.discounted_pulls,
+           discounted_reward_sum = excluded.discounted_reward_sum,
+           pending_delayed_count = excluded.pending_delayed_count,
+           discount_gamma = excluded.discount_gamma,
+           updated_at = excluded.updated_at`
+      ).bind(
+        armId, channelId, arm.arm_key, arm.context_bucket,
+        arm.pulls, arm.discounted_pulls, arm.discounted_reward_sum,
+        arm.pending_delayed_count, arm.discount_gamma, now,
+      ).run().catch(() => null);
+      if (resArm?.success) banditArmsSynced += 1;
+    }
+    for (const [bucket, histories] of Object.entries(cohortIntel.bandit_histories_by_bucket || {})) {
+      banditEvaluations[bucket] = evaluateBanditVsSimplerBaseline({ armHistories: histories });
     }
   }
 
@@ -370,8 +440,52 @@ export async function runSalmaAudienceLearningEngine(db, { channelId = 'zozo_cre
     portfolio_allocation: portfolioRow || { channel_id: channelId, ...DEFAULT_PORTFOLIO_ALLOCATION },
     findings_delivered_count: findings.length,
     evidence_backed_memory_updates: memoryUpdatedCount,
+    specialist_memories_synced: memoryUpdatedCount + (faresMemoryUpdated ? 1 : 0),
+    bandit_arms_synced: banditArmsSynced,
+    bandit_evaluations: banditEvaluations,
+    cohort_intelligence: {
+      videos_joined: cohortIntel.videos_joined,
+      mature_videos: cohortIntel.mature_videos,
+      subscriber_conversion: cohortIntel.subscriber_conversion,
+      cover_and_font_ctr: cohortIntel.cover_and_font_ctr,
+      voice_and_sound_retention: cohortIntel.voice_and_sound_retention,
+    },
     findings,
   };
+}
+
+/**
+ * Compact read-only Bandit Arm leaderboard for production prompts ($0.00, 0 LLM calls).
+ * Strictly distinguishes mature UCB-eligible arms (>=10 pulls) from early observational signals.
+ */
+export async function loadActiveBanditSummaryForPrompt(db, { channelId = 'tamanina_space' } = {}) {
+  if (!db) return '';
+  const rows = (await db.prepare(
+    `SELECT context_bucket, arm_key, pulls, discounted_pulls, discounted_reward_sum, pending_delayed_count
+       FROM omega_bandit_arms
+      WHERE channel_id = ? AND pulls > 0
+      ORDER BY context_bucket ASC, (discounted_reward_sum / CASE WHEN discounted_pulls > 0 THEN discounted_pulls ELSE 1 END) DESC
+      LIMIT 24`
+  ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
+  if (!rows.length) return '';
+  const byBucket = new Map();
+  for (const r of rows) {
+    if (!byBucket.has(r.context_bucket)) byBucket.set(r.context_bucket, []);
+    byBucket.get(r.context_bucket).push(r);
+  }
+  const lines = [];
+  for (const [bucket, list] of byBucket.entries()) {
+    const top2 = list.slice(0, 2).map((x) => {
+      const mean = x.discounted_pulls > 0 ? Math.round((x.discounted_reward_sum / x.discounted_pulls) * 100) : 0;
+      return `${x.arm_key} (نقاط ${mean}/100 · عينة=${x.pulls})`;
+    });
+    const minPulls = list.length >= 2 ? Math.min(list[0].pulls, list[1].pulls) : 0;
+    const statusTag = minPulls >= 10 ? 'UCB_ACTIVE' : 'مؤشر رصدي مبكر';
+    lines.push(`- ${bucket} [${statusTag}]: ${top2.join(' مقابل ')}`);
+  }
+  return lines.length
+    ? `\nمؤشرات أذرع التعلّم الإحصائي الحية (omega_bandit_arms — للالتزام بنسبة 60/30/10 بدون جمود):\n${lines.join('\n')}`
+    : '';
 }
 
 export async function getOrUpdatePortfolioStrategy(db, { channelId = 'zozo_crew', provenPct = null, variationPct = null, experimentalPct = null, rationaleAr = '', updatedBy = 'AGT-01+AGT-03' } = {}) {

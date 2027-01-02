@@ -318,7 +318,9 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
       `SELECT id, lesson_ar, evidence_source, times_applied, created_at
          FROM employee_individual_memory
         WHERE channel_id = ? AND employee_id = ?
-        ORDER BY created_at DESC LIMIT 4`
+          AND COALESCE(json_extract(CASE WHEN json_valid(lesson_ar) THEN lesson_ar ELSE '{}' END, '$.rejection_code'), '')
+              NOT IN ('STUDIO_STEP_INTERRUPTED','LLM_CALL_TIMEOUT','LLM_CALL_FAILED','TIMEOUT_OR_ABORT','PROVIDER_HTTP_503','PROVIDER_HTTP_504','PROVIDER_HTTP_429','REVIEW_DEFERRED','SANDBASE_HTTP_503','SANDBASE_HTTP_429','SANDBASE_REQUEST_ERROR','GEMINI_HTTP_503','GEMINI_HTTP_429','WORKDAY_EPISODE_GENERATION_UNVERIFIED')
+        ORDER BY CASE WHEN id LIKE 'salma-cohort:%' THEN 0 ELSE 1 END, lesson_date DESC, created_at DESC LIMIT 4`
     ).bind(channelId, employeeId).all().catch(() => ({ results: [] })),
     db.prepare(
       `SELECT id, decision_type, decision_summary_ar, outcome_status, created_at

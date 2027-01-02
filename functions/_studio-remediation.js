@@ -54,9 +54,14 @@ export function literalReviews(tasks) {
 }
 
 export async function writerContext(db, channel, date, window, notes = [], attempt = 0, lessonIds = []) {
+  // Exclude transient provider/network outage codes (e.g. STUDIO_STEP_INTERRUPTED, 503, timeout)
+  // so Nour's 5-slot revision memory stays 100% clean with real editorial/Sharia/reference lessons!
+  const transientSqlList = [...TRANSIENT_PERSISTENT_CODES].map((c) => `'${c.replace(/'/g, '')}'`).join(',');
   const rows = versePolicy(channel)==='DISABLED'?{results:[]}:await db.prepare(`SELECT id,lesson_ar FROM employee_individual_memory
     WHERE channel_id=? AND employee_id='AGT-04' AND lesson_date < ?
-    AND json_valid(lesson_ar) AND evidence_source LIKE 'studio-revision:%' ORDER BY created_at DESC, id DESC LIMIT 5`)
+    AND json_valid(lesson_ar) AND evidence_source LIKE 'studio-revision:%'
+    AND COALESCE(json_extract(lesson_ar, '$.rejection_code'), '') NOT IN (${transientSqlList})
+    ORDER BY created_at DESC, id DESC LIMIT 5`)
     .bind(channel,date).all();
   const enabled = versePolicy(channel)==='OPTIONAL';
   return [
@@ -100,6 +105,10 @@ export const TRANSIENT_PERSISTENT_CODES = new Set([
   'WORKDAY_EPISODE_GENERATION_UNVERIFIED',
 ]);
 export const PERSISTENT_TRANSIENT_MAX_ATTEMPTS = 150;
+
+export function isTransientInfrastructureCode(code) {
+  return TRANSIENT_PERSISTENT_CODES.has(String(code || '').trim());
+}
 
 export function eligibleStudioRevision(status, prior, slot, { allowPersistentTransient = false, maxTransientAttempts = PERSISTENT_TRANSIENT_MAX_ATTEMPTS } = {}) {
   if (prior?.episode_id) return false;

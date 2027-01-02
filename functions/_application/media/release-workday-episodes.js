@@ -29,6 +29,7 @@ import {
   MAX_REVISIONS,
   TRANSIENT_PERSISTENT_CODES,
   PERSISTENT_TRANSIENT_MAX_ATTEMPTS,
+  isTransientInfrastructureCode,
 } from '../../_studio-remediation.js';
 import { transitionEpisodeState } from '../../_budget-controller.js';
 import {
@@ -49,7 +50,7 @@ import {
   runYppMonetizationAudit,
   uid,
 } from '../../_creator-core.js';
-import { loadLatestSalmaFeedbackForAgents } from '../../_audience-intelligence.js';
+import { loadActiveBanditSummaryForPrompt, loadLatestSalmaFeedbackForAgents } from '../../_audience-intelligence.js';
 import {
   loadIndividualEmployeeMemories,
   recordEmployeeDecision,
@@ -339,11 +340,12 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       new Promise((resolve) => setTimeout(resolve, 8000)),
     ]);
   }
-  const [salmaFb, indivMems, recentRowsRes, freshOpCtx] = await Promise.all([
-    loadLatestSalmaFeedbackForAgents(db, { channelId, agentIds: ['AGT-04', 'AGT-05', 'AGT-08', 'AGT-15'] }).catch(() => []),
-    loadIndividualEmployeeMemories(db, { channelId, limit: 6 }).catch(() => []),
+  const [salmaFb, indivMems, recentRowsRes, freshOpCtx, banditBriefAr] = await Promise.all([
+    loadLatestSalmaFeedbackForAgents(db, { channelId, agentIds: ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-12', 'AGT-15'] }).catch(() => []),
+    loadIndividualEmployeeMemories(db, { channelId, limit: 8, excludeStudioRevisions: true, diversifyByEmployee: true }).catch(() => []),
     db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10').bind(channelId).all().catch(() => ({ results: [] })),
     buildVerifiedOperationalContextForDecisions(db, env, { channelId }).catch(() => null),
+    loadActiveBanditSummaryForPrompt(db, { channelId }).catch(() => ''),
   ]);
   const recentTitles = (recentRowsRes?.results || []).map((r) => r.title_ar).filter(Boolean);
   const freshMetricsBriefAr = freshOpCtx
@@ -352,10 +354,12 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
 
   // R003 Handoff Bridge: compile per-slot inside the release loop (never `.slice(0, 6)` or `.slice(0, 320)`!).
   const salmaBriefAr = salmaFb.length
-    ? `\nتوصيات سلمى (AGT-03) من بيانات الجمهور:\n${salmaFb.slice(0, 8).map((f) => `- [${f.target_agent_id}]: ${f.actionable_recommendation_ar}`).join('\n')}`
-    : '';
-  const memBriefAr = indivMems.length
-    ? `\nذاكرة الموظفين الفردية المعتمدة:\n${indivMems.filter(m=>!m.evidence_source?.startsWith("studio-revision:")).slice(0,6).map((m) => `- [${m.employee_id}]: ${m.lesson_ar}`).join('\n')}`
+    ? `\nتوصيات سلمى (AGT-03) من بيانات الجمهور:\n${salmaFb.slice(0, 8).map((f) => `- [${f.target_agent_id}]: ${f.actionable_recommendation_ar}`).join('\n')}${banditBriefAr || ''}`
+    : (banditBriefAr || '');
+  const appliedSpecialistMems = indivMems.filter((m) => !m.evidence_source?.startsWith('studio-revision:')).slice(0, 8);
+  const appliedSpecialistMemIds = appliedSpecialistMems.map((m) => m.id).filter(Boolean);
+  const memBriefAr = appliedSpecialistMems.length
+    ? `\nذاكرة الموظفين الفردية المعتمدة:\n${appliedSpecialistMems.map((m) => `- [${m.employee_id}]: ${m.lesson_ar}`).join('\n')}`
     : '';
 
   const readyStates = new Set(['ypp_approved_ready_to_render','remediated_ready_to_rerender',
@@ -539,7 +543,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
           new_value_json=json_set(new_value_json,'$.slot_decisions.'||?,?,'$.publish_action','HOLD_FOR_PRODUCTION_RELEASE')
           WHERE id=? AND changes()=1`).bind(slot,payload.code==='REJECT_IDEA'?'REJECT_IDEA':'HARD_HOLD',policy.id));
       }
-      if (state && !retry && !persistentDefer) batch.push(lessonStatement(db,releaseKey,channelId,wdDate,state,'blocked:'+payload.code));
+      if (state && !retry && !persistentDefer && !isTransientInfrastructureCode(state?.initial_rejection?.code)) batch.push(lessonStatement(db,releaseKey,channelId,wdDate,state,'blocked:'+payload.code));
       if (rejectedPayload && env.P2MEDIA_RUNTIME_ENV==='production') batch.push(rejectedDraft(db,releaseKey,corr,channelId,flight.attempt,rejectedPayload,payload.code,result.notes,payload.reasons));
       const [saved] = await db.batch(batch);
       if (saved?.meta?.changes!==1) throw new Error('REVISION_FENCE_LOST');
@@ -651,7 +655,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
         decisionSummaryAr: `رفض تحرير الخانة (${slot}) لطابور الاستوديو ذاتياً (${preGate.code})`,
         rationaleAr: preGate.reason_ar,
         evidenceCited: { workday_id: wdJson.workday_id || null, slot },
-        memoryIdsApplied: [],
+        memoryIdsApplied: appliedSpecialistMemIds,
         outcomeStatus: 'RECORDED',
       }).catch(() => null);
       continue;
@@ -1032,7 +1036,7 @@ ${shariaRules}
         decisionSummaryAr: `رفض ذاتي لتحرير الخانة (${slot}) قبل دخول الاستوديو (${rejPayload.code})`,
         rationaleAr: rejReason,
         evidenceCited: { workday_id: wdJson.workday_id || null, model: gTam?.model || null },
-        memoryIdsApplied: [],
+        memoryIdsApplied: appliedSpecialistMemIds,
         outcomeStatus: 'RECORDED',
       }).catch(() => null);
       continue;
@@ -1460,7 +1464,7 @@ ${shariaRules}
       await reject({code:'HARD_HOLD',status:'HOLD_FOR_PRODUCTION_RELEASE'});continue;
     }
     const writes = [commitSlot,insertEpisode];
-    if (state) writes.push(lessonStatement(db,releaseKey,channelId,wdDate,state,'revised_reference_and_script_approved_by_AGT07'));
+    if (state && !isTransientInfrastructureCode(state?.initial_rejection?.code)) writes.push(lessonStatement(db,releaseKey,channelId,wdDate,state,'revised_reference_and_script_approved_by_AGT07'));
     if (policy.id) {
       writes.push(excId
         ? db.prepare(`UPDATE omega_dynamic_publish_decisions
@@ -1511,7 +1515,7 @@ ${shariaRules}
         council_receipt: wdCouncilReceipt.response_id,
         specialist_tasks: completedTasks.map((t) => t.id),
       },
-      memoryIdsApplied: [],
+      memoryIdsApplied: appliedSpecialistMemIds,
       outcomeStatus: 'RECORDED',
     }).catch(() => null);
 

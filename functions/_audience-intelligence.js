@@ -20,6 +20,7 @@ export {
   computeViewerAnonId,
   isChannelSelfComment,
   buildKnownSelfViewerAnonIds,
+  analyzeYouTubeCohortPerformance,
   OFFICIAL_SHORTS_WINDOW_SOURCE,
 } from "./_domain/analytics/audience-policies.js";
 
@@ -38,4 +39,5 @@ export {
   runSalmaAudienceLearningEngine,
   getOrUpdatePortfolioStrategy,
   loadLatestSalmaFeedbackForAgents,
+  loadActiveBanditSummaryForPrompt,
 } from "./_application/analytics/salma-audience-learning-use-case.js";

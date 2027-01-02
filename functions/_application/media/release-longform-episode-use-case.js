@@ -58,7 +58,8 @@ import {
 } from '../../_omega-creative-evolution.js';
 import { assignEpisodeToOperationalExperiment } from '../../_omega-artificial-scientist.js';
 import { recordAutonomousLearning } from '../../_omega-synapse-layer.js';
-import { loadLatestSalmaFeedbackForAgents } from '../../_audience-intelligence.js';
+import { loadActiveBanditSummaryForPrompt, loadLatestSalmaFeedbackForAgents } from '../../_audience-intelligence.js';
+import { verifyFirstDraftLessonCompliance } from '../../_omega-learning-verifier.js';
 import {
   loadIndividualEmployeeMemories,
   recordEmployeeDecision,
@@ -586,6 +587,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       salmaBrief,
       salmaAgentFeedback,
       indivMemories,
+      banditBriefAr,
       freshOpCtx,
       collectiveKnowledge,
       futureRadarRes,
@@ -608,7 +610,8 @@ export async function releaseDailyLongformEpisode(rawEnv, {
         channelId,
         agentIds: ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-08', 'AGT-12', 'AGT-15', 'AGT-16'],
       }).catch(() => []),
-      loadIndividualEmployeeMemories(db, { channelId, limit: 6 }).catch(() => []),
+      loadIndividualEmployeeMemories(db, { channelId, limit: 8, excludeStudioRevisions: true, diversifyByEmployee: true }).catch(() => []),
+      loadActiveBanditSummaryForPrompt(db, { channelId }).catch(() => ''),
       buildVerifiedOperationalContextForDecisions(db, env, { channelId, includeLiveTrends: false }).catch(() => null),
       retrieveInstitutionalKnowledge(db, {
         channelId,
@@ -640,7 +643,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       .slice(0, 3);
     const safeIndivMems = (Array.isArray(indivMemories) ? indivMemories : [])
       .filter((m) => !String(m?.evidence_source || '').startsWith('studio-revision:') && !detectCrossChannelContamination(channelId, m?.lesson_ar || '').contaminated)
-      .slice(0, 6);
+      .slice(0, 8);
     const safeSalmaFb = (Array.isArray(salmaAgentFeedback) ? salmaAgentFeedback : [])
       .filter((f) => f?.actionable_recommendation_ar && !detectCrossChannelContamination(channelId, f.actionable_recommendation_ar).contaminated)
       .slice(0, 8);
@@ -652,8 +655,8 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       ? `حالة القناة الموثقة الآن (L09، حداثة: ${freshOpCtx.telemetry_freshness?.status || 'UNKNOWN'}): المشتركون=${freshOpCtx.subscribers?.value ?? '—'} | مشاهدات 28ي=${freshOpCtx.views_28d?.value ?? 'PENDING_DATA'} | الاحتفاظ=${freshOpCtx.avg_pct_viewed?.value ?? 'PENDING_DATA'}% | CTR الرسمي=${freshOpCtx.official_ctr?.status === 'MEASURED' ? `${freshOpCtx.official_ctr.value}%` : 'PENDING_DATA'}${freshOpCtx.tomorrow_focus_from_eod ? ` | تركيز اليوم: ${String(freshOpCtx.tomorrow_focus_from_eod).slice(0, 140)}` : ''}`
       : '';
     const salmaAgentBriefAr = safeSalmaFb.length
-      ? `توصيات سلمى (AGT-03 / L09) الموجهة لكل موظف من بيانات الجمهور:\n${safeSalmaFb.map((f) => `- [${f.target_agent_id}]: ${String(f.actionable_recommendation_ar).slice(0, 140)}`).join('\n')}`
-      : '';
+      ? `توصيات سلمى (AGT-03 / L09) الموجهة لكل موظف من بيانات الجمهور:\n${safeSalmaFb.map((f) => `- [${f.target_agent_id}]: ${String(f.actionable_recommendation_ar).slice(0, 140)}`).join('\n')}${banditBriefAr || ''}`
+      : (banditBriefAr || '');
     const indivMemBriefAr = safeIndivMems.length
       ? `ذاكرة الموظفين الفردية المعتمدة (L02):\n${safeIndivMems.map((m) => `- [${m.employee_id}]: ${String(m.lesson_ar).slice(0, 140)}`).join('\n')}`
       : '';
@@ -1023,6 +1026,15 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
         genModelUsed = genModelUsed === genRes2b.model ? genModelUsed : `${genModelUsed}+${genRes2b.model}`;
       }
       draft.format = 'long';
+
+      // Measure non-recurrence of prior verified lessons on Long-Form first drafts ($0.00, fail-open!)
+      await verifyFirstDraftLessonCompliance(db, {
+        channelId,
+        draftDate: wdDate,
+        draftSourceId: `${releaseKey}:draft`,
+        draftEpisode: draft,
+        tagsTextAr: [...(draft?.seo?.youtube_tags || []), ...(draft?.seo?.youtube_hashtags || [])].join(' '),
+      }).catch(() => null);
 
       const scenes = draft.script.scenes;
       totalWords = scenes.reduce((acc, s) => acc + (s?.is_quran_recitation ? 35 : countArabicWords(s?.voiceover || '')), 0);
