@@ -3170,9 +3170,11 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
     review_timeout = 85 if is_short else 180
     for model in qa_models:
         attempted_models.append(model)
+        network_rotated = False
         for key_idx, qa_key in enumerate(active_qa_keys):
             max_attempts = 2 if len(active_qa_keys) == 1 else 1
             rotated_next_key = False
+            final_network_try = network_rotated
             media_part = sheet_part or _review_media(qa_key)
             if media_part is None:
                 provider_errors.append({"model": model, "key_idx": key_idx + 1, "attempt": 1, "status": "unavailable", "error": "VideoUploadUnavailable"})
@@ -3195,8 +3197,11 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                         cand0 = (d.get("candidates") or [{}])[0]
                         finish_reason = cand0.get("finishReason")
                         returned_mv = d.get("modelVersion")
+                        # Google may serve another model than the one requested. It counts only when it is itself on the approved
+                        # list, and the verdict then carries the name of the model that really reviewed.
+                        verified_model = next((m for m in [model, *qa_models] if _matches_qualified_gemini_model(returned_mv, m)), None)
                         bad_identity = (
-                            not _matches_qualified_gemini_model(returned_mv, model)
+                            verified_model is None
                             or not isinstance(response_id, str)
                             or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response_id)
                         )
@@ -3252,7 +3257,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                         provider_errors.append({"model": model, "key_idx": key_idx + 1, "attempt": attempt_idx + 1,
                                                 "status": "visual_fidelity_missing", "error": "VisualFidelityNotReported"})
                         break
-                    return _finalize_qa_verdict(parsed, model_used=model, resp_id=response_id, usage_meta=d.get("usageMetadata"))
+                    return _finalize_qa_verdict(parsed, model_used=verified_model if qualified_model else model, resp_id=response_id, usage_meta=d.get("usageMetadata"))
                 except Exception as e:
                     provider_status = e.code if isinstance(e, urllib.error.HTTPError) else "unavailable"
                     provider_errors.append({"model": model, "key_idx": key_idx + 1, "attempt": attempt_idx + 1, "status": provider_status, "error": type(e).__name__})
@@ -3267,6 +3272,10 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                         if key_idx + 1 < len(active_qa_keys):
                             rotated_next_key = True
                             break
+                    elif (isinstance(e, OSError) and not isinstance(e, urllib.error.HTTPError)
+                          and not final_network_try and key_idx + 1 < len(active_qa_keys)):
+                        # A slow or dropped connection says nothing about the video: one more key, never all of them (job time).
+                        network_rotated = rotated_next_key = True
                     break
             if not rotated_next_key:
                 break

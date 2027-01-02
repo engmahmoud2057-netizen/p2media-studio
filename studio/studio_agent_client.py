@@ -1,4 +1,8 @@
-"""One bounded JSON request from a Studio-side employee to the approved free Gemini chain ($0.00)."""
+"""One bounded JSON request from a Studio-side employee to the approved free Gemini chain ($0.00).
+
+Scene writing may name its channel in `written_for`: the site then lets the Founder's Grok write first inside the daily cap,
+and any refusal there continues on the free chain. Requests with pictures, which judge, never go that way.
+"""
 from __future__ import annotations
 
 import base64
@@ -17,6 +21,26 @@ def agent_keys() -> list[str]:
     return [k for k in dict.fromkeys(keys) if k and not k.startswith(("test", "gem-"))]
 
 
+def _ask_site_writer(prompt: str, channel_id: str, temperature: float) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    base, key = (os.environ.get(n, "").strip() for n in ("CREATOR_OS_BASE_URL", "STUDIO_BRIDGE_KEY"))
+    if not base or not key:
+        return None, {"model": "site_writer", "status": "NOT_CONNECTED"}
+    request = urllib.request.Request(
+        f"{base.rstrip('/')}/api/scene-author", method="POST",
+        data=json.dumps({"prompt": prompt, "channel_id": channel_id, "temperature": temperature}, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": "P2Media-Studio/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=105) as response:
+            answer = json.loads(response.read().decode("utf-8"))
+        reply = json.loads(answer["text"]) if answer.get("ok") else None
+        if isinstance(reply, dict):
+            return reply, {"model": answer.get("model"), "cost_usd": answer.get("cost_usd")}
+        return None, {"model": "site_writer", "status": str(answer.get("error") or "REPLY_NOT_OBJECT")[:60]}
+    except Exception as exc:
+        return None, {"model": "site_writer", "status": exc.code if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__}
+
+
 def ask_agent_json(
     prompt: str,
     *,
@@ -25,9 +49,15 @@ def ask_agent_json(
     temperature: float = 0.2,
     timeout: int = 60,
     max_attempts: int = 4,
+    written_for: str = "",
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Returns (reply, receipt). `None` means no usable answer, never an invented one."""
     receipt: dict[str, Any] = {"ok": False, "attempts": []}
+    if written_for and not images:
+        reply, said = _ask_site_writer(prompt, written_for, temperature)
+        if reply is not None:
+            return reply, {**receipt, "ok": True, **said}
+        receipt["attempts"].append(said)
     keys = agent_keys()
     if not keys:
         return None, {**receipt, "error": "NO_AGENT_KEY"}

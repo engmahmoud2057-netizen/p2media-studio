@@ -516,6 +516,39 @@ class StudioAtomicRuntime(unittest.TestCase):
                 self.assertEqual([(e['model'], e['returned_model']) for e in rejected],
                                  [('gemini-3.7-flash', reply.get('modelVersion'))])
 
+    def test_qa_accepts_a_reply_served_by_another_approved_model_and_names_the_model_that_reviewed(self):
+        # Production 2027-01-02 (EP-A181D656): Google served 3.8 for a 3.7 request and the finished review was thrown away.
+        for served in ('gemini-3.8-flash', 'models/gemini-3.8-flash-001'):
+            with self.subTest(served):
+                res, calls = self._run_qa_with_37_reply({'modelVersion': served, 'responseId': 'resp-38'})
+                self.assertEqual(calls[-1], 'gemini-3.7-flash')
+                self.assertTrue(res['can_export_publish'])
+                self.assertEqual((res['verifying_model'], res['response_id']), ('gemini-3.8-flash', 'resp-38'))
+
+    def test_qa_network_timeout_tries_one_more_key_per_model_and_stays_bounded(self):
+        verdict = {'score': 93, 'verdict': 'PASS', 'lip_sync_ok': True, 'pronunciation_ok': True, 'captions_ok': True, 'issues_ar': [], 'summary_ar': ''}
+        env = {'GEMINI_API_KEY': 'k1', 'GEMINI_API_KEY_BACKUP': 'k2', 'GEMINI_API_KEY_BACKUP_2': 'k3', 'STUDIO_QA_RETRY_DELAY_SEC': '0'}
+        for healthy_key, expected_calls in (('k2', 2), (None, 8)):
+            calls = []
+
+            def open_url(req, timeout=85):
+                model, key = req.full_url.split('/models/')[1].split(':')[0], req.get_header('X-goog-api-key')
+                calls.append((model, key))
+                if key != healthy_key:
+                    raise TimeoutError('slow')
+                return Response({'modelVersion': model, 'responseId': 'resp-ok',
+                                 'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(verdict)}]}}]})
+            with self.subTest(healthy_key=healthy_key), tempfile.TemporaryDirectory() as root, patch.dict(os.environ, env, clear=True), \
+                    patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
+                    patch.object(renderer.urllib.request, 'build_opener') as opener, contextlib.redirect_stdout(io.StringIO()):
+                video = Path(root) / 'output.mp4'
+                video.write_bytes(b'fixture')
+                opener.return_value.open.side_effect = open_url
+                res = renderer.audit_rendered_video_qa(video, EP, 40, Path(root), qualified_model='gemini-3.8-flash')
+                self.assertEqual(len(calls), expected_calls)
+                self.assertEqual(calls[:2], [('gemini-3.8-flash', 'k1'), ('gemini-3.8-flash', 'k2')])
+                self.assertEqual(res['can_export_publish'], healthy_key is not None)
+
     def test_qa_unverifiable_receipt_never_publishes_when_no_other_model_verifies(self):
         res, _ = self._run_qa_with_37_reply({'modelVersion': 'gemini-3.5-flash', 'responseId': 'resp-37'}, ok_36=False)
         self.assertFalse(res['can_export_publish'])

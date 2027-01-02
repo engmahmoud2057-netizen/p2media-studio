@@ -54,13 +54,13 @@ const REPLIES = {
     required_structural_fixes_ar: [], vetoed_reasons_ar: [],
     pitch_audits: [{ pitch_index: 0, score: 88, decision: 'SELECT', is_stretched_short: false, is_preachy_or_boring: false }] }),
   act1: () => ({
-    format: 'long', dialect: 'egyptian', topic_ar: TOPIC, release_decision: 'APPROVE', title_ar: TITLE,
+    format: 'long', dialect: 'fusha', topic_ar: TOPIC, release_decision: 'APPROVE', title_ar: TITLE,
     hook_ar: 'شرط واحد في المعاهدة كان شكله خسارة… وطلع مفتاح النصر.',
     description_ar: 'رحلة وثائقية هادئة تروي قصة أبي بصير وثبات الوفاء بالعهد في صلح الحديبية، وكيف تتحول الشدائد بالتخطيط الصادق والتوكل إلى فتح عظيم يغيّر مسار التاريخ. #السيرة_النبوية #صلح_الحديبية #مساحة_طمأنينة',
     pinned_comment_ar: 'إيه أكتر موقف أثر فيك في القصة؟ وصلِّ على النبي ﷺ 🤍',
     seo: { youtube_tags: ['صلح الحديبية', 'السيرة النبوية', 'أبو بصير', 'الوفاء بالعهد', 'مساحة طمأنينة', 'وثائقي إسلامي'], youtube_hashtags: ['#السيرة_النبوية', '#صلح_الحديبية', '#مساحة_طمأنينة'] },
     sharia_review: { passed: true, notes_ar: 'سليمة.' },
-    script: { production_engine: 'engine_athar_cinema', dialect: 'egyptian', voice_name: 'Charon', font_family: 'Amiri',
+    script: { production_engine: 'engine_athar_cinema', dialect: 'fusha', voice_name: 'Charon', font_family: 'Amiri',
       palette: { bg: '#0E1726', accent: '#E2B06B', text: '#F5F2EA' }, thumbnail_hook_ar: 'الشرط اللي انقلب',
       thumbnail_flux_prompt_en: '16:9 twilight desert mountain pass, no humans, no text',
       recommended_publish_time_cairo: '21:30', verse_mode: 'REFLECTION_ONLY', surah_ayah_ref: null,
@@ -214,6 +214,22 @@ test('Hajar rejection: the writer fixes the named chapter, other chapters stay w
   for (let n = 1; n <= 6; n += 1) assert.equal(script.scenes[n - 1].voiceover, makeChapterText(n));
   assert.match(script.scenes[6].voiceover, /شاهداً هادئاً/);
   assert.equal(script.workday_provenance.targeted_revisions, 1);
+});
+
+test('Formal narration under an Egyptian choice goes back to the writer once, then is released in Egyptian', async (t) => {
+  const spoken = (n) => `في الفصل ${n} المدينة سكتت فجأة ومحدش كان فاهم ليه. الراجل اللي وصل من مكة ده كان شايل سر، والناس بقت مش عارفة تعمل إيه. ${makeChapterText(n).split(' ').slice(0, 70).join(' ')} وكده الحكاية لسه مخلصتش، وده اللي هنعرفه دلوقتي.`;
+  const h = await setup(t, { replies: {
+    act1: () => { const a = REPLIES.act1(); a.dialect = a.script.dialect = 'egyptian'; return a; },
+    revision: () => ({ chapters: [1, 2, 3, 4, 5, 6, 7].map((n) => ({ chapter: n, voiceover: spoken(n) })) }),
+  } });
+  h.addEpisode('S1', h.today);
+  h.addEpisode('S2', h.today);
+  assert.equal((await h.release(h.today)).status, 'SPOKEN_DIALECT_MISMATCH');
+  assert.ok(h.prompts.act1.includes('لغة القناة المنطوقة: المصري المحكي') && h.prompts.pitch.includes('dialect_reason_ar'));
+  h.clearBackoff(h.today);
+  const second = await h.release(h.today);
+  assert.equal(second.ok, true, JSON.stringify(second));
+  assert.match(h.scriptOf(second.episode_id).scenes[0].voiceover, /محدش كان فاهم ليه/);
 });
 
 test('Hajar hold is never patched: the held draft and its revision base are both dropped', async (t) => {

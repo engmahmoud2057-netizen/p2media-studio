@@ -853,8 +853,6 @@ export async function clipLongEpisodeToShorts(env, { channelId = 'zozo_crew', ep
         : {
             ...s,
             use_lip_sync: false,
-            visual_source: s.visual_source || 'athar_cinema',
-            custom_engine_id: s.custom_engine_id || 'athar_cinema',
             sub_shots: Array.isArray(s.sub_shots) ? s.sub_shots.slice(0, 2) : undefined,
           }
     ));
@@ -879,9 +877,7 @@ export async function clipLongEpisodeToShorts(env, { channelId = 'zozo_crew', ep
         }
       : {
           ...longScript,
-          production_engine: 'engine_athar_cinema',
-          visual_engine: 'engine_athar_cinema',
-          directing_style_ar: `شورت ترويجي سينمائي 9:16 بمحرك أثر يفتح الفضول للحلقة الوثائقية «${longRow.title_ar}»`,
+          directing_style_ar: `شورت ترويجي سينمائي 9:16 يفتح الفضول للحلقة الوثائقية «${longRow.title_ar}»`,
           use_lip_sync: false,
           requires_gpu: false,
           music_allowed: false,

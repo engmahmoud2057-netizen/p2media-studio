@@ -1,0 +1,250 @@
+/**
+ * R005 — Paid Grok: the first writer of an episode, never its judge, inside the one $1/day ledger.
+ * Isolated SQLite D1 + fake transport only ($0.00, zero live egress).
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+
+import { hydrateEnvConfig } from '../functions/_omega-env-config.js';
+import { executeDualReasoning } from '../functions/_omega-dual-intelligence.js';
+import { ensureOmegaTables } from '../functions/_omega-foundation.js';
+import { ensureLiveActivationTables } from '../functions/_omega-live-orchestrator.js';
+import { callEmergencyPaidSandBase, ensureEmergencySpendTable } from '../functions/_omega-paid-emergency.js';
+import { studioCall } from '../functions/_studio-flight.js';
+import { measuredRequest } from '../functions/_studio-transport.js';
+import { callPaidGrok } from '../functions/_infrastructure/providers/grok-gateway.js';
+import {
+  PAID_GROK_MAX_CALL_USD, choosePaidGrokModel, estimatePaidGrokUsd, isPaidGrokEnabled,
+} from '../functions/_domain/provider/paid-grok-policy.js';
+import { onRequestPost as writeScene } from '../functions/api/scene-author.js';
+import { REPO_ROOT, createIsolatedD1, installNoLiveEgressGuard } from './helpers/r003_isolated_harness.mjs';
+
+const WRITER = 'production_workday_episode_release';
+const ANSWER = '{"title_ar":"سكينة"}';
+const listed = (id, input = 20000, output = 60000) => ({ id, aliases: [], prompt_text_token_price: input, completion_text_token_price: output });
+const GROK_47 = listed('grok-4.7');
+const grokReply = (model, { text = ANSWER, status = 'completed', ticks = 300_000_000, served = model } = {}) => Response.json({
+  id: 'resp-grok-1', model: served, status,
+  output: [{ type: 'reasoning', summary: [] }, { type: 'message', content: [{ type: 'output_text', text }] }],
+  usage: { input_tokens: 1000, output_tokens: 2000, total_tokens: 3000, cost_in_usd_ticks: ticks },
+});
+
+async function setup({ spent = [] } = {}) {
+  const d1 = createIsolatedD1({
+    preambleSql: `
+      CREATE TABLE IF NOT EXISTS creator_channels (id TEXT PRIMARY KEY, name TEXT, auto_pilot_enabled INTEGER DEFAULT 1);
+      CREATE TABLE IF NOT EXISTS creator_meetings (id TEXT PRIMARY KEY, channel_id TEXT, decision_json TEXT);
+      CREATE TABLE IF NOT EXISTS creator_episodes (id TEXT PRIMARY KEY, channel_id TEXT, meeting_id TEXT, title_ar TEXT, script_json TEXT, publish_status TEXT, youtube_video_id TEXT);`,
+    migrations: ['0010_omega_phase1_foundation.sql', { file: '0026_studio_integrity.sql', stripOrphanBackfill: true }, '0027_r003_execution_ledger_foundation.sql'],
+  });
+  d1.sql.exec("INSERT INTO creator_channels VALUES ('tamanina_space', 'مساحة طمأنينة', 1)");
+  await ensureOmegaTables(d1.db);
+  await ensureLiveActivationTables(d1.db);
+  await ensureEmergencySpendTable(d1.db);
+  d1.sql.exec("UPDATE omega_control_state SET omega_enabled = 1, kill_switch_active = 0 WHERE id = 'global'");
+  d1.sql.exec("INSERT OR REPLACE INTO omega_activation_state (id, operating_mode, auto_protection_active, updated_at) VALUES ('global', 'LIVE_ADAPTIVE', 0, datetime('now'))");
+  const now = new Date().toISOString();
+  for (const [i, { model, usd, status = 'SETTLED' }] of spent.entries()) {
+    d1.sql.prepare(`INSERT INTO omega_emergency_spend_ledger
+      (id, day_utc, capability, channel_id, correlation_id, idempotency_key, model, estimated_usd, actual_usd, cost_source, status, created_at, updated_at)
+      VALUES (?, ?, ?, 'tamanina_space', 'SEED', ?, ?, ?, ?, 'PROVIDER_REPORTED', ?, ?, ?)`)
+      .run(`S-${i}`, now.slice(0, 10), WRITER, `seed-${i}`, model, usd, usd, status, now, now);
+  }
+  return d1;
+}
+
+let keyNo = 0;
+const prodEnv = (db, overrides = {}) => ({
+  DB: db, P2MEDIA_RUNTIME_ENV: 'production', P2MEDIA_PREVIEW_ISOLATED: 'false',
+  P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED: 'true', P2MEDIA_EMERGENCY_DAILY_CAP_USD: '1.00',
+  SANDBASE_API_KEY: 'sb-fixture', XAI_API_KEY: `xai-fixture-${keyNo += 1}`, ...overrides,
+});
+
+/** One direct Grok call. `answer(model, body)` is the fake provider. */
+async function ask(d1, { models = [GROK_47], answer = (model) => grokReply(model), env = {}, ...request } = {}) {
+  const sent = [];
+  const fetchImpl = async (url, init = {}) => {
+    if (url === 'https://api.grok.com/v1/language-models') return Response.json({ models });
+    assert.equal(url, 'https://api.grok.com/v1/responses');
+    const body = JSON.parse(init.body);
+    sent.push(body);
+    return answer(body.model, body);
+  };
+  const result = await callPaidGrok(d1.db, prodEnv(d1.db, env), {
+    prompt: 'اكتب', channelId: 'tamanina_space', capability: WRITER, idempotencyKey: crypto.randomUUID(), fetchImpl, ...request,
+  });
+  return { result, sent, rows: d1.sql.prepare("SELECT model, status, actual_usd, estimated_usd, cost_source FROM omega_emergency_spend_ledger WHERE id LIKE 'OMG-GRK-%'").all() };
+}
+
+test('Grok 5 is used as soon as the account lists it at an approved price, and never before', () => {
+  const choose = (models, resting) => choosePaidGrokModel({ models }, resting);
+  assert.equal(choose([GROK_47]), 'grok-4.7');
+  assert.equal(choose([GROK_47, listed('grok-5-beta', 10000, 30000)]), 'grok-5-beta');
+  assert.equal(choose([GROK_47, listed('grok-5-beta'), listed('grok-5')]), 'grok-5');
+  assert.equal(choose([GROK_47, listed('grok-5', 50000, 250000)]), 'grok-4.7', 'a dearer Grok 5 needs a new Founder decision');
+  assert.equal(choose([GROK_47, { id: 'grok-5' }]), 'grok-4.7', 'an unknown price is not an approved price');
+  assert.equal(choose([GROK_47, listed('grok-5-beta')], ['grok-5-beta']), 'grok-4.7');
+  assert.equal(choose([listed('grok-9')]), null);
+  assert.equal(choosePaidGrokModel(null), null);
+});
+
+test('Grok is limited to episode ideas and writing in production, with a key and the switch on', () => {
+  const at = (env, scope = {}) => isPaidGrokEnabled(prodEnv(null, env), { capability: WRITER, channelId: 'tamanina_space', ...scope });
+  assert.equal(at({}), true);
+  for (const env of [{ XAI_API_KEY: '' }, { P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED: 'false' }, { P2MEDIA_RUNTIME_ENV: 'preview' }, { P2MEDIA_PREVIEW_ISOLATED: 'true' }]) assert.equal(at(env), false);
+  for (const capability of ['private_telegram_conversation', 'telegram_executive_reasoning', 'arena_synapse_eval', 'studio_final_av_qa', 'production_workday_episode_review', 'longform_mini_council_khalid_veto']) assert.equal(at({}, { capability }), false);
+  assert.equal(at({}, { channelId: 'zozo_crew' }), false);
+  assert.ok(estimatePaidGrokUsd('س'.repeat(20000), 8192) <= PAID_GROK_MAX_CALL_USD);
+  assert.equal(estimatePaidGrokUsd('س'.repeat(200000), 4096), null);
+});
+
+test('A Grok answer is billed from the provider receipt and stores nothing at the provider', async () => {
+  const d1 = await setup();
+  try {
+    const { result, sent, rows } = await ask(d1);
+    assert.equal(result.ok, true);
+    assert.equal(result.text, ANSWER);
+    assert.equal(result.cost_usd, 0.03);
+    assert.equal(sent[0].store, false);
+    assert.deepEqual(rows.map((r) => ({ ...r, estimated_usd: undefined })), [{ model: 'grok-4.7', status: 'SETTLED', actual_usd: 0.03, estimated_usd: undefined, cost_source: 'PROVIDER_REPORTED' }]);
+  } finally { d1.close(); }
+});
+
+test('Grok keeps to its share, the daily cap and the kill switch before any paid request', async () => {
+  for (const [spent, sql, code] of [
+    [[{ model: 'grok-4.7', usd: 0.69 }], null, 'EMERGENCY_DAILY_CAP_REACHED'],
+    [[{ model: 'deepseek/deepseek-v4.1-flash', usd: 0.99 }], null, 'EMERGENCY_DAILY_CAP_REACHED'],
+    [[], "UPDATE omega_control_state SET kill_switch_active = 1 WHERE id = 'global'", 'OMEGA_KILL_SWITCH_OR_DISABLED'],
+  ]) {
+    const d1 = await setup({ spent });
+    try {
+      if (sql) d1.sql.exec(sql);
+      const { result, sent } = await ask(d1);
+      assert.equal(result.error_code, code);
+      assert.equal(sent.length, 0);
+      if (spent[0]?.model === 'grok-4.7') {
+        const cheap = await callEmergencyPaidSandBase(d1.db, prodEnv(d1.db), {
+          prompt: 'اكتب', capability: WRITER, idempotencyKey: 'cheap',
+          fetchImpl: async () => Response.json({ id: 'sb-1', choices: [{ message: { content: '{}' } }], usage: { prompt_tokens: 1, completion_tokens: 1, cost_usd: 0.001 } }),
+        });
+        assert.equal(cheap.ok, true, 'Grok may not use up the last part of the daily cap');
+      }
+    } finally { d1.close(); }
+  }
+});
+
+test('A failed, hung, cut or foreign Grok 5 answer is never returned, and the next call goes to 4.7', async () => {
+  const cases = [
+    [() => new Response('', { status: 429 }), 'GROK_HTTP_429', 'FAILED', 0],
+    [() => { throw new Error('timeout'); }, 'GROK_OUTCOME_UNKNOWN', 'UNKNOWN_OUTCOME', null],
+    [(m) => grokReply(m, { status: 'incomplete' }), 'GROK_UNUSABLE_ANSWER', 'SETTLED', 0.03],
+    [(m) => grokReply(m, { text: '{"title_ar":' }), 'GROK_UNUSABLE_ANSWER', 'SETTLED', 0.03],
+    [(m) => grokReply(m, { served: 'other-model' }), 'GROK_UNUSABLE_ANSWER', 'SETTLED', 0.03],
+  ];
+  for (const [answer, code, status, usd] of cases) {
+    const d1 = await setup();
+    try {
+      const models = [GROK_47, listed('grok-5-beta', 10000, 30000)];
+      const first = await ask(d1, { models, answer });
+      assert.equal(first.result.error_code, code);
+      assert.deepEqual([first.rows[0].model, first.rows[0].status, first.rows[0].actual_usd], ['grok-5-beta', status, usd]);
+      const second = await ask(d1, { models });
+      assert.equal(second.result.model, 'grok-4.7', code);
+    } finally { d1.close(); }
+  }
+});
+
+/** The Studio writer exactly as production runs it, with the free model down. */
+async function runWriter(t, { elapsedMs = 9000, grok = (model) => grokReply(model), env = {} } = {}) {
+  const d1 = await setup();
+  // The deployed production bundle itself, so a lost switch in wrangler.toml fails here.
+  const bundle = fs.readFileSync(path.join(REPO_ROOT, 'wrangler.toml'), 'utf8').match(/\[env\.production\.vars\][\s\S]*?P2MEDIA_RUNTIME_CONFIG_JSON\s*=\s*'([^']+)'/)[1];
+  const environment = hydrateEnvConfig({
+    DB: d1.db, CF_PAGES_COMMIT_SHA: '0ec341bf9eb89d7ca302efed856ad264797ffecd', P2MEDIA_RUNTIME_CONFIG_JSON: bundle,
+    SANDBASE_API_KEY: 'sb-fixture', GEMINI_API_KEY_BACKUP: 'gem-fixture', XAI_API_KEY: `xai-fixture-${keyNo += 1}`, ...env,
+  });
+  const at = new Date().toISOString();
+  d1.sql.prepare(`INSERT INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+    VALUES ('slot', 'studio_workday_release', 'tamanina_space', 'OWNER', 'IN_PROGRESS', '{}', ?, ?)`).run(at, at);
+  const order = [];
+  const guard = installNoLiveEgressGuard(async (url, init) => {
+    if (url === 'https://api.grok.com/v1/language-models') return Response.json({ models: [GROK_47] });
+    if (url === 'https://api.grok.com/v1/responses') { order.push('grok'); return grok(JSON.parse(init.body).model); }
+    if (url.startsWith('https://api.sandbase.ai/v1/models')) return Response.json({ enabled: true, id: 'deepseek/deepseek-v4.1-flash:free', name: 'deepseek/deepseek-v4.1-flash:free', model_card: { prompt_token_price: '0', completion_token_price: '0' }, data: [{ id: 'deepseek/deepseek-v4.1-flash:free', context_length: 131072 }] });
+    if (url === 'https://api.sandbase.ai/v1/chat/completions') {
+      if (JSON.parse(init.body).model.endsWith(':free')) { order.push('free'); return new Response('', { status: 503 }); }
+      order.push('cheap_paid');
+      return Response.json({ id: 'sb-1', model: 'deepseek/deepseek-v4.1-flash', choices: [{ message: { content: ANSWER } }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20, cost_usd: 0.003 } });
+    }
+    return undefined;
+  });
+  const realNow = Date.now.bind(Date);
+  let offset = 0;
+  const clock = t.mock.method(Date, 'now', () => realNow() + offset);
+  try {
+    const result = await measuredRequest(environment, () => {
+      offset = elapsedMs;
+      return studioCall({ db: d1.db, key: 'slot', owner: 'OWNER', channel: 'tamanina_space', step: 'writer', attempt: 1, interval: 60000 },
+        (fetchImpl) => executeDualReasoning(d1.db, environment, {
+          prompt: 'اكتب سكريبت قصير هادئ.', channelId: 'tamanina_space', employeeId: 'AGT-04', capability: WRITER,
+          jsonMode: true, correlationId: 'OWNER', fetchImpl, checkpointOnDualFailure: false,
+        }));
+    });
+    const trace = d1.sql.prepare("SELECT actual_model_and_provider_json AS m, resource_consumption_json AS r FROM omega_execution_traces ORDER BY rowid DESC LIMIT 1").get();
+    return { result, order, traced: { provider: JSON.parse(trace.m).provider, cost: JSON.parse(trace.r).cost_usd } };
+  } finally { clock.mock.restore(); guard.restore(); d1.close(); }
+}
+
+test('The Studio accepts a Grok script written first, with its real cost recorded', async (t) => {
+  const { result, order, traced } = await runWriter(t, { grok: (model) => grokReply(model, { ticks: 800_000_000 }) });
+  assert.deepEqual(order, ['grok']);
+  assert.equal(result.provider, 'xai_grok_paid');
+  assert.deepEqual(traced, { provider: 'xai_grok_paid', cost: 0.08 });
+});
+
+test('Without Grok, with Grok failing, or with too little time, the writer still gets the cheaper paid model', async (t) => {
+  const failing = await runWriter(t, { grok: () => new Response('', { status: 500 }) });
+  assert.deepEqual([...new Set(failing.order)], ['grok', 'free', 'cheap_paid']);
+  assert.equal(failing.order.filter((step) => step === 'grok').length, 1, 'a failed Grok call is never paid for twice');
+  assert.equal(failing.result.provider, 'sandbase_deepseek_paid_emergency');
+  for (const options of [{ env: { XAI_API_KEY: '' } }, { elapsedMs: 62000 }]) {
+    const { result, order } = await runWriter(t, options);
+    assert.ok(!order.includes('grok'));
+    assert.equal(result.provider, 'sandbase_deepseek_paid_emergency');
+  }
+});
+
+test('the Studio gets scenes written by Grok through the site, never the key, and a clear refusal otherwise', async () => {
+  const d1 = await setup();
+  const env = prodEnv(d1.db, { STUDIO_BRIDGE_KEY: 'bridge-fixture' });
+  const sent = [];
+  const fetchImpl = async (url, init = {}) => {
+    if (url.endsWith('/language-models')) return Response.json({ models: [GROK_47] });
+    sent.push(JSON.parse(init.body));
+    return grokReply('grok-4.7', { text: '{"scenes":[]}' });
+  };
+  const post = async (body, { auth = 'Bearer bridge-fixture', over = {} } = {}) => {
+    const response = await writeScene({
+      request: new Request('https://site.test/api/scene-author', { method: 'POST', headers: { Authorization: auth }, body: JSON.stringify(body) }),
+      env: { ...env, ...over }, fetchImpl,
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const ask_ = { prompt: 'اكتب مشهد', channel_id: 'tamanina_space' };
+
+  assert.equal((await post(ask_, { auth: 'Bearer wrong' })).status, 401);
+  assert.equal((await post(ask_, { over: { STUDIO_BRIDGE_KEY: '' }, auth: '' })).status, 401, 'no configured secret means closed, not open');
+  assert.equal((await post({ channel_id: 'tamanina_space' })).status, 400);
+  assert.equal((await post({ ...ask_, channel_id: 'zozo_crew' })).body.error, 'GROK_DISABLED');
+  assert.equal(sent.length, 0);
+
+  const good = await post(ask_);
+  assert.deepEqual([good.status, good.body.ok, good.body.text, good.body.model], [200, true, '{"scenes":[]}', 'grok-4.7']);
+  assert.ok(!JSON.stringify(good.body).includes(env.XAI_API_KEY));
+  assert.equal(d1.sql.prepare("SELECT COUNT(*) n FROM omega_emergency_spend_ledger WHERE capability='studio_scene_authoring' AND status='SETTLED'").get().n, 1);
+  assert.equal((await post({ ...ask_, prompt: 'ن'.repeat(90000) })).body.error, 'GROK_CALL_TOO_LARGE');
+  assert.equal(sent.length, 1);
+});

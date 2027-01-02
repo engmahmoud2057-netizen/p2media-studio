@@ -191,7 +191,7 @@ test('Saga v2 E2E: Wave 2A checkpoints cleanly in D1 on Stage 2B outage and resu
         return Response.json({
           id: `sb-2a-${stageHits.wave2a}`, model,
           choices: [{ message: { content: JSON.stringify({
-            format: 'long', dialect: 'egyptian',
+            format: 'long', dialect: 'fusha',
             topic_ar: 'قصة أبي بصير وثبات الوفاء بالعهد في صلح الحديبية',
             release_decision: 'APPROVE',
             title_ar: 'الهروب اللي غيّر شروط صلح الحديبية',
@@ -201,7 +201,7 @@ test('Saga v2 E2E: Wave 2A checkpoints cleanly in D1 on Stage 2B outage and resu
             seo: { youtube_tags: ['صلح الحديبية', 'السيرة النبوية', 'أبو بصير', 'الوفاء بالعهد', 'مساحة طمأنينة', 'وثائقي إسلامي'], youtube_hashtags: ['#السيرة_النبوية', '#صلح_الحديبية', '#مساحة_طمأنينة'] },
             sharia_review: { passed: true, notes_ar: 'مراجعة شرعية سليمة.' },
             script: {
-              production_engine: 'engine_athar_cinema', dialect: 'egyptian', voice_name: 'Charon',
+              production_engine: 'engine_athar_cinema', dialect: 'fusha', voice_name: 'Charon',
               voice_acting_style_en: 'Calm documentary storyteller', font_family: 'Amiri',
               palette: { bg: '#0E1726', accent: '#E2B06B', text: '#F5F2EA' },
               thumbnail_style: 'cinematic_minimal', thumbnail_hook_ar: 'الشرط اللي انقلب',

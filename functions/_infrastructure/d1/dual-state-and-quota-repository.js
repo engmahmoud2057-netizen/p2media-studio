@@ -36,6 +36,7 @@ import {
   extractPriorCouncilTimeoutInfo,
   parseCairoOrIsoTimestampMs,
 } from "../../_domain/provider/dual-routing-policies.js";
+import { isApprovedPaidGrokReceipt } from "../../_domain/provider/paid-grok-policy.js";
 import { parseQualifiedGeminiModels } from "../providers/provider-runtime-helpers.js";
 
 export async function reserveStudioGemini(env,{model,channelId,key,correlationId}) {
@@ -685,6 +686,7 @@ export async function writeDualTrace(db, {
             : (provider === 'sandbase_deepseek_paid_emergency'
                 && typeof usage?.cost_usd === 'number' && Number.isFinite(usage.cost_usd)
                 && usage.cost_usd >= 0 && usage.cost_usd <= 0.05
+                || isApprovedPaidGrokReceipt(provider, usage)
                 ? usage.cost_usd
                 : null)),
     }),

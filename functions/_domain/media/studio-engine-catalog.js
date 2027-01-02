@@ -56,6 +56,16 @@ export const CANONICAL_STUDIO_ENGINE_CATALOG = Object.freeze([
   }),
 ]);
 
+/** Every way the Studio can film a scene. The list starts at a different one each day, so none wins by standing first. */
+export function rotateEngineChoices(day = '') {
+  const offset = Math.floor(Date.parse(`${String(day).slice(0, 10)}T00:00:00Z`) / 86400000) || 0;
+  const turn = (list) => list.map((_, i) => list[(i + offset) % list.length]);
+  return {
+    engines: turn(['engine_d_hybrid', 'flux_ai_scenic', 'motion_director', 'stock', 'engine_athar_cinema', 'modern_parallax_canvas', 'engine_c_motion_board']),
+    sources: turn(['flux', 'motion_director', 'stock', 'athar_cinema', 'motion_board']),
+  };
+}
+
 function safeParseObject(raw) {
   if (!raw) return {};
   if (typeof raw === 'object') return raw;
