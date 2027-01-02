@@ -230,7 +230,10 @@ export function resolveCollisionFreePublishSchedule({
   occupiedUtcSlots = [],
   slot = 'primary',
   maxHorizonHours = 48,
+  notBeforeMs = 0, // nothing may open to viewers before this moment
 } = {}) {
+  const earliestMs = Math.max(Date.now(), notBeforeMs);
+  const earliestDate = notBeforeMs ? new Date(earliestMs + 2 * 60 * 60 * 1000).toISOString().slice(0, 10) : '';
   const occupied = new Set(
     (Array.isArray(occupiedUtcSlots) ? occupiedUtcSlots : [])
       .map((iso) => String(iso || '').trim().slice(0, 16))
@@ -248,7 +251,8 @@ export function resolveCollisionFreePublishSchedule({
     const totalMin = ((baseH * 60 + baseM + delta) % 1440 + 1440) % 1440;
     const candHhmm = `${String(Math.floor(totalMin / 60)).padStart(2, '0')}:${String(totalMin % 60).padStart(2, '0')}`;
     const sched = buildScheduledPublishAtIso(candHhmm, {
-      baseDateCairo,
+      baseDateCairo: earliestDate > baseDateCairo ? earliestDate : baseDateCairo,
+      nowMs: earliestMs,
       rollToNextDay: true,
       maxHorizonHours,
     });

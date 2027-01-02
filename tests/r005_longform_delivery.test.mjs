@@ -525,3 +525,13 @@ test('Progress rules: what may continue, pause, be patched or be dropped', () =>
   assert.ok(!('on_screen_subtitle_ar' in copy));
   assert.equal(own.on_screen_subtitle_ar, 'ملخص');
 });
+
+test('The long episode is scheduled after the first Short of the day, whatever hour its writers chose', async (t) => {
+  const h = await setup(t);
+  const first = new Date(Date.now() + 20 * 3600000).toISOString();
+  h.addEpisode('S1', h.today, { script: { scheduled_publish_at: first } });
+  h.addEpisode('S2', h.today, { script: { scheduled_publish_at: new Date(Date.now() + 23 * 3600000).toISOString() } });
+  const done = await h.release(h.today);
+  assert.equal(done.ok, true, JSON.stringify(done));
+  assert.ok(Date.parse(h.scriptOf(done.episode_id).scheduled_publish_at) > Date.parse(first));
+});

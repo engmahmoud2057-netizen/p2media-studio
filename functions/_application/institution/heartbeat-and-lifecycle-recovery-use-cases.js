@@ -6,6 +6,7 @@
 import { eligibleStudioRevision, PERSISTENT_TRANSIENT_MAX_ATTEMPTS } from "../../_studio-remediation.js";
 import { releaseDailyLongformEpisode, checkDailyShortsCompletedGate } from "../media/release-longform-episode-use-case.js";
 import { longformRunsOfDay } from "../media/longform-daily-runs.js";
+import { ensureReadIndexes } from "../../_infrastructure/d1/read-indexes-repository.js";
 import { cairoNow, extractJsonSafe, uid } from "../../_creator-core.js";
 import { hydrateEnvConfig } from "../../_omega-env-config.js";
 import {
@@ -1208,6 +1209,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
   if (ctrl?.kill_switch_active) {
     return { ok: false, skipped: true, status: 'OMEGA_KILL_SWITCH_ACTIVE' };
   }
+  await ensureReadIndexes(db);
 
   const reaped = await reapStaleIdempotencyLocks(db, { thresholdMinutes: 25, nowMs, studioReleaseThresholdMinutes: 8 }).catch(() => ({ ok: false, reaped_count: 0 }));
   const { _guard_verdict: _hbGuardInternal, ...providerQuotaGuard } = await runLiveProviderQuotaGuardSweep(db, channelId)
