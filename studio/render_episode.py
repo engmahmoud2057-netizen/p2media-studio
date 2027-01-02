@@ -3729,24 +3729,17 @@ def mix_halal_ambience_under_voice_wav(
 
 
 def _video_camera_crop_filter(camera_motion: str, dur_s: float, width: int = 1080, height: int = 1920) -> str:
-    """Smooth zero-jitter FFmpeg camera pan/tilt/drift filter for 9:16 Shorts and 16:9 Long-Form video clips."""
-    cam = str(camera_motion or "").strip().lower().replace("-", "_")
-    d = max(1.0, round(float(dur_s), 2))
-    ow, oh = int(round(width * 1.111)), int(round(height * 1.111))
-    dw, dh = int(round(width * 1.078)), int(round(height * 1.078))
-    if cam == "pan_right":
-        return f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={width}:{height}:x='min(iw-{width},max(0,(iw-{width})*t/{d}))':y='(ih-{height})/2',fps=24"
-    if cam == "pan_left":
-        return f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={width}:{height}:x='min(iw-{width},max(0,(iw-{width})*(1-t/{d})))':y='(ih-{height})/2',fps=24"
-    if cam == "tilt_up":
-        return f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={width}:{height}:x='(iw-{width})/2':y='min(ih-{height},max(0,(ih-{height})*(1-t/{d})))',fps=24"
-    if cam == "tilt_down":
-        return f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={width}:{height}:x='(iw-{width})/2':y='min(ih-{height},max(0,(ih-{height})*t/{d}))',fps=24"
-    if cam == "dramatic_drift":
-        return f"scale={dw}:{dh}:force_original_aspect_ratio=increase,crop={width}:{height}:x='min(iw-{width},max(0,(iw-{width})*(0.5+0.42*sin(0.7*t))))':y='min(ih-{height},max(0,(ih-{height})*(0.75-0.55*t/{d})))',fps=24"
-    if width == 1080 and height == 1920:
-        return "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24"
-    return f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps=24"
+    """Smooth cinema FFmpeg camera filter for 9:16 Shorts and 16:9 Long-Form video clips."""
+    raw = str(camera_motion or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if not raw:
+        if width == 1080 and height == 1920:
+            return "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24"
+        return f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},setsar=1,fps=24"
+    try:
+        from studio.cinema_camera_engine import build_video_camera_filter
+    except ImportError:
+        from cinema_camera_engine import build_video_camera_filter
+    return build_video_camera_filter(raw, dur_s, width=width, height=height, fps=24)
 
 
 def _composite_stock_with_timed_captions(
@@ -3765,12 +3758,14 @@ def _composite_stock_with_timed_captions(
     """Composites muted (-an) stock video with voice-synced timed RTL phrase overlays (reusing precomputed
     Whisper/speech-span caption_phrases) or a single static card for Quran/short-line scenes."""
     try:
+        from studio.cinema_camera_engine import select_organic_fallback_camera_motion
         from studio.engine_c_motion_board import (
             render_timed_caption_overlays_batch,
             render_transparent_arabic_overlay_png,
             split_arabic_caption_phrases,
         )
     except ImportError:
+        from cinema_camera_engine import select_organic_fallback_camera_motion
         from engine_c_motion_board import (
             render_timed_caption_overlays_batch,
             render_transparent_arabic_overlay_png,
@@ -4057,6 +4052,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
       - Strictly enforces verified Quranic Uthmani text + verified human reciter audio (ZERO TTS for Quran), ZERO music, and POLICY_RELIGIOUS_MODESTY_GUARD."""
     try:
         from studio.religious_content_guard import assert_tamanina_modesty_prompt_safe, audit_religious_content, fetch_verified_quran_verse
+        from studio.cinema_camera_engine import select_organic_fallback_camera_motion
         from studio.engine_c_motion_board import (
             SUPPORTED_MOTION_MODES,
             assess_custom_svg_richness,
@@ -4072,6 +4068,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         )
     except ImportError:
         from religious_content_guard import assert_tamanina_modesty_prompt_safe, audit_religious_content, fetch_verified_quran_verse
+        from cinema_camera_engine import select_organic_fallback_camera_motion
         from engine_c_motion_board import (
             SUPPORTED_MOTION_MODES,
             assess_custom_svg_richness,
@@ -4438,7 +4435,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "metrics": s.get("metrics") if isinstance(s.get("metrics"), list) else (sc.get("metrics") if isinstance(sc.get("metrics"), list) else []),
                 "steps": s.get("steps") if isinstance(s.get("steps"), list) else (sc.get("steps") if isinstance(sc.get("steps"), list) else []),
                 "nodes": s.get("nodes") if isinstance(s.get("nodes"), list) else (sc.get("nodes") if isinstance(sc.get("nodes"), list) else []),
-                "camera_motion": str(s.get("camera_motion") or sc.get("camera_motion") or "push_in"),
+                "camera_motion": (
+                    str(s.get("camera_motion") or sc.get("camera_motion") or "").strip()
+                    or select_organic_fallback_camera_motion(idx, seed=ep_seed, is_opening_hook=(idx == 0))
+                ),
                 "custom_svg_art": str(s.get("custom_svg_art") or ""),
                 "custom_scene_html": str(s.get("custom_scene_html") or ""),
                 "custom_engine_id": str(s.get("custom_engine_id") or sc.get("custom_engine_id") or "").strip().lower(),
@@ -4860,7 +4860,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             if mb_flux.get("ok") and seg_mp4.exists():
                                 rendered_stock = True
                                 scene_engines_used.append("flux_ai_scenic_cloudflare")
-                                print(f"[FREE STUDIO FLUX SCENIC] Scene {idx+1}: generated original Cloudflare FLUX backdrop ({ch_id}, cam={scene_spec.get('camera_motion')})")
+                                print(
+                                    f"[FREE STUDIO FLUX SCENIC] Scene {idx+1}: generated original Cloudflare FLUX backdrop "
+                                    f"({ch_id}, cam={scene_spec.get('camera_motion')}, renderer={mb_flux.get('camera_renderer')}, "
+                                    f"unique_frames={mb_flux.get('unique_frames_rendered')})"
+                                )
                     elif img_b64:
                         print(f"[WARN] FLUX scenic scene {idx+1} returned corrupt/invalid image bytes; falling back to stock/motion")
                         want_stock = True

@@ -44,63 +44,82 @@ SUPPORTED_MOTION_MODES = frozenset({
     "creative_cinematic_motion_graphics",
 })
 
-SUPPORTED_CAMERA_MOTIONS = frozenset({
-    "push_in",
-    "pull_out",
-    "pan_right",
-    "pan_left",
-    "tilt_up",
-    "tilt_down",
-    "dramatic_drift",
-    "static_clean",
-})
+try:
+    from studio.cinema_camera_engine import (
+        CINEMA_CAMERA_MOTIONS,
+        is_scene_eligible_for_cinema_camera,
+        normalize_cinema_camera_motion,
+        render_cinema_camera_scenes_to_mp4,
+    )
+except ImportError:
+    from cinema_camera_engine import (
+        CINEMA_CAMERA_MOTIONS,
+        is_scene_eligible_for_cinema_camera,
+        normalize_cinema_camera_motion,
+        render_cinema_camera_scenes_to_mp4,
+    )
+
+SUPPORTED_CAMERA_MOTIONS = CINEMA_CAMERA_MOTIONS
 
 
 def normalize_camera_motion(raw_cam: Any, *, default: str = "push_in") -> str:
-    c = str(raw_cam or "").strip().lower().replace("-", "_").replace(" ", "_")
-    aliases = {
-        "zoom_in": "push_in",
-        "ken_burns": "dramatic_drift",
-        "drift": "dramatic_drift",
-        "zoom_out": "pull_out",
-        "reveal": "pull_out",
-        "static": "static_clean",
-        "none": "static_clean",
-    }
-    c = aliases.get(c, c)
-    return c if c in SUPPORTED_CAMERA_MOTIONS else default
+    return normalize_cinema_camera_motion(raw_cam, default=default)
 
 
 def _compute_camera_css_transform(camera_motion: str, progress: float, t_sec: float = 0.0) -> str:
-    """Computes smooth 24fps CSS transform for FLUX / still-image backdrops freely chosen by AGT-15 Malek."""
+    """Computes smooth CSS transform fallback for FLUX / still-image backdrops when DOM renderer is active."""
     p = max(0.0, min(1.0, float(progress)))
-    # Smooth cubic ease-out / ease-in-out feel
+    t = max(0.0, float(t_sec))
     eased = round(p * p * (3.0 - 2.0 * p), 4)
+    out_cubic = round(1.0 - (1.0 - p) ** 3, 4)
     cam = normalize_camera_motion(camera_motion)
     if cam == "pull_out":
-        sc = round(1.14 - 0.14 * eased, 4)
+        sc = round(1.18 - 0.16 * out_cubic, 4)
         return f"scale({sc})"
     if cam == "pan_right":
-        tx = round(-4.5 + 9.0 * eased, 3)
-        return f"scale(1.13) translateX({tx}%)"
+        tx = round(-5.2 + 10.4 * eased, 3)
+        return f"scale(1.15) translateX({tx}%)"
     if cam == "pan_left":
-        tx = round(4.5 - 9.0 * eased, 3)
-        return f"scale(1.13) translateX({tx}%)"
+        tx = round(5.2 - 10.4 * eased, 3)
+        return f"scale(1.15) translateX({tx}%)"
     if cam == "tilt_up":
-        ty = round(4.2 - 8.4 * eased, 3)
-        return f"scale(1.13) translateY({ty}%)"
+        ty = round(4.8 - 9.6 * eased, 3)
+        return f"scale(1.15) translateY({ty}%)"
     if cam == "tilt_down":
-        ty = round(-4.2 + 8.4 * eased, 3)
-        return f"scale(1.13) translateY({ty}%)"
+        ty = round(-4.8 + 9.6 * eased, 3)
+        return f"scale(1.15) translateY({ty}%)"
+    if cam == "whip_push":
+        punch = 1.0 - math.exp(-t * 4.2) if t > 0.0 else 0.0
+        sc = round(1.01 + 0.09 * punch + 0.09 * out_cubic, 4)
+        rot = round(0.45 * (1.0 - out_cubic), 3)
+        return f"scale({sc}) rotate({rot}deg)"
+    if cam == "orbit_arc":
+        arc = math.sin(math.pi * p)
+        sc = round(1.08 + 0.10 * out_cubic, 4)
+        tx = round(-3.8 + 7.6 * eased, 3)
+        ty = round(-2.0 * arc, 3)
+        rot = round(-0.55 + 1.10 * eased, 3)
+        return f"scale({sc}) translate({tx}%, {ty}%) rotate({rot}deg)"
+    if cam == "dolly_zoom":
+        sc = round(1.03 + 0.17 * out_cubic, 4)
+        ty = round(-1.6 * eased, 3)
+        return f"scale({sc}) translateY({ty}%)"
+    if cam == "handheld_breath":
+        sc = round(1.07 + 0.06 * eased, 4)
+        tx = round(1.6 * math.sin(t * 0.85) + 0.8 * math.sin(t * 1.9), 3)
+        ty = round(1.3 * math.cos(t * 0.72), 3)
+        rot = round(0.32 * math.sin(t * 0.74), 3)
+        return f"scale({sc}) translate({tx}%, {ty}%) rotate({rot}deg)"
     if cam == "dramatic_drift":
-        sc = round(1.04 + 0.11 * eased, 4)
-        tx = round(2.4 * math.sin(t_sec * 0.65), 3)
-        ty = round(1.8 * math.cos(t_sec * 0.50) - 1.5 * eased, 3)
-        return f"scale({sc}) translate({tx}%, {ty}%)"
+        sc = round(1.05 + 0.13 * out_cubic, 4)
+        tx = round(2.8 * math.sin(t * 0.62), 3)
+        ty = round(2.0 * math.cos(t * 0.48) - 1.8 * eased, 3)
+        rot = round(0.42 * math.sin(t * 0.52), 3)
+        return f"scale({sc}) translate({tx}%, {ty}%) rotate({rot}deg)"
     if cam == "static_clean":
         return "scale(1.0)"
     # Default: push_in
-    sc = round(1.0 + 0.11 * eased, 4)
+    sc = round(1.02 + 0.15 * out_cubic, 4)
     return f"scale({sc})"
 
 UNSAFE_CODE_RE = re.compile(
@@ -1082,6 +1101,23 @@ def render_motion_board_mp4(
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
 
     width, height, fps = clean["width"], clean["height"], clean["fps"]
+    # Fast-path True 24/30fps Sub-Pixel 3D Homography Cinema Camera for FLUX / still-image backdrop scenes
+    # (eliminates 8fps Playwright frame-hold judder & 720p upscaling while preserving exact Arabic RTL overlays & safe zones!)
+    if clean["scenes"] and all(is_scene_eligible_for_cinema_camera(sc) for sc in clean["scenes"]):
+        try:
+            return render_cinema_camera_scenes_to_mp4(
+                clean,
+                output_mp4,
+                audio_path=audio_path,
+                contact_sheet_path=contact_sheet_path,
+                ffmpeg_bin=ffmpeg_bin,
+                render_single_overlay_fn=render_transparent_arabic_overlay_png,
+                render_batch_overlays_fn=render_timed_caption_overlays_batch,
+                split_phrases_fn=split_arabic_caption_phrases,
+            )
+        except Exception as cinema_err:
+            print(f"[WARN] Cinema sub-pixel camera fallback to Playwright DOM renderer: {cinema_err}")
+
     # Render at crisp 720x1280 internally for ultra-fast CPU speed on Playwright, then upscale cleanly to 1080x1920 via FFmpeg lanczos
     render_w = min(width, 720)
     render_h = int(round(render_w * (height / width)))
@@ -1191,6 +1227,7 @@ def render_motion_board_mp4(
     return {
         "ok": True,
         "engine": "engine_c_motion_board",
+        "camera_renderer": "playwright_dom",
         "encoder_used": encoder_used,
         "output_mp4": str(output_mp4),
         "audio_track_file": str(audio_path) if (audio_path and Path(audio_path).exists()) else None,
