@@ -101,3 +101,44 @@ test('Stage8 Neon audit hardening: malformed episode script_json returns clean 4
  const uiSrc=readFileSync(new URL('../public/astra/ui.js',import.meta.url),'utf8');
  assert.match(uiSrc,/data-id="\$\{e\(k\)\}">\$\{e\(label\)\}/);
 });
+test('Astra registration accepts only direct channel addresses',async()=>{
+ const {channelAddress}=await import('../public/astra/registration.js');
+ const id='UC'+'a'.repeat(22);
+ assert.deepEqual(channelAddress('youtube.com/channel/'+id+'?si=token'),{youtube_channel_id:id});
+ assert.deepEqual(channelAddress('https://m.youtube.com/@%D9%86%D9%88%D8%B1/videos'),{handle:'@نور'});
+ assert.deepEqual(channelAddress('@studio_1'),{handle:'@studio_1'});
+ for(const s of ['https://www.youtube.com.bad/@hi','https://youtube.com@evil.net/@xx','youtube.com/watch?v=x','@a/b','https://youtube.com/%FF','UCabc','javascript:alert()'])assert.equal(channelAddress(s),null);
+});
+test('Astra registration lists unused authorized slots, keeps new channels paused and deduplicates by target',async t=>{
+ const {env,req,d}=setup(t);
+ const {onRequest}=await import('../functions/api/channels.js');
+ env.P2MEDIA_R003_AUTHORIZED_SCOPES+=',p2media:studio_release,p2media:delta,p2media:trim_,p2media:invalid-name';
+ const route='r003-read?view=astra_channels&registration=1&business_id=alpha';
+ const listing=()=>onRequestGet({request:req(route),env});
+ assert.equal((await onRequestGet({request:req(route,undefined,false),env})).status,401);
+ const slots=async()=> (await (await listing()).json()).available;
+ assert.deepEqual(await slots(),['gamma','delta']);
+ env.P2MEDIA_FF_R003_UI_COMMANDS_V2=false;
+ assert.equal((await listing()).status,403);
+ env.P2MEDIA_FF_R003_UI_COMMANDS_V2=true;
+ for(const col of ['handle','youtube_channel_id','tiktok_handle','niche_ar','default_dialect','audience_mode','country_code','subscribers','watch_hours_28d','ctr_percent','avg_pct_viewed','ypp_status']){
+   d.sql.exec('ALTER TABLE creator_channels ADD COLUMN '+col);
+ }
+ const {revision}=await version(env.DB,'alpha');
+ const submit=id=>middleware({request:req('channels',{action:'add_channel',tenant_id:'p2media',business_id:'alpha',
+   id,name:'Studio '+id,handle:'@'+id,revision,confirm:true,idempotency_key:crypto.randomUUID()}),env,next:request=>onRequest({env,request})});
+ assert.equal((await submit('trim_')).status,403);
+ assert.equal((await submit('unlisted')).status,403);
+ for(const id of ['gamma','delta']){
+   const res=await submit(id);
+   assert.equal(res.status,200,await res.text());
+   assert.equal((await submit(id)).status,409);
+   const row=d.sql.prepare('SELECT * FROM creator_channels WHERE id=?').get(id);
+   assert.equal(row.auto_pilot_enabled,0);
+   assert.equal(row.handle,'@'+id);
+   assert.equal(row.youtube_channel_id,'PENDING');
+ }
+ assert.deepEqual(await slots(),[]);
+ d.sql.exec("UPDATE creator_channels SET auto_pilot_enabled=0 WHERE id='alpha'");
+ assert.equal((await listing()).status,403);
+});

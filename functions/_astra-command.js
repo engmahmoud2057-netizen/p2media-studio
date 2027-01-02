@@ -18,6 +18,12 @@ export function allowed(env,id){
  const flags=resolveR003FeatureFlags(env,{businessId:id});
  return grants(env).has(id)&&flags.ui.R003_UI_READ_SHELL_V2&&flags.backend.R003_READ_CONTRACT_V2;
 }
+// Keep the authorization check identical on discovery and on submission.
+// Reject names the underlying channel writer would normalize to a different scope.
+export function registrationTarget(env,id){
+ return typeof id==='string'&&/^[a-z0-9][a-z0-9_]{0,30}[a-z0-9]$/.test(id)
+   &&!['global','studio_release'].includes(id)&&!!env.P2MEDIA_R003_AUTHORIZED_SCOPES&&allowed(env,id);
+}
 export async function version(db,id){
  const c=await db.prepare('SELECT id,updated_at,auto_pilot_enabled,character_bible_json FROM creator_channels WHERE id=?').bind(id).first();
  if(!c)return null;
@@ -90,9 +96,9 @@ export async function command(request,env,next){
    b.enabled=x.enabled;
  }
  if(a==='add_channel'){
-   if(typeof x.id!=='string'||typeof x.name!=='string'||!String(env.P2MEDIA_R003_AUTHORIZED_SCOPES||'').split(',').some(s=>s.trim()==='p2media:'+x.id))return json(403,'TARGET');
+   if(!registrationTarget(env,x.id))return json(403,'TARGET');
    if(await db.prepare('SELECT id FROM creator_channels WHERE id=?').bind(x.id).first())return json(409,'EXISTS');
-   if(!/^[a-z0-9][a-z0-9_]{1,31}$/.test(x.id)||['global','studio_release'].includes(x.id)||!allowed(env,x.id)||!x.name?.trim())return bad();
+   if(typeof x.name!=='string'||!x.name.trim())return bad();
    Object.assign(b,{id:x.id,name:x.name,handle:x.handle,youtube_channel_id:x.youtube_channel_id});
  }
  if(a==='update_character_bible'){
@@ -137,7 +143,7 @@ export async function command(request,env,next){
  }
  const now=new Date().toISOString();
  const lane=a==='emergency_kill_switch'?'global-kill':global?'global-control':id;
- const operation=[lane,a,v.revision].join(':');
+ const operation=[lane,a,v.revision,...(a==='add_channel'?[x.id]:[])].join(':');
  const lock=await db.prepare(`INSERT OR IGNORE INTO omega_idempotency_keys
  (idempotency_key,scope,channel_id,correlation_id,status,created_at,updated_at)
  SELECT ?,'astra_command',?,?,'IN_PROGRESS',?,? WHERE NOT EXISTS

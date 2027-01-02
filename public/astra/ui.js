@@ -18,6 +18,7 @@ const icons={
 };
 const icon=(name,size=20)=>`<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
 import {readLive,request} from './model.js';
+import {registration} from './registration.js';
 import {reader} from './race-guard.js';
 import {actions,sender} from './commands.js';
 import {form,evidence,controls} from './renderers.js';
@@ -43,16 +44,29 @@ const num=(n,key)=>Number.isFinite(n)?n.toLocaleString('en-US',{maximumFractionD
 function chart(list,key) {
   if(!list||list.length<2||!list.every(row=>Number.isFinite(row[key])))return '';
   const nums=list.map(row=>row[key]).reverse(),lo=Math.min(...nums),range=Math.max(...nums)-lo;
-  const path=nums.map((n,i)=>(i?'L':'M')+(3+i*354/(nums.length-1))+','+(range?70-(n-lo)*59/range:40)).join(' ');
-  return `<svg class="graph" viewBox="0 0 360 84" preserveAspectRatio="none" role="img" aria-label="من ${e(list.at(-1).snapshot_date)} إلى ${e(list[0].snapshot_date)}"><defs><linearGradient id="area" x2="0" y2="1"><stop stop-color="#635bee" stop-opacity=".29"/><stop offset="1" stop-color="#635bee" stop-opacity="0"/></linearGradient></defs><path d="${path}V84H3Z" fill="url(#area)"/><path d="${path}" fill="none" stroke="#5753db" stroke-linejoin="round" stroke-linecap="round" stroke-width="3" vector-effect="non-scaling-stroke"/></svg>`;
+  const points=nums.map((n,i)=>[5+i*990/(nums.length-1),range?96-(n-lo)*81/range:55]);
+  const path=points.reduce((d,[x,y],i)=>{
+    if(!i)return 'M'+x+','+y;
+    const [a,b]=points[i-1],mid=(a+x)/2;
+    return d+' C'+mid+','+b+' '+mid+','+y+' '+x+','+y;
+  },'');
+  const dates=list.slice().reverse().filter((_,i)=>i===list.length-1||i%Math.ceil((list.length-1)/4)===0);
+  const date=d=>/^\d{4}-\d{2}-\d{2}$/.test(d)?new Date(d+'T00:00:00Z').toLocaleDateString('ar-EG-u-nu-latn',{day:'numeric',month:'short',timeZone:'UTC'}):d;
+  return `<div class="plot" dir="ltr"><svg class="graph" viewBox="0 0 1000 115" preserveAspectRatio="none" role="img" aria-label="${e(metrics[metric][1])} من ${e(list.at(-1).snapshot_date)} إلى ${e(list[0].snapshot_date)}">
+  <defs><linearGradient id="area" x2="0" y2="1"><stop stop-color="#7675ff" stop-opacity=".38"/><stop offset="1" stop-color="#917cff" stop-opacity=".01"/></linearGradient>
+  <linearGradient id="curve"><stop stop-color="#3c98fa"/><stop offset=".48" stop-color="#5952f5"/><stop offset="1" stop-color="#9753f1"/></linearGradient></defs>
+  <path d="M5 20H995M5 60H995M5 100H995" stroke="#c5cade" stroke-dasharray="4 6" opacity=".65" fill="none"/>
+  <path d="${path}V115H5Z" fill="url(#area)"/><path class="trace" pathLength="1" d="${path}" fill="none" stroke="url(#curve)" stroke-linecap="round" stroke-width="3" vector-effect="non-scaling-stroke"/>
+  ${points.map(([x,y],i)=>`<g class="point" data-point="${i}"><circle cx="${x}" cy="${y}" r="10" fill="#965dfa" opacity=".2"/><circle cx="${x}" cy="${y}" r="5" fill="#9454f5" stroke="white" stroke-width="2"/><rect x="${Math.max(0,x-495/(nums.length-1))}" width="${i===0||i===nums.length-1?5+495/(nums.length-1):990/(nums.length-1)}" height="115" fill="transparent"/></g>`).join('')}</svg>
+  <output hidden></output><div class="dates">${dates.map(r=>'<bdi>'+e(date(r.snapshot_date))+'</bdi>').join('')}</div></div>`;
 }
 function stats(m) {
   const h=m.history,latest=h?.[0],key=metrics[metric][0];
   if(!latest) return empty(h?'لا توجد لقطات موثّقة من YouTube Analytics.':'تعذّرت قراءة إحصاءات القناة.');
   const table=page==='stats'?`<section><h2>سجل القياسات</h2>${h.map(row=>`<div class="row"><bdi>${e(row.snapshot_date)}</bdi><b dir="ltr">${num(row[key],key)}</b></div>`).join('')}</section>`:'';
-  return `<section class="metrics"><div class="between"><h2>أداء القناة</h2><small>آخر 28 يومًا حتى <bdi>${e(latest.snapshot_date)}</bdi></small></div>
+  return `<section class="metrics"><div class="between"><h2>${icon('stats',21)}أداء القناة</h2><small>${icon('calendar',16)}${key==='subscribers'?'الإجمالي':'آخر 28 يومًا'} حتى <bdi>${e(latest.snapshot_date)}</bdi></small></div>
   <div class="numbers">${metrics.map(([k,label,ico],i)=>`<button data-metric="${i}" aria-pressed="${i===metric}"><span>${icon(ico,17)}${label}</span><strong dir="ltr">${num(latest[k],k)}</strong></button>`).join('')}</div>
-  ${chart(h,key)}<small>${e(metrics[metric][1])} · ${key==='subscribers'?'الإجمالي عند كل قياس':'نافذة متحركة من 28 يومًا'}${h.length>1?' · من <bdi>'+e(h.at(-1).snapshot_date)+'</bdi>':''}</small></section>${table}`;
+  ${chart(h,key)}</section>${table}`;
 }
 function heading(k,title){
   return `<div class="between"><h2>${icon(k,22)}${title}</h2>${page==='home'?`<button data-page="${k}">عرض الكل ${icon('left',15)}</button>`:''}</div>`;
@@ -83,9 +97,13 @@ function openBox(html){
 function draw(){
   document.querySelector('nav').innerHTML=Object.entries(nav).map(([k,label])=>`<button data-page="${k}" aria-current="${page===k?'page':'false'}">${icon(k)}${label}</button>`).join('');
   const m=state.model;
-  const title=`<div class="hero"><div>${m?`<span class="live ${m.paused?'off':''}">${m.paused?'التشغيل متوقف':'التشغيل التلقائي مفعّل'}</span>`:''}
-    <h1><button data-choose>${e(m?.name||channels[id]||'اختر القناة')}${icon('down',24)}</button></h1></div></div>`;
+  $('add').hidden=!m||m.paused||id==='zozo_crew'||(!demo&&!m.control?.revision);
+  const stage=Array.isArray(m?.council?.stages)?m.council.stages.find(x=>x?.state==='active'):null;
+  const shortcut=m?.council&&!m.paused?`<button data-page="team" class="now">${icon('star',19)}${e(stage?.label||'عرض آخر مجلس')}${icon('left',16)}</button>`:'';
+  const title=`<div class="hero"><div>${m?`<div class="badges"><span class="live ${m.paused?'off':''}">${m.paused?'التشغيل متوقف':'التشغيل التلقائي مفعّل'}</span></div>`:''}
+    <h1><button data-choose>${e(m?.name||channels[id]||'اختر القناة')}${icon('down',24)}</button></h1>${shortcut}</div></div>`;
   if(!m) {
+    document.body.append($('demo'));
     const errors={'401':'سجّل الدخول من لوحة التحكم ثم أعد المحاولة.','403':'لا تملك صلاحية عرض القناة.','404':'العرض غير مفعّل أو القناة غير متاحة.',INCOMPATIBLE:'البيانات لا تطابق القناة أو إصدار العقد.'};
     main.innerHTML=title+'<section>'+empty(!id?'اختر قناة لعرض بياناتها.':state.loading?'جارٍ تحميل بيانات القناة…':errors[state.error]||'تعذّرت القراءة. أعد المحاولة.')+
       (state.error==='401'?'<a href="/login">تسجيل الدخول</a>':'')+'</section>';
@@ -93,19 +111,39 @@ function draw(){
   }
   const safe=fn=>{try{return fn()}catch{return empty('تعذّر عرض هذه اللوحة')}};
   const views={
-    home:()=>safe(()=>councilPanel(m,e,icon,{compact:true}))+safe(()=>intelligencePanel(m,e,icon,{compact:true}))+safe(()=>stats(m))+'<div class="columns">'+safe(()=>list(m,'team'))+safe(()=>list(m,'learn'))+'</div>'+production(m),
+    home:()=>safe(()=>stats(m))+'<div class="columns">'+safe(()=>list(m,'team'))+safe(()=>list(m,'learn'))+'</div>'+production(m),
     team:()=>safe(()=>councilPanel(m,e,icon,{compact:false}))+list(m,'team'),
     learn:()=>safe(()=>intelligencePanel(m,e,icon,{compact:false}))+list(m,'learn')+safe(()=>competitorsPanel(m,e,icon))+safe(()=>studyNotesPanel(m,e,icon)),
     stats:()=>stats(m),
     production:()=>production(m)+safe(()=>recentEpisodesPanel(m,e,icon))+safe(()=>providerHealthPanel(m,e,icon))
   };
+  const demoBadge=$('demo');
   main.innerHTML=title+(m.stale?empty('تحديث القناة قديم أو غير معروف.'):'')+
     (m.partial?empty('البيانات جزئية. راجع حالة الإنتاج قبل اتخاذ قرار.'):'') +safe(views[page])+(page==='production'?safe(()=>evidence(m,e)):'')+
     (!demo&&m.control&&['home','production'].includes(page)?safe(()=>controls(m,id)):'');
+  main.querySelector('.badges').append(demoBadge);
 }
 const refresh=reader(demo?async (...args)=>(await import('./preview.js')).preview(...args):readLive,s=>{
   state=s;dialog.close();dialog.querySelector("article").replaceChildren();
   try{draw()}catch{state={error:'INCOMPATIBLE'};draw()}
+});
+// A touch or pointer selects a measured snapshot, never an interpolated figure.
+function inspectPoint(event){
+  const point=event.target.closest('[data-point]');
+  if(!point)return;
+  const plot=point.closest('.plot'),output=plot.querySelector('output');
+  const i=Number(point.dataset.point),history=state.model.history,key=metrics[metric][0];
+  const row=history[history.length-1-i];
+  output.textContent=row.snapshot_date+' · '+num(row[key],key);
+  output.hidden=false;
+  const width=plot.clientWidth, pos=width*(.005+.99*i/(history.length-1));
+  output.style.left=Math.max(0,Math.min(width-output.offsetWidth,pos-output.offsetWidth/2))+'px';
+}
+main.addEventListener('pointermove',inspectPoint);
+main.addEventListener('pointerdown',inspectPoint);
+main.addEventListener('pointerout',event=>{
+  const plot=event.target.closest('.plot');
+  if(plot&&!plot.contains(event.relatedTarget)&&event.pointerType!=='touch')plot.querySelector('output').hidden=true;
 });
 async function choose(){
   if(!demo){
@@ -127,7 +165,8 @@ document.addEventListener('click',event=>{
   if(!b)return;
   const d=b.dataset;
   if('choose' in d)choose();
-  if(d.act&&!demo&&state.model?.control)startCommand(d.act);
+  if(b.id==='add'||d.act==='add_channel')addChannel();
+  else if(d.act&&!demo&&state.model?.control)startCommand(d.act);
 
   if(d.id){
     id=d.id;page='home';metric=0;
@@ -139,7 +178,14 @@ document.addEventListener('click',event=>{
     refresh(id);
   }
   if(d.page){page=d.page;draw();window.scrollTo(0,0);document.querySelector('nav [aria-current=page]').focus()}
-  if(d.metric!==undefined){metric=Number(d.metric);draw();main.querySelector('[aria-pressed=true]').focus({preventScroll:true})}
+  if(d.metric!==undefined&&metric!==Number(d.metric)){
+    metric=Number(d.metric);
+    const template=document.createElement('template');
+    template.innerHTML=stats(state.model);
+    if(page==='stats')draw();
+    else main.querySelector('.metrics').replaceWith(template.content);
+    main.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+  }
   if(d.item){
     const [kind,index]=d.item.split('-'),team=kind==='team';
     const item=(team?state.model.goals:state.model.lessons)[index];
@@ -162,6 +208,37 @@ function revoke(){
   for(const k of Object.keys(channels))delete channels[k];
   dialog.close();dialog.querySelector('article').replaceChildren();
   state={error:'403'};draw();
+}
+async function addChannel(){
+  const m=state.model,scope=id;
+  if(!m||m.paused||scope==='zozo_crew'||(!demo&&!m.control?.revision))return;
+  const current=()=>m===state.model&&scope===id;
+  openBox(empty('جارٍ التحقق من المساحات المتاحة…'));
+  const loading=dialog.querySelector('article').firstChild;
+  try{
+    const slots=demo?['preview']:(await request('r003-read?view=astra_channels&registration=1&business_id='+encodeURIComponent(scope))).available;
+    if(!current()||!dialog.open||!loading.isConnected)return;
+    if(!Array.isArray(slots))return openBox(empty('تعذّر التحقق من المساحات المتاحة.'));
+    if(!slots.length)return openBox('<h2>لا توجد مساحة متاحة</h2><p>يحتاج مسؤول النظام إلى تخصيص مساحة جديدة ضمن صلاحيات الحساب أولًا.</p>');
+    registration({openBox,dialog,e,icon,slots,preview:demo,save:async fields=>{
+      if(demo||!current())return;
+      const pending=dialog.querySelector('[data-create]');
+      pending.textContent='جارٍ التسجيل…';
+      try{
+        const t=await send(scope,m,'add_channel',fields);
+        if(!current()||!pending.isConnected||!dialog.open)return;
+        openBox('<h2>تم تسجيل القناة</h2><p>'+e(fields.name)+' · التشغيل متوقف</p><p>لم يتم ربط حساب يوتيوب.</p><small>رقم الإيصال</small><p dir="ltr">'+e(t.key)+'</p><button class="primary" data-id="'+e(fields.id)+'">عرض القناة</button>');
+      }catch(err){
+        if(!current())return;
+        if(['401','403'].includes(err.message))return revoke();
+        if(pending.isConnected&&dialog.open)openBox(empty(err.message==='409'?'تغيّرت البيانات أو سبق التسجيل. حدّث قائمة القنوات.':'لم يصل تأكيد. راجع سجل القنوات قبل أي محاولة أخرى.'));
+      }
+    }});
+  }catch(err){
+    if(!current())return;
+    if(['401','403'].includes(err.message))return revoke();
+    if(loading.isConnected&&dialog.open)openBox(empty('تعذّر التحقق من المساحات. حاول لاحقًا.'));
+  }
 }
 function startCommand(a){
   const m=state.model,scope=id;

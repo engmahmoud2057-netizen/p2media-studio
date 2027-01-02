@@ -25,7 +25,7 @@ class AstraBrowser(unittest.TestCase):
                     if parsed.path == '/api/r003-read':
                         reads.append(req)
                         return route.fulfill(status=403, json={'error': {'code': 'SCOPE_DENIED'}})
-                    file = PUBLIC / (Path(parsed.path).name if not parsed.path.endswith('/') else 'index.html')
+                    file = PUBLIC / ('assets' if '/assets/' in parsed.path else '') / (Path(parsed.path).name if not parsed.path.endswith('/') else 'index.html')
                     if not file.is_file():
                         return route.abort()
                     return route.fulfill(path=str(file))
@@ -45,6 +45,19 @@ class AstraBrowser(unittest.TestCase):
                     self.assertTrue(boxes[1]['y'] >= boxes[0]['y']+boxes[0]['height']-1 or
                                     boxes[1]['x']+boxes[1]['width'] <= boxes[0]['x']+1)
                     self.assertGreater(len(page.screenshot()),5000)
+                page.locator('#add').click()
+                page.locator('#address').fill('https://example.org/@test')
+                page.locator('[data-next]').click()
+                self.assertEqual(page.locator('[data-create]').count(), 0)
+                page.locator('#address').fill('youtube.com/@Noor_Studio')
+                self.assertEqual(page.locator('#channelName').input_value(), 'Noor Studio')
+                page.locator('[data-next]').click()
+                page.locator('[data-edit]').click()
+                self.assertEqual(page.locator('#address').input_value(), 'youtube.com/@Noor_Studio')
+                page.locator('[data-next]').click()
+                page.locator('[data-create]').click()
+                page.get_by_text('انتهت المعاينة').wait_for()
+                page.keyboard.press('Escape')
                 page.locator('[data-metric="1"]').click()
                 self.assertEqual(page.locator('[data-metric="1"]').get_attribute('aria-pressed'),'true')
                 page.locator('nav [data-page=team]').click()
@@ -59,6 +72,7 @@ class AstraBrowser(unittest.TestCase):
                 page.locator('[data-choose]').click()
                 page.locator('[data-id=zozo_crew]').click()
                 page.get_by_text('التشغيل متوقف').wait_for()
+                self.assertFalse(page.locator('#add').is_visible())
                 self.assertNotIn('نور',page.locator('main').inner_text())
                 self.assertEqual(reads,[])
                 page.goto('https://astra.test/astra/?business_id=tamanina_space')
@@ -93,6 +107,8 @@ class AstraBrowser(unittest.TestCase):
                         'action':x['action'],'business_id':'alpha','revision':'v1','key':x['idempotency_key']}})
                 if u.path == '/api/r003-read':
                     q=parse_qs(u.query)
+                    if 'registration' in q:
+                        return route.fulfill(json={'available':['new_studio']})
                     if q['view']==['astra_channels']:
                         return route.fulfill(json={'channels':[] if revoked else [{'id':'alpha','name':'حساب التجربة'}]})
                     return route.fulfill(json={'contract_version':'2.0.0-draft.1',
@@ -101,7 +117,7 @@ class AstraBrowser(unittest.TestCase):
                         'requested_scope':scope,'snapshot':{'scope':scope,'paused':False},
                         'astra':{'version':1,'name':'حساب التجربة','control':{'revision':'v1'},
                                  'history':[{'subscribers':326}],'lessons':[None],'goals':[]}})
-                return route.fulfill(path=str(PUBLIC / ('index.html' if u.path.endswith('/') else Path(u.path).name)))
+                return route.fulfill(path=str(PUBLIC / ('assets' if '/assets/' in u.path else '') / ('index.html' if u.path.endswith('/') else Path(u.path).name)))
             page.route('**/*',local)
             page.goto('https://astra.test/astra/?business_id=alpha')
             page.get_by_text('326').wait_for()
@@ -114,6 +130,17 @@ class AstraBrowser(unittest.TestCase):
             page.get_by_text('إيصال مؤكّد').wait_for()
             self.assertEqual(len(posts),1)
             self.assertIs(posts[0]['enabled'],False)
+            page.keyboard.press('Escape')
+            page.locator('#add').click()
+            page.locator('#address').fill('youtube.com/@Noor_Studio')
+            page.locator('[data-next]').click()
+            self.assertEqual(len(posts),1)
+            page.locator('[data-create]').click()
+            page.get_by_text('تم تسجيل القناة').wait_for()
+            self.assertEqual(len(posts),2)
+            self.assertEqual(posts[1]['id'],'new_studio')
+            self.assertEqual(posts[1]['handle'],'@Noor_Studio')
+            self.assertEqual(posts[1]['business_id'],'alpha')
             page.keyboard.press('Escape')
             revoked.append(True)
             page.evaluate("window.dispatchEvent(new Event('focus'))")

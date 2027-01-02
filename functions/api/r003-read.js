@@ -11,7 +11,8 @@
  *   5. `publish_confirmed` is emitted ONLY with a verified matching scoped publish receipt (G04).
  */
 
-import { allowed,version } from '../_astra-command.js';
+import { dashboardAuthorized } from '../_dashboard-session.js';
+import { allowed,version,grants,registrationTarget } from '../_astra-command.js';
 import { astraRead } from '../_astra-read.js';
 import { isAuthorizedRequest, isStrictFounderAuthorized } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
@@ -127,6 +128,16 @@ export async function onRequestGet({ request, env: rawEnv }) {
 
   if(view==='astra_channels'){
     if(flags.forced_off||!db)return jsonResp({channels:[]},403);
+    if(url.searchParams.get('registration')==='1'){
+      if(String(env.P2MEDIA_FF_R003_UI_COMMANDS_V2)!=='true'||!businessId||!allowed(env,businessId)||
+         ['global','studio_release','zozo_crew'].includes(businessId)||!await dashboardAuthorized(request,env))return jsonResp({available:[]},403);
+      const source=await version(db,businessId);
+      if(!source||source.paused)return jsonResp({available:[]},403);
+      const rows=await db.prepare('SELECT id FROM creator_channels').all().catch(()=>null);
+      if(!Array.isArray(rows?.results))return jsonResp({available:[]},503);
+      const taken=new Set(rows.results.map(row=>row.id));
+      return jsonResp({available:[...grants(env)].filter(id=>!taken.has(id)&&registrationTarget(env,id))});
+    }
     const rows=await db.prepare('SELECT id,name FROM creator_channels ORDER BY name').all().catch(()=>({results:[]}));
     const list=(rows?.results||[]).filter(c=>allowed(env,c.id));
     return jsonResp({channels:list});
