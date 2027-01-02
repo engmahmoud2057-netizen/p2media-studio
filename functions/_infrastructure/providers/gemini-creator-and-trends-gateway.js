@@ -20,10 +20,13 @@ import {
   extractJsonSafe,
   resolveYouTubeOAuthCredentials,
 } from "../../_domain/media/creator-core-policies.js";
-import { resolveChannelGeminiApiKeyAsync } from "../d1/creator-core-repository.js";
+import { resolveChannelGeminiApiKeyAsync, resolveYouTubeOAuthCredentialsAsync } from "../d1/creator-core-repository.js";
 import {
   extractCompetitorSeoMetadata,
+  extractNormalizedArabicTokens,
   filterTopicalCompetitorHashtags,
+  filterTopicalCompetitorTags,
+  isCompetitorVideoEligibleForChannel,
 } from "../../_domain/analytics/competitor-scout-policies.js";
 
 export const GEMINI_MODELS = [...APPROVED_GEMINI_CASCADE];
@@ -454,8 +457,18 @@ export async function fetchLiveArabicTrends(env = null, { channelId = 'zozo_crew
   };
 }
 
-// AGT-08 (آدم): Live YouTube Egypt Autocomplete + AI-Decided Tags, Hashtags & SEO (ZERO hardcoded hashtag spam!)
-export async function researchLiveTagsAndHashtags(env, { topicAr, titleAr = '', directingStyleAr = '', channel, dialect = 'egyptian', format = 'short', skipAiSeo = false }) {
+// AGT-08 (آدم): Live YouTube Egypt Autocomplete + Topic-Matched Competitor SEO + AI-Decided Tags/Hashtags (ZERO hardcoded spam!)
+export async function researchLiveTagsAndHashtags(env, {
+  topicAr,
+  titleAr = '',
+  directingStyleAr = '',
+  channel,
+  dialect = 'egyptian',
+  format = 'short',
+  skipAiSeo = false,
+  db = null,
+  enableOAuthCompetitorMining = false,
+}) {
   const isZozo = channel?.id === 'zozo_crew';
   const isP2Tech = channel?.id === 'p2tech_yt';
   const rawName = typeof channel?.name === 'string' ? channel.name.trim() : '';
@@ -500,44 +513,146 @@ export async function researchLiveTagsAndHashtags(env, { topicAr, titleAr = '', 
     } catch (_) {}
   }));
 
-  // Optional live YouTube Data API v3 viral competitor tags & topical hashtags mining when YOUTUBE_API_KEY is configured
+  // Live YouTube Data API v3 viral competitor tags & topical hashtags mining:
+  // Supports BOTH `YOUTUBE_API_KEY` AND (when `enableOAuthCompetitorMining && db`) channel YouTube OAuth
+  // with 24h D1 caching in `omega_idempotency_keys` (max 101 units ONCE per topic/day, 0 units on retries!).
   const competitorTags = new Set();
   const rawCompetitorHashtags = [];
   const competitorChannelTitles = [];
   const outlierVideos = [];
-  if (env?.YOUTUBE_API_KEY) {
+  const resolvedChannelId = String(channel?.id || 'tamanina_space').trim() || 'tamanina_space';
+  const cleanTopicPhrase = String(topicAr || titleAr || '').replace(/[^\u0600-\u06FFa-zA-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const searchQ = (cleanTopicPhrase.split(/\s+/).slice(0, 5).join(' ') || String(seedQueries[0] || '').trim()).trim();
+  const searchTopicTokens = new Set(extractNormalizedArabicTokens(searchQ));
+  const normalizedCacheSlug = searchQ
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  const cacheKey = (db && normalizedCacheSlug)
+    ? `seo-topic-comp:v2:${resolvedChannelId}:${format}:${cairoNow().date}:${normalizedCacheSlug}`
+    : '';
+  let servedFromCache = false;
+  if (cacheKey && enableOAuthCompetitorMining) {
     try {
-      const searchQ = seedQueries[0] || topicAr;
-      const sUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&order=viewCount&relevanceLanguage=ar&maxResults=6&q=${encodeURIComponent(searchQ)}&key=${encodeURIComponent(env.YOUTUBE_API_KEY)}`;
-      const sr = await fetch(sUrl, { signal: AbortSignal.timeout(7000) });
-      if (sr.ok) {
-        const sd = await sr.json();
-        const ids = (sd.items || []).map((i) => i?.id?.videoId).filter(Boolean);
-        if (ids.length) {
-          const vUrl = `https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&id=${ids.join(',')}&key=${encodeURIComponent(env.YOUTUBE_API_KEY)}`;
-          const vr = await fetch(vUrl, { signal: AbortSignal.timeout(7000) });
-          if (vr.ok) {
-            const vd = await vr.json();
-            for (const v of vd.items || []) {
-              const chTitle = String(v.snippet?.channelTitle || '').trim();
-              if (chTitle) competitorChannelTitles.push(chTitle);
-              outlierVideos.push({
-                id: v.id,
-                title: v.snippet?.title || '',
-                channel_title: chTitle,
-                views: Number(v.statistics?.viewCount || 0),
-                likes: Number(v.statistics?.likeCount || 0),
-              });
-              const meta = extractCompetitorSeoMetadata(v.snippet || {});
-              for (const t of meta.competitor_tags.slice(0, 8)) competitorTags.add(String(t));
-              rawCompetitorHashtags.push(...meta.competitor_hashtags);
-            }
-          }
-        }
+      const cached = await db.prepare(
+        `SELECT response_json FROM omega_idempotency_keys WHERE idempotency_key = ? AND status = 'COMPLETED' LIMIT 1`
+      ).bind(cacheKey).first().catch(() => null);
+      const parsed = extractJsonSafe(cached?.response_json);
+      if (parsed && (Array.isArray(parsed.competitor_tags) || Array.isArray(parsed.competitor_hashtags))) {
+        servedFromCache = true;
+        for (const t of (parsed.competitor_tags || [])) competitorTags.add(String(t));
+        rawCompetitorHashtags.push(...(parsed.competitor_hashtags || []));
+        if (Array.isArray(parsed.channel_titles)) competitorChannelTitles.push(...parsed.channel_titles);
+        if (Array.isArray(parsed.outlier_videos)) outlierVideos.push(...parsed.outlier_videos);
       }
     } catch (_) {}
   }
+
+  if (!servedFromCache && searchQ) {
+    let ytAuth = null;
+    const ytApiKey = String(env?.YOUTUBE_API_KEY || env?.GOOGLE_YOUTUBE_API_KEY || '').trim();
+    if (ytApiKey) {
+      ytAuth = { apiKey: ytApiKey, headers: {} };
+    } else if (enableOAuthCompetitorMining) {
+      try {
+        const creds = await resolveYouTubeOAuthCredentialsAsync(
+          db && !env?.DB ? { ...env, DB: db } : env,
+          resolvedChannelId,
+        );
+        if (creds?.clientId && creds?.clientSecret && creds?.refreshToken) {
+          const tokRes = await fetch('https://oauth2.googleapis.com/token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            signal: AbortSignal.timeout(4500),
+            body: new URLSearchParams({
+              client_id: creds.clientId,
+              client_secret: creds.clientSecret,
+              refresh_token: creds.refreshToken,
+              grant_type: 'refresh_token',
+            }).toString(),
+          });
+          const tokData = tokRes?.ok ? await tokRes.json().catch(() => null) : null;
+          if (tokData?.access_token) {
+            ytAuth = { apiKey: '', headers: { Authorization: `Bearer ${tokData.access_token}` } };
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (ytAuth) {
+      try {
+        const durParam = format === 'long' ? '&videoDuration=medium' : (format === 'short' ? '&videoDuration=short' : '');
+        const keySuffix = ytAuth.apiKey ? `&key=${encodeURIComponent(ytAuth.apiKey)}` : '';
+        const sUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&order=relevance&relevanceLanguage=ar${durParam}&maxResults=6&q=${encodeURIComponent(searchQ)}${keySuffix}`;
+        const sr = await fetch(sUrl, { headers: ytAuth.headers, signal: AbortSignal.timeout(6000) });
+        if (sr.ok) {
+          const sd = await sr.json();
+          const ids = (sd.items || []).map((i) => i?.id?.videoId).filter(Boolean);
+          if (ids.length) {
+            const vUrl = `https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&id=${ids.join(',')}${keySuffix}`;
+            const vr = await fetch(vUrl, { headers: ytAuth.headers, signal: AbortSignal.timeout(6000) });
+            if (vr.ok) {
+              const vd = await vr.json();
+              for (const v of vd.items || []) {
+                const candidateCheck = isCompetitorVideoEligibleForChannel({
+                  title: v.snippet?.title || '',
+                  channel_title: v.snippet?.channelTitle || '',
+                  description: v.snippet?.description || '',
+                  default_language: v.snippet?.defaultLanguage || '',
+                  default_audio_language: v.snippet?.defaultAudioLanguage || '',
+                }, { channelId: resolvedChannelId });
+                if (!candidateCheck.eligible) continue;
+                // Topic-coherence shield: prevent off-topic viral news/politics clips (e.g. Trump news)
+                // from entering channel SEO tags/hashtags when YouTube broad-matches a generic word.
+                if (searchTopicTokens.size >= 2) {
+                  const vidText = `${v.snippet?.title || ''} ${v.snippet?.description || ''}`;
+                  const vidTokens = new Set(extractNormalizedArabicTokens(vidText));
+                  const overlap = [...searchTopicTokens].filter((tok) => vidTokens.has(tok)).length;
+                  const minRequired = searchTopicTokens.size >= 3 ? 2 : 1;
+                  if (overlap < minRequired) continue;
+                }
+                const chTitle = String(v.snippet?.channelTitle || '').trim();
+                if (chTitle) competitorChannelTitles.push(chTitle);
+                outlierVideos.push({
+                  id: v.id,
+                  title: v.snippet?.title || '',
+                  channel_title: chTitle,
+                  views: Number(v.statistics?.viewCount || 0),
+                  likes: Number(v.statistics?.likeCount || 0),
+                });
+                const meta = extractCompetitorSeoMetadata(v.snippet || {});
+                for (const t of meta.competitor_tags.slice(0, 8)) competitorTags.add(String(t));
+                rawCompetitorHashtags.push(...meta.competitor_hashtags);
+              }
+            }
+          }
+          if (cacheKey && enableOAuthCompetitorMining && db) {
+            const cachePayload = {
+              query: searchQ,
+              competitor_tags: Array.from(competitorTags).slice(0, 12),
+              competitor_hashtags: rawCompetitorHashtags.slice(0, 12),
+              channel_titles: competitorChannelTitles.slice(0, 6),
+              outlier_videos: outlierVideos.slice(0, 4),
+            };
+            const tsNow = new Date().toISOString();
+            await db.prepare(
+              `INSERT INTO omega_idempotency_keys
+                 (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+               VALUES (?, 'seo_topic_competitor_cache', ?, ?, 'COMPLETED', ?, ?, ?)
+               ON CONFLICT(idempotency_key) DO UPDATE SET
+                 status = 'COMPLETED', response_json = excluded.response_json, updated_at = excluded.updated_at`
+            ).bind(cacheKey, resolvedChannelId, uid('SEO-CMP'), JSON.stringify(cachePayload), tsNow, tsNow).run().catch(() => {});
+          }
+        }
+      } catch (_) {}
+    }
+  }
   const competitorHashtags = filterTopicalCompetitorHashtags(rawCompetitorHashtags, {
+    channelTitles: competitorChannelTitles,
+    ownChannelName: channel?.name || '',
+  });
+  const filteredCompetitorTags = filterTopicalCompetitorTags(Array.from(competitorTags), {
     channelTitles: competitorChannelTitles,
     ownChannelName: channel?.name || '',
   });
@@ -549,7 +664,7 @@ export async function researchLiveTagsAndHashtags(env, { topicAr, titleAr = '', 
       : isP2Tech ? ['P2Tech', 'الذكاء الاصطناعي في مصر', 'زيادة المبيعات'] : channelTerms),
     ...(focusPhrase && focusPhrase.length <= 90 ? [focusPhrase] : []),
     ...Array.from(liveSuggestions).slice(0, 8),
-    ...Array.from(competitorTags).slice(0, 5),
+    ...filteredCompetitorTags.slice(0, 5),
   ])).slice(0, 14);
 
   const scopedHashtags = [...new Set(channelTerms.map((v) => v.replace(/[^\p{L}\p{N}_ ]/gu, '')
@@ -633,10 +748,13 @@ ${formatHelperPodBrief('seo_packaging')}
     live_autocomplete_count: liveSuggestions.size,
     live_autocomplete_samples: Array.from(liveSuggestions).slice(0, 10),
     competitor_videos_scanned: outlierVideos.length,
+    competitor_tags: filteredCompetitorTags,
     competitor_hashtags: competitorHashtags,
+    competitor_channel_titles: competitorChannelTitles.slice(0, 6),
+    competitor_cache_hit: servedFromCache,
     top_competitors: outlierVideos.slice(0, 4),
     youtube_tags: mergedTags,
-    youtube_tags_chars: mergedTags.join(',').length,
+    youtube_tags_chars: mergedTags.reduce((acc, t, i) => acc + String(t).length + (i > 0 ? 1 : 0) + (/\s/.test(String(t)) ? 2 : 0), 0),
     youtube_hashtags: youtubeHashtags,
     tiktok_hashtags: tiktokHashtags,
     facebook_reels_hashtags: fbReelsHashtags,

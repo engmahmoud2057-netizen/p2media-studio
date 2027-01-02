@@ -730,7 +730,15 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [], r
 
   // 5. Retention Pacing & Safe-Zone + Tag Hygiene (No >15 hashtag stuffing!)
   const ytHashtags = episode?.seo?.youtube_hashtags || [];
-  const ytTagsChars = Number(episode?.seo?.youtube_tags_chars || 0);
+  const ytTagsList = Array.isArray(episode?.seo?.youtube_tags) ? episode.seo.youtube_tags : [];
+  const computedWireTagChars = ytTagsList.reduce((acc, raw) => {
+    const t = String(raw || '').trim();
+    if (!t) return acc;
+    return acc + t.length + (acc > 0 ? 1 : 0) + (/\s/.test(t) ? 2 : 0);
+  }, 0);
+  const ytTagsChars = Number(episode?.seo?.youtube_tags_chars || 0) > 0
+    ? Number(episode.seo.youtube_tags_chars)
+    : computedWireTagChars;
   const hookWords = hook.trim().split(/\s+/).filter(Boolean).length;
   const pacingOk = hookWords >= 3 && hookWords <= 18 && ytHashtags.length <= 6 && ytTagsChars <= 490;
   if (!pacingOk) score -= 15;

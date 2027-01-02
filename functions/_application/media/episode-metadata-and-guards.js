@@ -33,6 +33,22 @@ export function resolveLockedEpisodeTitle({ agt08ApprovedTitle = '', agt04Genera
 }
 
 /**
+ * Exact YouTube Data API v3 tag wire-length calculator:
+ * YouTube enforces <= 500 total chars including commas between tags AND +2 quote chars
+ * around every multi-word tag containing whitespace (matching `studio/shadow_render.py`).
+ */
+export function computeYouTubeTagsWireChars(tags = []) {
+  const list = Array.isArray(tags) ? tags : [];
+  let total = 0;
+  for (let i = 0; i < list.length; i += 1) {
+    const t = String(list[i] || '').trim();
+    if (!t) continue;
+    total += t.length + (total > 0 ? 1 : 0) + (/\s/.test(t) ? 2 : 0);
+  }
+  return total;
+}
+
+/**
  * Creative & SEO Bridge (AGT-08 آدم):
  * Extracts researched, policy-safe YouTube tags & hashtags from:
  *   1) Explicit structured `pTamSeo` (`youtube_tags`, `youtube_hashtags`, `tiktok_hashtags`),
@@ -137,7 +153,6 @@ export function extractAgt08SeoPackage(completedTasks = [], {
 
   const seenTags = new Set();
   const youtubeTags = [];
-  let totalChars = 0;
   for (const r of rawTags) {
     const tag = cleanTag(r);
     if (!tag || tag.length < 2) continue;
@@ -145,10 +160,10 @@ export function extractAgt08SeoPackage(completedTasks = [], {
     if (detectCrossChannelContamination(channelId, tag)?.contaminated) continue;
     const key = tag.toLowerCase();
     if (seenTags.has(key)) continue;
-    if (youtubeTags.length >= 15 || (totalChars + tag.length + 1) > 450) break;
+    const nextWireChars = computeYouTubeTagsWireChars([...youtubeTags, tag]);
+    if (youtubeTags.length >= 15 || nextWireChars > 460) break;
     seenTags.add(key);
     youtubeTags.push(tag);
-    totalChars += tag.length + 1;
   }
 
   const seenHashes = new Set();
@@ -172,8 +187,10 @@ export function extractAgt08SeoPackage(completedTasks = [], {
   ].slice(0, 5);
 
   const tiktokHashtags = youtubeHashtags.filter((h) => h.toLowerCase() !== '#shorts').slice(0, 5);
+  const finalTags = youtubeTags.length ? youtubeTags : [channelName || 'مساحة طمأنينة'];
   return {
-    youtube_tags: youtubeTags.length ? youtubeTags : [channelName || 'مساحة طمأنينة'],
+    youtube_tags: finalTags,
+    youtube_tags_chars: computeYouTubeTagsWireChars(finalTags),
     youtube_hashtags: youtubeHashtags,
     tiktok_hashtags: tiktokHashtags,
     is_fictional_guard: isFictional,

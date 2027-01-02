@@ -1149,6 +1149,26 @@ export async function maybeReplenishEvergreenReserve(env, {
   return { triggered: true, ...out };
 }
 
+/** Today's workday row and whether a finished workday still has a Short slot to release (shared by the sweep and its lanes). */
+export async function readWorkdayReleaseState(db, env, { channelId, date, releaseWorkdayFn = null }) {
+  const wdRow = await db.prepare(
+    `SELECT idempotency_key, status, updated_at, json_extract(response_json,'$.commit_sha') workday_sha FROM omega_idempotency_keys
+      WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key LIKE ?
+      ORDER BY updated_at DESC LIMIT 1`
+  ).bind(channelId, `founder-live-workday:${channelId}:${date}%`).first().catch(() => null);
+  const waitingForStudio = Boolean(
+    wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status)
+    && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production'
+    && typeof releaseWorkdayFn === 'function'
+    && Number((await db.prepare(
+      `SELECT COUNT(*) AS cnt FROM omega_idempotency_keys
+        WHERE scope='studio_workday_release' AND channel_id=? AND idempotency_key LIKE ?
+          AND status IN ('COMPLETED','COMPLETED_REJECTED','OUTCOME_UNVERIFIED')`
+    ).bind(channelId, `studio-workday-release:${channelId}:${date}:%`).first().catch(() => ({ cnt: 2 })))?.cnt || 0) < 2
+  );
+  return { wdRow, waitingForStudio, workdayFinished: ['COMPLETED', 'PARTIAL'].includes(wdRow?.status) };
+}
+
 /**
  * Independent 15-Minute Cloudflare Heartbeat (`runCloudflareHeartbeatSweep`, $0.00, 0 LLM calls):
  * Eliminates reliance on unreliable GitHub Actions `on: schedule:` by reliably checking every 15 minutes:
@@ -1164,6 +1184,9 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
   qaRemediationSweepFn = null,
   fastTrackRescueFn = null,
   replenishReserveFn = null,
+  // True only when the scheduler also opened the `production_release_lane` requests for this tick. An older scheduler
+  // never sends it, so episodes keep being released here whichever side deploys first.
+  releaseLanesDispatched = false,
   fetchImpl = fetch,
   nowMs = Date.now(),
 } = {}) {
@@ -1183,21 +1206,9 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
   // Peek today's workday FIRST (< 5ms D1 read) so when a COMPLETED/PARTIAL workday is waiting for
   // studio_workday_release, we preserve ~90s of Cloudflare's 104s request budget for Writer LLM failover
   // instead of starving Paid -> Gemini Backup behind slow non-essential pre-release sweeps!
-  const wdRow = await db.prepare(
-    `SELECT idempotency_key, status, updated_at, json_extract(response_json,'$.commit_sha') workday_sha FROM omega_idempotency_keys
-      WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key LIKE ?
-      ORDER BY updated_at DESC LIMIT 1`
-  ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
-  const completedWdWaitingStudio = Boolean(
-    wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status)
-    && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production'
-    && typeof releaseWorkdayFn === 'function'
-    && Number((await db.prepare(
-      `SELECT COUNT(*) AS cnt FROM omega_idempotency_keys
-        WHERE scope='studio_workday_release' AND channel_id=? AND idempotency_key LIKE ?
-          AND status IN ('COMPLETED','COMPLETED_REJECTED','OUTCOME_UNVERIFIED')`
-    ).bind(channelId, `studio-workday-release:${channelId}:${cairo.date}:%`).first().catch(() => ({ cnt: 2 })))?.cnt || 0) < 2
-  );
+  const { wdRow, waitingForStudio: completedWdWaitingStudio, workdayFinished } = await readWorkdayReleaseState(db, env, {
+    channelId, date: cairo.date, releaseWorkdayFn,
+  });
 
   // (a.0) Deterministic critical workday recovery (0 LLM calls; skipped if today's workday is ALREADY COMPLETED!)
   let deterministicWorkdayRecovery = null;
@@ -1350,7 +1361,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
 
   // (a.2) Workday continuation / release check if workday is stalled >25m or completed awaiting release
   let lifecycle = null;
-  if (needsWorkdayLifecycle && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
+  if (needsWorkdayLifecycle && !(releaseLanesDispatched && workdayFinished) && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
     lifecycle = await recoverAutonomousDailyProductionLifecycle(env, {
       channelId,
       triggerSlot: 'cloudflare_heartbeat',
@@ -1363,7 +1374,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
   // (a.3) Pillar 3 — 15:30 Cairo Fast-Track Zero-Output Circuit Breaker: if normal lifecycle still left 0 episodes
   // on an active non-HOLD_DAY afternoon, produce 1 independent Hager-approved Short and immediately kick Studio render!
   let fastTrackRescue = null;
-  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
+  if (!releaseLanesDispatched && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
     fastTrackRescue = await maybeRunAfternoonZeroOutputFastTrack(env, {
       channelId,
       cairo,
@@ -1397,9 +1408,10 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
   // (a.4b) Strictly Isolated Daily 5–10m Long-Form Documentary (`longform_daily`, opt-in via channel bible):
   // Runs ONLY after today's Shorts have completely finished releasing, rendering, and uploading/scheduling on YouTube,
   // and NEVER on a busy Shorts-release or Fast-Track rescue tick!
-  let dailyLongformRelease = null;
+  let dailyLongformRelease = releaseLanesDispatched ? { status: 'RUNS_IN_OWN_REQUEST' } : null;
   if (
-    String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production'
+    !releaseLanesDispatched
+    && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production'
     && !completedWdWaitingStudio
     && !fastTrackRescue?.triggered
     && !studioCatchupDispatch?.dispatched

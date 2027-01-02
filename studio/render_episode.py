@@ -2258,15 +2258,15 @@ def assert_youtube_upload_channel_match(
 def youtube_payload(episode, status_block):
     seo = episode.get("seo") or {}
     tags: list[str] = []
-    tags_chars = 0
     for raw_t in (seo.get("youtube_tags") or []):
         t = str(raw_t or "").strip()[:40]
         if not t or t in tags:
             continue
-        if len(tags) >= 15 or (tags_chars + len(t) + 1) > 460:
+        candidate = tags + [t]
+        wire_len = len(",".join(candidate)) + 2 * sum(" " in item for item in candidate)
+        if len(candidate) > 15 or wire_len > 480:
             break
-        tags.append(t)
-        tags_chars += len(t) + 1
+        tags = candidate
     desc = str(episode.get("description_ar") or "").strip()
     is_long_fmt = str(episode.get("format") or "short").strip().lower() == "long"
     yt_chapters = str(episode.get("computed_youtube_chapters_ar") or "").strip()
@@ -2818,6 +2818,104 @@ def _matches_qualified_gemini_model(returned_model: Any, expected_model: str) ->
     return bool(re.fullmatch(r"(?:\d{3,}|preview(?:-[0-9-]+)?|exp(?:-[0-9-]+)?|latest)", suffix))
 
 
+def _upload_mp4_for_review(mp4_path: Path, mp4_bytes: bytes, api_key: str, *, max_polls: int) -> str | None:
+    """Upload the exact rendered MP4 to the Gemini project behind `api_key`; None when it cannot be used for review."""
+    try:
+        sreq = urllib.request.Request(
+            "https://generativelanguage.googleapis.com/upload/v1beta/files",
+            data=json.dumps({"file": {"display_name": mp4_path.name}}).encode("utf-8"),
+            headers={
+                "X-Goog-Upload-Protocol": "resumable",
+                "X-Goog-Upload-Command": "start",
+                "X-Goog-Upload-Header-Content-Length": str(len(mp4_bytes)),
+                "X-Goog-Upload-Header-Content-Type": "video/mp4",
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            method="POST",
+        )
+        opener = urllib.request.build_opener(_NoRedirects)
+        with opener.open(sreq, timeout=25) as sr:
+            up_url = sr.headers["X-Goog-Upload-URL"]
+        upload_url = urllib.parse.urlsplit(up_url)
+        if upload_url.scheme != "https" or upload_url.netloc != "generativelanguage.googleapis.com":
+            raise ValueError("unverified Gemini upload destination")
+        ureq = urllib.request.Request(
+            up_url, data=mp4_bytes,
+            headers={"Content-Length": str(len(mp4_bytes)), "X-Goog-Upload-Offset": "0", "X-Goog-Upload-Command": "upload, finalize"},
+            method="POST",
+        )
+        with opener.open(ureq, timeout=90) as ur:
+            fmeta = json.loads(ur.read().decode("utf-8"))
+        fname = fmeta.get("file", fmeta)["name"]
+        if not re.fullmatch(r"files/[\w-]+", fname):
+            raise ValueError("unverified Gemini file reference")
+        file_endpoint = f"https://generativelanguage.googleapis.com/v1beta/{fname}"
+        for _ in range(max_polls):
+            req = urllib.request.Request(file_endpoint, headers={"x-goog-api-key": api_key})
+            with opener.open(req, timeout=10) as pr:
+                state = json.loads(pr.read().decode("utf-8")).get("state")
+            if state == "ACTIVE":
+                return file_endpoint
+            if state == "FAILED":
+                break
+            time.sleep(1.2)
+    except Exception as e:
+        print(f"[WARN] AGT-11 full-MP4 upload failed ({type(e).__name__})")
+    return None
+
+
+FALLBACK_WAV_MAX_SEC = 65
+
+
+def _prepare_fallback_review_media(mp4_path: Path, dur: float, work_dir: Path, sheet_path: Path) -> tuple[str, str, str, dict[str, Any]]:
+    """Contact sheet + audio for reviewers that cannot take the MP4. Past 65s the frames scale with the duration and the
+    audio is the complete track (compact MP3), so nobody approves a video after hearing only its opening."""
+    sheet_b64 = audio_b64 = ""
+    complete = dur > FALLBACK_WAV_MAX_SEC
+    fractions = [0.08, 0.25, 0.44, 0.62, 0.78, 0.92]
+    if complete:
+        count = max(6, min(24, math.ceil(dur / 25)))
+        fractions = [(i + 0.5) / count for i in range(count)]
+        sheet_path = work_dir / "qa_fb_full_sheet.jpg"
+        sheet_path.unlink(missing_ok=True)
+    audio_mime = "audio/mp3" if complete else "audio/wav"
+    coverage: dict[str, Any] = {"source": "sampled_frames_and_audio", "frames": len(fractions), "audio_seconds": 0, "video_seconds": round(dur, 1)}
+    try:
+        if not sheet_path.exists():
+            from PIL import Image
+            frames = []
+            for idx, frac in enumerate(fractions):
+                fp = work_dir / f"qa_fb_f{idx}.jpg"
+                subprocess.run(["ffmpeg", "-y", "-ss", f"{max(0.05, dur * frac):.2f}", "-i", str(mp4_path), "-vframes", "1", "-q:v", "4", str(fp)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+                if fp.exists() and fp.stat().st_size > 1000:
+                    frames.append(Image.open(fp).convert("RGB"))
+            if frames and not (complete and len(frames) < len(fractions)):
+                cols = 3 if len(fractions) <= 6 else 4
+                fw, fh = 320, (568 if frames[0].height > frames[0].width else 180)
+                sheet = Image.new("RGB", (fw * cols, fh * math.ceil(len(fractions) / cols)), (10, 14, 22))
+                for idx, im in enumerate(frames):
+                    sheet.paste(im.resize((fw, fh)), ((idx % cols) * fw, (idx // cols) * fh))
+                sheet.save(sheet_path, format="JPEG", quality=85)
+        if sheet_path.exists():
+            sheet_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
+        audio_path = work_dir / ("qa_fb_audio.mp3" if complete else "qa_fb_audio.wav")
+        audio_path.unlink(missing_ok=True)
+        encode = (["-ar", "16000", "-c:a", "libmp3lame", "-b:a", "24k"] if complete
+                  else ["-ar", "8000", "-t", str(FALLBACK_WAV_MAX_SEC), "-c:a", "pcm_s16le"])
+        subprocess.run(["ffmpeg", "-y", "-i", str(mp4_path), "-vn", "-ac", "1", *encode, str(audio_path)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90 if complete else 30)
+        if audio_path.exists() and 1000 < audio_path.stat().st_size <= 2_500_000:
+            heard = probe_duration(audio_path) if complete else min(dur, FALLBACK_WAV_MAX_SEC)
+            if not complete or heard >= dur - 2:
+                audio_b64 = base64.b64encode(audio_path.read_bytes()).decode("ascii")
+                coverage["audio_seconds"] = round(heard, 1)
+    except Exception as prep_exc:
+        print(f"[WARN] AGT-11 fallback media prep skipped: {type(prep_exc).__name__}")
+    return sheet_b64, audio_b64, audio_mime, coverage
+
+
 def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float, work_dir: Path, render_meta: dict[str, Any] | None = None, *, qualified_model: str | None = None) -> dict[str, Any]:
     """AGT-11 (ليلى): STRICT Multimodal Video, Lip-Sync & Egyptian Pronunciation QA Gatekeeper — ZERO rubber-stamping!"""
     # 1. Deterministic Hard Gates (Audio, Pacing, Frozen-Mouth Talking Portraits, Robotic TTS Fallback)
@@ -2965,72 +3063,39 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             '"pronunciation_ok":true,"captions_ok":true,"issues_ar":[],"summary_ar":""}'
         )
 
-    file_uri = None
     inline_video = None
     artifact_sha256 = None
+    mp4_bytes = b""
     try:
         mp4_bytes = mp4_path.read_bytes()
         if qualified_model and mp4_bytes:
             artifact_sha256 = hashlib.sha256(mp4_bytes).hexdigest()
             if len(mp4_bytes) <= 14_000_000:
                 inline_video = {"inlineData": {"mimeType": "video/mp4", "data": base64.b64encode(mp4_bytes).decode("ascii")}}
-        if not inline_video:
-            sreq = urllib.request.Request(
-                "https://generativelanguage.googleapis.com/upload/v1beta/files",
-                data=json.dumps({"file": {"display_name": mp4_path.name}}).encode("utf-8"),
-                headers={
-                    "X-Goog-Upload-Protocol": "resumable",
-                    "X-Goog-Upload-Command": "start",
-                    "X-Goog-Upload-Header-Content-Length": str(len(mp4_bytes)),
-                    "X-Goog-Upload-Header-Content-Type": "video/mp4",
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": api_key,
-                },
-                method="POST",
-            )
-            opener = urllib.request.build_opener(_NoRedirects)
-            with opener.open(sreq, timeout=25) as sr:
-                up_url = sr.headers["X-Goog-Upload-URL"]
-            upload_url = urllib.parse.urlsplit(up_url)
-            if upload_url.scheme != "https" or upload_url.netloc != "generativelanguage.googleapis.com":
-                raise ValueError("unverified Gemini upload destination")
-            ureq = urllib.request.Request(
-                up_url, data=mp4_bytes,
-                headers={"Content-Length": str(len(mp4_bytes)), "X-Goog-Upload-Offset": "0", "X-Goog-Upload-Command": "upload, finalize"},
-                method="POST",
-            )
-            with opener.open(ureq, timeout=90) as ur:
-                fmeta = json.loads(ur.read().decode("utf-8"))
-            fobj = fmeta.get("file", fmeta)
-            fname = fobj["name"]
-            if not re.fullmatch(r"files/[\w-]+", fname):
-                raise ValueError("unverified Gemini file reference")
-            file_endpoint = f"https://generativelanguage.googleapis.com/v1beta/{fname}"
-            max_polls = (12 if qualified_model else 25) if is_short else 40
-            for _ in range(max_polls):
-                req = urllib.request.Request(file_endpoint, headers={"x-goog-api-key": api_key})
-                with opener.open(req, timeout=10) as pr:
-                    pmeta = json.loads(pr.read().decode("utf-8"))
-                if pmeta.get("state") == "ACTIVE":
-                    file_uri = file_endpoint
-                    break
-                if pmeta.get("state") == "FAILED":
-                    break
-                time.sleep(1.2)
-    except Exception as e:
+    except OSError as e:
         print(f"[WARN] AGT-11 full-MP4 preparation failed ({type(e).__name__})")
 
-    full_video = bool(file_uri or inline_video)
+    # A Files API upload is readable only by the Google project that received it, so every reviewer key needs its own copy.
+    uploads: dict[str, str | None] = {}
+
+    def _review_media(key: str) -> dict[str, Any] | None:
+        if inline_video:
+            return inline_video
+        if key not in uploads:
+            uploads[key] = _upload_mp4_for_review(mp4_path, mp4_bytes, key, max_polls=max_polls) if mp4_bytes else None
+        return {"fileData": {"mimeType": "video/mp4", "fileUri": uploads[key]}} if uploads[key] else None
+
+    max_polls = (12 if qualified_model else 25) if is_short else 40
+    full_video = any(_review_media(key) for key in qa_api_keys)
     if qualified_model and not full_video:
         return {"agent": "AGT-11 ليلى", "score": None, "verdict": "QA_UNVERIFIED",
-                "can_export_publish": False, "issues": ["Full video could not be sent for audiovisual review."]}
-    media_part = inline_video or (
-        {"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}}
-        if file_uri
-        else {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii")}}
-    )
+                "can_export_publish": False, "artifact_sha256": artifact_sha256,
+                "qa_failure_kind": "technical_provider_unavailable",
+                "issues": ["Full video could not be sent for audiovisual review."]}
+    sheet_part = None if full_video else {
+        "inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii")}}
     # Approved Gemini Vision QA chain (`3.8 -> 4-hydrogen -> 3.7 -> 3.6 Flash`, strictly zero downgrade to weak/lite models),
-    # with SandBase Audiovisual/Vision fallback (`google/gemini-3.8-flash` image+WAV -> `deepseek/deepseek-v4.1-flash:free` -> paid)
+    # with SandBase Audiovisual/Vision fallback (free directly, paid only through the capped bridge)
     # and authenticated Cloudflare Pages `/api/vision-qa` bridge fallback when direct Google AI Studio is globally 503/429.
     approved_qa_chain = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.7-flash", "gemini-3.6-flash"]
     if qualified_model:
@@ -3043,7 +3108,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
     attempted_models: list[str] = []
     provider_errors: list[dict[str, Any]] = []
 
-    def _finalize_qa_verdict(parsed_obj: dict[str, Any], *, model_used: str, resp_id: str | None, usage_meta: Any = None, scope_label: str = "FULL_AUDIOVISUAL_MODEL_REVIEW") -> dict[str, Any]:
+    def _finalize_qa_verdict(parsed_obj: dict[str, Any], *, model_used: str, resp_id: str | None, usage_meta: Any = None, scope_label: str = "FULL_AUDIOVISUAL_MODEL_REVIEW", coverage: dict[str, Any] | None = None) -> dict[str, Any]:
         lip_val = parsed_obj["lip_sync_ok"]
         pron_val = parsed_obj["pronunciation_ok"]
         raw_v = str(parsed_obj.get("verdict", "NEEDS_POLISH")).upper()
@@ -3076,6 +3141,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             "models_attempted": attempted_models,
             "provider_errors": provider_errors,
             "evidence_scope": scope_label if full_video else "CONTACT_SHEET_ONLY",
+            "evidence_coverage": coverage or {"source": "full_mp4" if full_video else "contact_sheet"},
             **({"response_id": resp_id, "artifact_sha256": artifact_sha256,
                 "usage": usage_meta} if qualified_model else {"artifact_sha256": artifact_sha256}),
             "issues": hard_issues + list(parsed_obj.get("issues_ar") or []),
@@ -3083,13 +3149,17 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         }
         return evaluate_final_visual_coupling(meta, verdict_obj)
 
-    # Files API URIs are scoped to the uploading Google project; inlineData can rotate across all configured project keys.
-    active_qa_keys = [api_key] if (file_uri and not inline_video) else qa_api_keys
+    active_qa_keys = qa_api_keys
+    review_timeout = 85 if is_short else 180
     for model in qa_models:
         attempted_models.append(model)
         for key_idx, qa_key in enumerate(active_qa_keys):
             max_attempts = 2 if len(active_qa_keys) == 1 else 1
             rotated_next_key = False
+            media_part = sheet_part or _review_media(qa_key)
+            if media_part is None:
+                provider_errors.append({"model": model, "key_idx": key_idx + 1, "attempt": 1, "status": "unavailable", "error": "VideoUploadUnavailable"})
+                continue
             for attempt_idx in range(max_attempts):
                 try:
                     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -3101,7 +3171,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
                                                  headers={"Content-Type": "application/json", "x-goog-api-key": qa_key}, method="POST")
                     open_request = urllib.request.build_opener(_NoRedirects).open if qualified_model else urllib.request.urlopen
-                    with open_request(req, timeout=85) as r:
+                    with open_request(req, timeout=review_timeout) as r:
                         d = json.loads(r.read().decode("utf-8"))
                         response_id = d.get("responseId") or r.headers.get("x-request-id") or r.headers.get("x-goog-request-id")
                     if qualified_model:
@@ -3118,6 +3188,18 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                                 f"[AGT-11] Complete response or exact Gemini provider receipt missing "
                                 f"(expected={model}, got_modelVersion={returned_mv!r}, has_resp_id={bool(response_id)})."
                             )
+                            # The reply is ALWAYS rejected. A missing/other-Gemini identity is one unusable provider answer, so the
+                            # next approved model still reviews (parity with /api/vision-qa); a foreign identity aborts the review.
+                            if not returned_mv or re.match(r"(?:models/)?gemini-", str(returned_mv), flags=re.IGNORECASE):
+                                provider_errors.append({
+                                    "model": model,
+                                    "key_idx": key_idx + 1,
+                                    "attempt": attempt_idx + 1,
+                                    "status": "receipt_unverified",
+                                    "error": "ProviderReceiptUnverified",
+                                    "returned_model": str(returned_mv)[:80] if returned_mv else None,
+                                })
+                                break
                             return {
                                 "agent": f"AGT-11 ليلى ({model} receipt unverified)",
                                 "score": None,
@@ -3168,43 +3250,24 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                 break
 
     # Tier 2 Fallback (ONLY when ALL direct Google AI Studio free models failed with 503/429/unavailable):
-    # Prepare 6-frame contact sheet + compact 8kHz mono WAV audio from the exact rendered MP4, then try:
+    # Prepare contact sheet + audio from the exact rendered MP4 (`_prepare_fallback_review_media`), then try:
     #   (A) Authenticated Cloudflare Pages `/api/vision-qa` bridge (uses fresh encrypted GEMINI_API_KEY_BACKUP on
-    #       gemini-4-hydrogen [$0.00] -> SandBase free DeepSeek -> SandBase paid emergency under $0.10/day D1 cap!)
-    #   (B) Direct SandBase API (google/gemini-3.8-flash image+WAV -> deepseek/deepseek-v4.1-flash:free -> paid)
+    #       gemini-4-hydrogen [$0.00] -> SandBase free DeepSeek -> SandBase paid emergency under the Founder daily D1 cap!)
+    #   (B) Direct SandBase API, free model only (deepseek/deepseek-v4.1-flash:free)
     bridge_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
     sandbase_key = os.environ.get("SANDBASE_API_KEY", "").strip()
     if (bridge_url and bridge_key) or sandbase_key:
-        fb_sheet_b64 = ""
-        fb_audio_b64 = ""
-        try:
-            if not sheet_path.exists():
-                from PIL import Image
-                fb_frames = []
-                for idx, frac in enumerate([0.08, 0.25, 0.44, 0.62, 0.78, 0.92]):
-                    fp = work_dir / f"qa_fb_f{idx}.jpg"
-                    subprocess.run(["ffmpeg", "-y", "-ss", f"{max(0.05, dur * frac):.2f}", "-i", str(mp4_path), "-vframes", "1", "-q:v", "4", str(fp)],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
-                    if fp.exists() and fp.stat().st_size > 1000:
-                        fb_frames.append(Image.open(fp).convert("RGB"))
-                if fb_frames:
-                    fw, fh = 320, (568 if fb_frames[0].height > fb_frames[0].width else 180)
-                    sh = Image.new("RGB", (fw * 3, fh * 2), (10, 14, 22))
-                    for idx, im in enumerate(fb_frames[:6]):
-                        sh.paste(im.resize((fw, fh)), ((idx % 3) * fw, (idx // 3) * fh))
-                    sh.save(sheet_path, format="JPEG", quality=85)
-            if sheet_path.exists():
-                fb_sheet_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
-            fb_wav = work_dir / "qa_fb_audio.wav"
-            subprocess.run(
-                ["ffmpeg", "-y", "-i", str(mp4_path), "-vn", "-ac", "1", "-ar", "8000", "-t", "65", "-c:a", "pcm_s16le", str(fb_wav)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
-            )
-            if fb_wav.exists() and 1000 < fb_wav.stat().st_size <= 2_500_000:
-                fb_audio_b64 = base64.b64encode(fb_wav.read_bytes()).decode("ascii")
-        except Exception as prep_exc:
-            print(f"[WARN] AGT-11 fallback media prep skipped: {type(prep_exc).__name__}")
+        fb_sheet_b64, fb_audio_b64, fb_audio_mime, fb_coverage = _prepare_fallback_review_media(mp4_path, dur, work_dir, sheet_path)
+        # A long documentary is mostly narration: a reviewer that cannot hear all of it must never approve it.
+        needs_hearing = not is_short
+        if needs_hearing and not fb_audio_b64:
+            provider_errors.append({"model": "fallback-media", "attempt": 1, "status": "unavailable", "error": "FullAudioUnavailable"})
+            fb_sheet_b64 = ""
+        fb_prompt = qa_prompt if is_short else (
+            f"Evidence attached: {fb_coverage['frames']} frames spread evenly over the whole video, in order, and its complete "
+            f"audio track ({fb_coverage['audio_seconds']}s). Judge the video from these. " + qa_prompt
+        )
 
         if fb_sheet_b64:
             # (A) Cloudflare Pages /api/vision-qa bridge (prefers fresh GEMINI_API_KEY_BACKUP $0.00 -> SandBase D1-capped)
@@ -3217,7 +3280,9 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                         "contact_sheet_base64": fb_sheet_b64,
                         "mime_type": "image/jpeg",
                         "audio_wav_base64": fb_audio_b64,
-                        "qa_prompt": qa_prompt,
+                        "audio_mime_type": fb_audio_mime,
+                        "requires_audio": needs_hearing,
+                        "qa_prompt": fb_prompt,
                     }
                     br_req = urllib.request.Request(
                         f"{bridge_url}/api/vision-qa",
@@ -3232,36 +3297,26 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                     br_rid = str(br_data.get("response_id") or "").strip()
                     br_verdict = br_data.get("verdict") if isinstance(br_data.get("verdict"), dict) else {}
                     if (br_data.get("status") == "SUCCESS"
+                            and not (needs_hearing and br_model.startswith("deepseek/"))
                             and br_model in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "google/gemini-3.8-flash", "deepseek/deepseek-v4.1-flash:free", "deepseek/deepseek-v4.1-flash")
                             and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", br_rid)
                             and type(br_verdict.get("score")) in (int, float) and 0 <= br_verdict["score"] <= 100
                             and all(type(br_verdict.get(k)) is bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
                             and isinstance(br_verdict.get("issues_ar"), list)):
                         attempted_models.append(f"bridge:{br_model}")
-                        return _finalize_qa_verdict(br_verdict, model_used=br_model, resp_id=br_rid, usage_meta=br_data.get("usage"))
+                        return _finalize_qa_verdict(br_verdict, model_used=br_model, resp_id=br_rid, usage_meta=br_data.get("usage"), coverage=fb_coverage)
                     provider_errors.append({"model": "vision-qa-bridge", "attempt": 1, "status": br_data.get("status") or "UNVERIFIED", "error": "BridgeUnverified"})
                 except Exception as br_exc:
                     br_st = br_exc.code if isinstance(br_exc, urllib.error.HTTPError) else "unavailable"
                     provider_errors.append({"model": "vision-qa-bridge", "attempt": 1, "status": br_st, "error": type(br_exc).__name__})
                     print(f"[WARN] AGT-11 Cloudflare vision-qa bridge fallback failed: {type(br_exc).__name__} ({br_st})")
 
-            # (B) Direct SandBase multimodal fallback (google/gemini-3.8-flash image+WAV -> deepseek/deepseek-v4.1-flash:free -> paid)
-            if sandbase_key:
+            # (B) Direct SandBase, free model only. Paid reviewers run solely behind (A), where every call is reserved in the
+            #     daily cap ledger. This model is image-only, so it never reviews a long video.
+            if sandbase_key and not needs_hearing:
                 sb_plans = [
-                    *(
-                        [("google/gemini-3.8-flash", [
-                            {"type": "text", "text": qa_prompt},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{fb_sheet_b64}"}},
-                            {"type": "input_audio", "input_audio": {"data": fb_audio_b64, "format": "wav"}},
-                        ])]
-                        if fb_audio_b64 else []
-                    ),
                     ("deepseek/deepseek-v4.1-flash:free", [
-                        {"type": "text", "text": qa_prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{fb_sheet_b64}"}},
-                    ]),
-                    ("deepseek/deepseek-v4.1-flash", [
-                        {"type": "text", "text": qa_prompt},
+                        {"type": "text", "text": fb_prompt},
                         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{fb_sheet_b64}"}},
                     ]),
                 ]
@@ -3291,13 +3346,17 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                                 and type(sb_parsed.get("score")) in (int, float) and 0 <= sb_parsed["score"] <= 100
                                 and all(type(sb_parsed.get(k)) is bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
                                 and isinstance(sb_parsed.get("issues_ar"), list)):
-                            return _finalize_qa_verdict(sb_parsed, model_used=sb_model, resp_id=sb_rid, usage_meta=sb_d.get("usage"))
+                            return _finalize_qa_verdict(sb_parsed, model_used=sb_model, resp_id=sb_rid, usage_meta=sb_d.get("usage"), coverage=fb_coverage)
                         provider_errors.append({"model": sb_model, "attempt": 1, "status": "INVALID_PAYLOAD", "error": "ReceiptOrSchemaInvalid"})
                     except Exception as sb_exc:
                         sb_st = sb_exc.code if isinstance(sb_exc, urllib.error.HTTPError) else "unavailable"
                         provider_errors.append({"model": sb_model, "attempt": 1, "status": sb_st, "error": type(sb_exc).__name__})
                         print(f"[WARN] AGT-11 SandBase QA ({sb_model}) failed: {type(sb_exc).__name__} ({sb_st})")
 
+    receipt_issues = (
+        ["Complete response or exact Gemini provider receipt missing."]
+        if any(err.get("status") == "receipt_unverified" for err in provider_errors) else []
+    )
     all_transient = bool(provider_errors) and all(
         (err.get("status") in (503, 429, "unavailable")) for err in provider_errors
     )
@@ -3317,7 +3376,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             "run_id": os.environ.get("GITHUB_RUN_ID", "").strip() or None,
             "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", "").strip() or None,
         },
-        "issues": hard_issues + [f"All approved Gemini QA models ({', '.join(attempted_models)}) failed or returned 503/429."],
+        "issues": hard_issues + receipt_issues + [f"All approved Gemini QA models ({', '.join(attempted_models)}) failed or returned 503/429."],
         "summary_ar": "تعذر إتمام الفحص السمعي البصري النهائي بسبب انشغال مزود Gemini — تم حفظ الفيديو لإعادة الفحص فقط بدون إعادة رندر.",
     }
 

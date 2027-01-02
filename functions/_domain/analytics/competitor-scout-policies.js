@@ -41,7 +41,7 @@ export function selectDailyScoutQueries(dateStr = cairoNow().date, trendQueries 
 }
 
 
-const INCOMPATIBLE_CREED_OR_OFFNICHE_RE = /\b(?:ramayana|mahabharata|shiva|vishnu|krishna|hanuman|ganesh|bhakti|mantra|puja|astrology|horoscope|zodiac|tarot|bhaox)\b|(?:حظك\s+اليوم|توقعات\s+الأبراج|قراءة\s+الفنجان|تاروت|سحر\s+وشعوذة)/iu;
+const INCOMPATIBLE_CREED_OR_OFFNICHE_RE = /\b(?:ramayana|mahabharata|shiva|vishnu|krishna|hanuman|ganesh|bhakti|mantra|puja|astrology|horoscope|zodiac|tarot|bhaox)\b|(?:حظك\s+اليوم|(?:قراءة|توقعات|حظوظ|تفسير)?\s*الأبراج|برجك\s+اليوم|قراءة\s+الفنجان|تاروت|سحر\s+وشعوذة)/iu;
 const NON_ARABIC_FOREIGN_SCRIPT_RE = /[\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u0B80-\u0BFF\u0C00-\u0C7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0400-\u04FF]/u;
 
 /**
@@ -207,6 +207,8 @@ function sanitizeSeoChip(raw, maxLen = 42) {
     .replace(/https?:\/\/\S+/gi, '')
     .replace(/[\x00-\x1f<>]/g, ' ')
     .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[,،؛:.•\-–—]+|[,،؛:.•\-–—]+$/g, '')
     .trim();
   if (!clean || clean.length < 2 || clean.length > maxLen || containsCredentialPattern(clean) || SEO_SECRET_TOKEN_RE.test(clean)) return '';
   return clean;
@@ -275,8 +277,11 @@ export function filterTopicalCompetitorHashtags(rawHashtags = [], { channelTitle
     const full = normalizeBrandStem(ch);
     if (full.length >= 4) rivalExact.add(full);
     const words = String(ch || '').split(/[\s|\-–—_/]+/).map(normalizeBrandStem).filter((w) => w.length >= 4);
-    const primaryBrand = words.find((w) => !GENERIC_CHANNEL_PREFIXES.has(w));
+    const nonGenericWords = words.filter((w) => !GENERIC_CHANNEL_PREFIXES.has(w));
+    const primaryBrand = nonGenericWords[0];
     if (primaryBrand && primaryBrand.length >= 5) rivalExact.add(primaryBrand);
+    const strippedFull = nonGenericWords.join('');
+    if (strippedFull.length >= 4) rivalExact.add(strippedFull);
   }
   const ownNorm = normalizeBrandStem(ownChannelName);
   const out = [];
@@ -296,6 +301,112 @@ export function filterTopicalCompetitorHashtags(rawHashtags = [], { channelTitle
     if (out.length >= 8) break;
   }
   return out;
+}
+
+/**
+ * Pure domain filter for competitor YouTube tags (strips platform spam, rival channel brand names,
+ * and overly long truncated sentences while preserving genuine Arabic/English search phrases).
+ */
+export function filterTopicalCompetitorTags(rawTags = [], { channelTitles = [], ownChannelName = '' } = {}) {
+  const rivalExact = new Set();
+  for (const ch of (Array.isArray(channelTitles) ? channelTitles : [])) {
+    const full = normalizeBrandStem(ch);
+    if (full.length >= 4) rivalExact.add(full);
+    const words = String(ch || '').split(/[\s|\-–—_/]+/).map(normalizeBrandStem).filter((w) => w.length >= 4);
+    const nonGenericWords = words.filter((w) => !GENERIC_CHANNEL_PREFIXES.has(w));
+    const primaryBrand = nonGenericWords[0];
+    if (primaryBrand && primaryBrand.length >= 5) rivalExact.add(primaryBrand);
+    const strippedFull = nonGenericWords.join('');
+    if (strippedFull.length >= 4) rivalExact.add(strippedFull);
+  }
+  const ownNorm = normalizeBrandStem(ownChannelName);
+  const out = [];
+  const seen = new Set();
+  for (const raw of (Array.isArray(rawTags) ? rawTags : [])) {
+    const t = sanitizeSeoChip(raw, 42);
+    if (!t || t.length < 2) continue;
+    if (t.split(/\s+/).length > 5) continue;
+    const norm = normalizeBrandStem(t);
+    if (!norm || norm.length < 2) continue;
+    if (SPAM_OR_PLATFORM_HASHTAGS.has(t.toLowerCase()) || SPAM_OR_PLATFORM_HASHTAGS.has(norm)) continue;
+    if (ownNorm && norm === ownNorm) continue;
+    if (rivalExact.has(norm)) continue;
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(t);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+/**
+ * Pure Topic-Relevance Gate for Competitor SEO Signals:
+ * - Always keeps live topic-mined competitor tags/hashtags (already queried for today's topic).
+ * - Filters Marwan's general daily radar items so an unrelated rival video (e.g., romantic novels
+ *   or gratitude tags on a morning-routine episode) NEVER bleeds off-topic tags/hashtags into the episode!
+ */
+export function selectTopicRelevantCompetitorSeo({
+  topicAr = '',
+  titleAr = '',
+  ownChannelName = '',
+  liveCompetitorTags = [],
+  liveCompetitorHashtags = [],
+  liveChannelTitles = [],
+  marwanItems = [],
+} = {}) {
+  const topicBlob = `${String(topicAr || '')} ${String(titleAr || '')}`.trim();
+  const topicTokens = new Set([
+    ...extractNormalizedArabicTokens(topicBlob).filter((t) => t.length >= 3 && !GENERIC_WAVE_NOISE_TOKENS.has(t)),
+    ...((topicBlob.toLowerCase().match(/[a-z]{4,}/g) || []).filter((w) => !GENERIC_WAVE_NOISE_TOKENS.has(w))),
+  ]);
+
+  const matchedMarwanTags = [];
+  const matchedMarwanHashes = [];
+  const matchedMarwanTitles = [];
+  let matchedMarwanCount = 0;
+  let skippedOfftopicMarwanCount = 0;
+
+  for (const it of (Array.isArray(marwanItems) ? marwanItems : [])) {
+    if (!it || typeof it !== 'object') continue;
+    const itemTokens = extractWaveConceptTokens(it);
+    const hasOverlap = topicTokens.size > 0 && itemTokens.some((tok) => topicTokens.has(tok));
+    if (!hasOverlap) {
+      skippedOfftopicMarwanCount += 1;
+      continue;
+    }
+    matchedMarwanCount += 1;
+    if (it.channel_title) matchedMarwanTitles.push(it.channel_title);
+    if (Array.isArray(it.competitor_tags)) matchedMarwanTags.push(...it.competitor_tags);
+    if (Array.isArray(it.competitor_hashtags)) matchedMarwanHashes.push(...it.competitor_hashtags);
+  }
+
+  const allChannelTitles = [
+    ...(Array.isArray(liveChannelTitles) ? liveChannelTitles : []),
+    ...matchedMarwanTitles,
+  ].filter(Boolean);
+
+  const competitorHashtags = filterTopicalCompetitorHashtags(
+    [
+      ...(Array.isArray(liveCompetitorHashtags) ? liveCompetitorHashtags : []),
+      ...matchedMarwanHashes,
+    ],
+    { channelTitles: allChannelTitles, ownChannelName },
+  ).slice(0, 6);
+
+  const competitorTags = filterTopicalCompetitorTags(
+    [
+      ...(Array.isArray(liveCompetitorTags) ? liveCompetitorTags : []),
+      ...matchedMarwanTags,
+    ],
+    { channelTitles: allChannelTitles, ownChannelName },
+  ).slice(0, 8);
+
+  return {
+    competitor_hashtags: competitorHashtags,
+    competitor_tags: competitorTags,
+    matched_marwan_count: matchedMarwanCount,
+    skipped_offtopic_marwan_count: skippedOfftopicMarwanCount,
+  };
 }
 
 /**

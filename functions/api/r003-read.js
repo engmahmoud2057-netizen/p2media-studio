@@ -14,6 +14,7 @@
 import { dashboardAuthorized } from '../_dashboard-session.js';
 import { allowed,version,grants,registrationTarget } from '../_astra-command.js';
 import { astraRead } from '../_astra-read.js';
+import { resolveEmergencyDailyCapUsd } from '../_domain/provider/emergency-spend-policy.js';
 import { isAuthorizedRequest, isStrictFounderAuthorized } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
 import { isR003FlagEnabled, resolveR003FeatureFlags } from '../_r003-feature-flags.js';
@@ -339,7 +340,7 @@ export async function onRequestGet({ request, env: rawEnv }) {
       contract_digest: R003_READ_CONTRACT_CANONICAL_SHA256,
       request_generation: requestGeneration,
       requested_scope: requestedScope,
-      ...(view === 'astra' ? { astra: {...await astraRead(db,ch,latestEpisode),control:control?{
+      ...(view === 'astra' ? { astra: {...await astraRead(db,ch,latestEpisode,{emergencyCapUsd:resolveEmergencyDailyCapUsd(env)}),control:control?{
         revision:control.revision,episode_id:control.ep?.id,format:control.ep?.format,sceneCount,
         global:String(env.P2MEDIA_R003_AUTHORIZED_SCOPES||'').split(',').some(k=>k.trim()==='p2media:global')
       }:null} } : {}),

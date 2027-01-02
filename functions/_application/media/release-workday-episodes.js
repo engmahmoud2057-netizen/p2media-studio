@@ -10,7 +10,7 @@ import { releasePolicy } from '../../_studio-reserve.js';
 import { verifyFirstDraftLessonCompliance } from '../../_omega-learning-verifier.js';
 import { getEmployeeCraftBrief } from '../../_omega-employee-craft-library.js';
 import { loadLatestMarwanCompetitorBrief, loadLatestSalmaSelfAuditBrief } from '../../_omega-competitor-scout.js';
-import { filterTopicalCompetitorHashtags } from '../../_domain/analytics/competitor-scout-policies.js';
+import { selectTopicRelevantCompetitorSeo } from '../../_domain/analytics/competitor-scout-policies.js';
 import { councilLock, countLessons, rejectedDraft } from '../../_studio-integrity.js';
 import { studioCall, checkpoint, deferStudioStep } from '../../_studio-flight.js';
 import { requestContext } from '../../_studio-transport.js';
@@ -617,9 +617,24 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       : [];
     const isStaleKhalidDualSlotConfusionNote = (n) => /لا يمثل الحلتين الجديدتين|القرار إلزامي من الناقد خالد|توجيه إلزامي من الناقد خالد/i.test(String(n || ''));
     const isRawReviewJsonBlob = (n) => /^\s*\{\s*"decision"\s*:/i.test(String(n || ''));
+    const formatCompactNote = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s || isRawReviewJsonBlob(s)) return '';
+      if (/^\s*\{\s*"agent"\s*:/i.test(s)) {
+        const parsed = extractJsonSafe(s);
+        if (parsed && Array.isArray(parsed.checks)) {
+          const failed = parsed.checks.filter((c) => c && c.passed === false);
+          if (failed.length) {
+            return `ملاحظات هاجر (YPP ${parsed.score ?? ''}/100): ${failed.map((c) => `${c.code}: ${c.detail_ar || c.label_ar}`).join(' | ')}`;
+          }
+          return '';
+        }
+      }
+      return s;
+    };
     const sanitizeRevisionNotes = (list) => (Array.isArray(list) ? list : [])
-      .map((n) => String(n || '').trim())
-      .filter((n) => n && !isRawReviewJsonBlob(n))
+      .map(formatCompactNote)
+      .filter(Boolean)
       .slice(-4);
     const priorReviewNotesClean = replacement
       ? sanitizeRevisionNotes(state?.notes).filter((n) => !isStaleKhalidDualSlotConfusionNote(n))
@@ -698,31 +713,14 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     const siblingTopicForSlot = slot === 'secondary'
       ? String(mtgDec?.today_primary_slot?.topic_ar || '').trim()
       : String(mtgDec?.today_secondary_slot?.topic_ar || '').trim();
-    const agt08ApprovedTitle = replacement ? '' : extractApprovedAgt08Title(slotTasksForBridge, handoff.topic_resolution.topic_overridden_by_workday ? null : mtgSlot);
-    const agt05ArtSpec = replacement ? null : extractAgt05DesignSpec(slotTasksForBridge, {
-      slot,
-      slotTopicAr: effTopic,
-      siblingTopicAr: siblingTopicForSlot,
-    });
-    const agt08BridgePreview = replacement ? null : extractAgt08SeoPackage(slotTasksForBridge, {
-      channelId,
-      channelName: chRow.name,
-      topicAr: effTopic,
-      slot,
-      siblingTopicAr: siblingTopicForSlot,
-    });
-    const titleLockDirectiveAr = agt08ApprovedTitle
-      ? `\nالعنوان المعتمد نهائياً من AGT-08 (آدم — مُقفَل وممنوع تغييره أو استبداله بسبب الفصل/الطقس): «${agt08ApprovedTitle}»`
-      : '';
     const recentStyleRowsRes = await db.prepare(
       `SELECT script_json FROM creator_episodes
         WHERE channel_id = ? AND publish_status NOT IN ('cancelled','qa_exhausted_escalated')
           AND json_valid(script_json)
         ORDER BY created_at DESC LIMIT 3`
     ).bind(channelId).all().catch(() => ({ results: [] }));
-    // Bidirectional deadlock-free cross-heartbeat sibling visibility:
-    // - A COMMITTED sibling (`COMPLETED` / `episode_id`) is ALWAYS authoritative for the remaining slot (`primary` OR `secondary`).
-    // - An UNCOMMITTED checkpoint sibling is authoritative ONLY when `slot === 'secondary'` (`primary` wins ties -> zero symmetric livelock!).
+    // Bidirectional deadlock-free cross-heartbeat sibling visibility — loaded BEFORE title/SEO/art bridges
+    // so a mislabeled workday task can NEVER lock `primary` onto an already-committed `secondary` title!
     const siblingSlotName = slot === 'primary' ? 'secondary' : 'primary';
     let siblingLiveTitleAr = '';
     let siblingLiveTopicAr = '';
@@ -770,6 +768,32 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
         siblingIsAuthoritative = Boolean(siblingLiveTitleAr || siblingLiveTopicAr || siblingEpisodeSnapshot);
       }
     }
+    const effectiveSiblingTopicForBridge = [siblingTopicForSlot, siblingLiveTopicAr, siblingLiveTitleAr].filter(Boolean).join(' ');
+    const blockedTitlesForLock = [...recentTitles, siblingLiveTitleAr].filter(Boolean);
+    const agt08SlotContext = {
+      ...(handoff.topic_resolution.topic_overridden_by_workday ? {} : (mtgSlot || {})),
+      topic_ar: effTopic || mtgSlot?.topic_ar || '',
+    };
+    const agt08ApprovedTitle = replacement ? '' : extractApprovedAgt08Title(slotTasksForBridge, agt08SlotContext, {
+      slot,
+      siblingTopicAr: effectiveSiblingTopicForBridge,
+      recentTitles: blockedTitlesForLock,
+    });
+    const agt05ArtSpec = replacement ? null : extractAgt05DesignSpec(slotTasksForBridge, {
+      slot,
+      slotTopicAr: effTopic,
+      siblingTopicAr: effectiveSiblingTopicForBridge,
+    });
+    const agt08BridgePreview = replacement ? null : extractAgt08SeoPackage(slotTasksForBridge, {
+      channelId,
+      channelName: chRow.name,
+      topicAr: effTopic,
+      slot,
+      siblingTopicAr: effectiveSiblingTopicForBridge,
+    });
+    const titleLockDirectiveAr = agt08ApprovedTitle
+      ? `\nالعنوان المعتمد نهائياً من AGT-08 (آدم — مُقفَل وممنوع تغييره أو استبداله بسبب الفصل/الطقس): «${agt08ApprovedTitle}»`
+      : '';
     const mergedRecentStyleRows = [
       ...(siblingLiveScriptJson ? [{ script_json: siblingLiveScriptJson }] : []),
       ...(recentStyleRowsRes?.results || []),
@@ -798,26 +822,26 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
           dialect: 'egyptian',
           format: 'short',
           skipAiSeo: true,
+          db,
+          enableOAuthCompetitorMining: true,
         }).catch(() => null),
-        new Promise((resolve) => setTimeout(() => resolve(null), 3500)),
+        new Promise((resolve) => setTimeout(() => resolve(null), 4500)),
       ]),
       loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 1060 }).catch(() => null),
       loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 550 }).catch(() => null),
     ]);
     const liveAutocompleteTags = Array.isArray(liveYtAutocomplete?.youtube_tags) ? liveYtAutocomplete.youtube_tags.slice(0, 10) : [];
-    const competitorSeoTags = Array.from(new Set([
-      ...(Array.isArray(marwanPodBrief?.seo_digest?.competitor_tags) ? marwanPodBrief.seo_digest.competitor_tags : []),
-    ])).slice(0, 8);
-    const competitorSeoHashtags = filterTopicalCompetitorHashtags(
-      [
-        ...(Array.isArray(liveYtAutocomplete?.competitor_hashtags) ? liveYtAutocomplete.competitor_hashtags : []),
-        ...(Array.isArray(marwanPodBrief?.seo_digest?.competitor_hashtags) ? marwanPodBrief.seo_digest.competitor_hashtags : []),
-      ],
-      {
-        channelTitles: (marwanPodBrief?.items || []).map((it) => it.channel_title).filter(Boolean),
-        ownChannelName: chRow.name || '',
-      },
-    ).slice(0, 6);
+    const topicCompSeo = selectTopicRelevantCompetitorSeo({
+      topicAr: effTopic,
+      titleAr: agt08ApprovedTitle || '',
+      ownChannelName: chRow.name || '',
+      liveCompetitorTags: liveYtAutocomplete?.competitor_tags || [],
+      liveCompetitorHashtags: liveYtAutocomplete?.competitor_hashtags || [],
+      liveChannelTitles: liveYtAutocomplete?.competitor_channel_titles || [],
+      marwanItems: marwanPodBrief?.items || [],
+    });
+    const competitorSeoTags = topicCompSeo.competitor_tags;
+    const competitorSeoHashtags = topicCompSeo.competitor_hashtags;
     const adamCraftBrief = getEmployeeCraftBrief('AGT-08', { maxChars: 340 })?.brief_ar || '';
     const unifiedVisualVoice = buildUnifiedVisualVoiceContractDirective({
       marwanBrief: marwanPodBrief,
@@ -841,7 +865,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
         ? `\nنتائج بحث YouTube Egypt Autocomplete الحية لهذا الموضوع (استخدم أنسبها لبناء تاجات Growth Hacking حقيقية بدون حشو): ${JSON.stringify(liveAutocompleteTags)}`
         : '',
       (competitorSeoHashtags.length || competitorSeoTags.length)
-        ? `\nإشارات SEO موضوعية من منافسين صاعدين (للاستلهام الموضوعي فقط لتقوية Suggested Videos — ممنوع تماماً نسخ اسم قناة أو سلسلة منافسة):${competitorSeoHashtags.length ? ` هاشتاجات ${competitorSeoHashtags.join(' ')}` : ''}${competitorSeoTags.length ? ` | تاجات ${JSON.stringify(competitorSeoTags)}` : ''}`
+        ? `\nإشارات SEO موضوعية مطابقة لموضوع حلقة اليوم من منافسين صاعدين (للاستلهام الموضوعي فقط لتقوية Suggested Videos — استخدم منها فقط ما يطابق موضوع هذه الحلقة وممنوع تماماً نقل هاشتاج لموضوع مختلف أو اسم قناة/سلسلة منافسة):${competitorSeoHashtags.length ? ` هاشتاجات ${competitorSeoHashtags.join(' ')}` : ''}${competitorSeoTags.length ? ` | تاجات ${JSON.stringify(competitorSeoTags)}` : ''}`
         : '',
       adamCraftBrief ? `\n${adamCraftBrief}` : '',
       marwanPodBrief?.brief_ar ? `\n${marwanPodBrief.brief_ar}` : '',
@@ -925,8 +949,8 @@ ${shariaRules}
   "description_ar": "وصف قصير دافئ مع هاشتاجات القناة",
   "pinned_comment_ar": "سؤال هادئ يحفّز التعليقات${isReligiousChannel ? ' مع الصلاة على النبي ﷺ' : ''}",
   "seo": {
-    "youtube_tags": ["8 إلى 14 كلمة بحثية مصرية مرتبطة بموضوع الحلقة بدون تضليل أو قصص واقعية على القصص الخيالية"],
-    "youtube_hashtags": ["#وسم_بحث_قوي_1", "#وسم_بحث_قوي_2", "#shorts", "#مساحة_طمأنينة"]
+    "youtube_tags": ["8 إلى 14 كلمة بحثية مصرية دقيقة مرتبطة بموضوع الحلقة فقط بدون تضليل أو قصص واقعية على القصص الخيالية"],
+    "youtube_hashtags": ["#وسم_موضوعي_قوي_1", "#وسم_موضوعي_قوي_2", "#shorts", "#مساحة_طمأنينة (اكتب وسمين موضوعيين دقيقين ليظهرا مع #shorts فوق العنوان مباشرة)"]
   },
   "sharia_review": {"passed": null, "notes_ar": "استبدل null بقيمة منطقية حسب نتيجة فحص الضوابط والمصدر واذكر كل تعديل مطلوب"},
   "script": {
@@ -1144,12 +1168,14 @@ ${shariaRules}
         ...(pTam.seo || {}),
         youtube_tags: [
           ...(Array.isArray(pTam.seo?.youtube_tags) ? pTam.seo.youtube_tags : []),
-          ...liveAutocompleteTags,
+          ...(Array.isArray(liveYtAutocomplete?.live_autocomplete_samples) && liveYtAutocomplete.live_autocomplete_samples.length
+            ? liveYtAutocomplete.live_autocomplete_samples.slice(0, 6)
+            : liveAutocompleteTags.slice(0, 6)),
         ],
       },
       finalAyahRef,
       slot,
-      siblingTopicAr: siblingTopicForSlot,
+      siblingTopicAr: effectiveSiblingTopicForBridge,
     });
 
     const resolvedTitle = resolveLockedEpisodeTitle({

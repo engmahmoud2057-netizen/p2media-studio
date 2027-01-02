@@ -53,7 +53,7 @@ test('emergency paid guard strictly blocks disabled, preview, zozo_crew, Arena, 
   assert.equal(isEmergencyPaidEnabled(makeProdEnv(), { capability: 'production_workday_episode_release', channelId: 'tamanina_space' }), true);
   assert.equal(resolveEmergencyDailyCapUsd({}), 0.20, 'default daily safety cap is $0.20');
   assert.equal(resolveEmergencyDailyCapUsd({ P2MEDIA_EMERGENCY_DAILY_CAP_USD: '0.20' }), 0.20);
-  assert.equal(resolveEmergencyDailyCapUsd({ P2MEDIA_EMERGENCY_DAILY_CAP_USD: '9.99' }), 0.25, 'hard cap clamps to $0.25');
+  assert.equal(resolveEmergencyDailyCapUsd({ P2MEDIA_EMERGENCY_DAILY_CAP_USD: '9.99' }), 1, 'hard cap clamps to the Founder $1.00/day limit');
 });
 
 test('emergency paid call enforces model without :free, logs audit receipt, prevents duplicates, and stops at $0.10/day fuse', async () => {

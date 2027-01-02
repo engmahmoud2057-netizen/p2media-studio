@@ -311,7 +311,7 @@ export async function executeDualReasoning(db, env = {}, {
                     ? (code || diag)
                     : null;
       if (!statusOrReason) return null;
-      // Founder-mandated ordering: SandBase DeepSeek V4.1 Paid (~$0.002-$0.004, hard $0.20/day D1 cap)
+      // Founder-mandated ordering: SandBase DeepSeek V4.1 Paid (~$0.002-$0.004, under the Founder daily D1 cap)
       // -> Google Gemini Backup (gemini-4-hydrogen -> 3.8/3.6/3.7, $0.00) -> (Workers AI only if non-strict).
       const hasStudioBackupGemini = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
       const strictStudioStrongOnly = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
@@ -337,6 +337,10 @@ export async function executeDualReasoning(db, env = {}, {
         8192,
         Math.max(Number(maxTokens) || 0, capability === 'production_workday_episode_release' ? 4096 : 3072),
       );
+      const notePaidSkip = (reason) => writeOmegaAuditLog(db, {
+        actor: canonEmp.id, action: 'STUDIO_PAID_SKIPPED', channelId: cleanChannel, correlationId: corr, outcome: reason,
+        detail: { capability, trigger: statusOrReason, remaining_ms: studioRemMs },
+      }).catch(() => null);
       const tryPaidStudio = async () => {
         try {
           const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import("../../_omega-paid-emergency.js");
@@ -347,8 +351,14 @@ export async function executeDualReasoning(db, env = {}, {
               baseCapMs: 45000,
               nonStrictCapMs: 24000,
               reserveForBackupMs: 42000,
+              // Successful writer calls took 15.5-21.6s (2027-01-02); the three cut at ~10s all failed.
+              minProbeMs: 25000,
+              minBackupMs: 12000,
             });
-            if (paidCapMs === 0) return null;
+            if (paidCapMs === 0) {
+              await notePaidSkip('PAID_WINDOW_TOO_SHORT');
+              return null;
+            }
             const studioThinking = capability === 'production_workday_episode_release' ? 'none' : 'low';
             const paid = await callEmergencyPaidSandBase(db, env, {
               prompt: cleanPrompt.text,
@@ -391,8 +401,11 @@ export async function executeDualReasoning(db, env = {}, {
               if (!persisted) return { ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED', trace_id: traceId, correlation_id: corr };
               return { ...paid, failover_triggered: true, failover_reason: `EMERGENCY_PAID_AFTER:${reason}`, trace_id: traceId, correlation_id: corr, llm_calls: attempts() + 1 };
             }
+            await notePaidSkip(paid?.error_code || 'PAID_EMPTY_RESPONSE');
           }
-        } catch {}
+        } catch {
+          await notePaidSkip('PAID_CALL_EXCEPTION');
+        }
         return null;
       };
       // Studio writing & AGT-07 Sharia/YPP judge quality order:

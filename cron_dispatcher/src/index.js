@@ -10,6 +10,7 @@
 
 export const OMEGA_AUDIT_CRON = '15,45 8,14,17,20,21 * * *';
 export const OMEGA_HEARTBEAT_CRON = '*/15 * * * *';
+const RELEASE_LANES = Object.freeze(['workday', 'longform']);
 const LEGACY_COMBINED_CRON = '15 8,14,17,21 * * *';
 const CAIRO_TIME = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -308,11 +309,21 @@ export default {
       return;
     }
     if (baseJob.body?.action === 'cloudflare_heartbeat_sweep') {
-      const [res, ,arenaReap] = await Promise.all([
-        dispatchJob(env, controller.cron, baseJob),
+      // Writing an episode needs a full Pages request clock, so each release lane gets its own request next to the sweep.
+      const send = (job) => dispatchJob(env, controller.cron, job)
+        .catch((err) => ({ ok: false, status: 0, error: String(err?.message || err).slice(0, 120) }));
+      const lanes = RELEASE_LANES.map((lane) => ({
+        ...baseJob,
+        label: `15M_RELEASE_LANE_${lane.toUpperCase()}`,
+        body: { action: 'production_release_lane', lane, channel_id: baseJob.body.channel_id },
+      }));
+      const [res, , arenaReap, ...laneResults] = await Promise.all([
+        send({ ...baseJob, body: { ...baseJob.body, release_lanes_dispatched: true } }),
         dispatchReset(controller,env).catch(()=>console.error("RESET_TRANSPORT_FAILED")),
         reapStaleArenaJournalLocks(env).catch((err) => ({ ok: false, error: String(err?.message || err).slice(0, 120) })),
+        ...lanes.map(send),
       ]);
+      lanes.forEach((job, i) => console.log(`[P2MEDIA-CRON] ${job.label} status=${laneResults[i].status} ok=${laneResults[i].ok}`));
       console.log(`[P2MEDIA-CRON] ${baseJob.label} status=${res.status} ok=${res.ok} arena_reaped=${arenaReap?.reaped_locks || 0} arena_healed=${arenaReap?.healed_cooldowns || 0} arena_resumed=${Boolean(arenaReap?.resume_dispatched)}${res.error ? ` err=${res.error}` : ''}`);
       return;
     }

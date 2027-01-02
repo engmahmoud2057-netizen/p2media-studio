@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -311,6 +313,252 @@ class StudioAtomicRuntime(unittest.TestCase):
                 self.assertEqual(res_spoof['verdict'], 'QA_UNVERIFIED')
                 self.assertEqual(res_spoof['models_attempted'], ['gemini-3.8-flash'])
                 self.assertIn('Complete response or exact Gemini provider receipt missing.', res_spoof['issues'])
+
+    def _run_qa_with_37_reply(self, reply, *, ok_36=True):
+        """3.8 + 4-hydrogen time out, 3.7 returns `reply` (with a PASS verdict), 3.6 is healthy or down."""
+        calls = []
+        verdict = {'score': 93, 'verdict': 'PASS', 'lip_sync_ok': True, 'pronunciation_ok': True,
+                   'captions_ok': True, 'issues_ar': [], 'summary_ar': 'fixture'}
+        candidates = [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(verdict)}]}}]
+
+        def open_seq(req, timeout=85):
+            model = req.full_url.split('/models/')[1].split(':')[0]
+            calls.append(model)
+            if model == 'gemini-3.7-flash':
+                return Response({'candidates': candidates, **reply})
+            if model == 'gemini-3.6-flash' and ok_36:
+                return Response({'modelVersion': model, 'responseId': 'resp-36-ok', 'candidates': candidates})
+            raise TimeoutError('offline provider outage')
+
+        env = {'GEMINI_API_KEY': 'offline-key', 'STUDIO_QA_RETRY_DELAY_SEC': '0'}
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, env, clear=True), \
+                patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
+                patch.object(renderer.urllib.request, 'build_opener') as opener, \
+                contextlib.redirect_stdout(io.StringIO()):
+            video = Path(root) / 'output.mp4'
+            video.write_bytes(b'fixture-video-receipt')
+            opener.return_value.open.side_effect = open_seq
+            return renderer.audit_rendered_video_qa(video, EP, 40, Path(root), qualified_model='gemini-3.8-flash'), calls
+
+    def _review_long_video(self, open_url, *, env=None, audio_seconds=480.0):
+        """Review a 480s long-form render that is too large to send inline; ffmpeg and the network are faked."""
+        from PIL import Image
+        commands = []
+
+        def fake_ffmpeg(cmd, **_):
+            commands.append(cmd)
+            target = Path(cmd[-1])
+            if target.suffix == '.jpg':
+                Image.effect_noise((320, 180), 90).convert('RGB').save(target, format='JPEG')
+            else:
+                target.write_bytes(b'\x01' * 4000)
+
+        episode = {**EP, 'format': 'long'}
+        keys = {'GEMINI_API_KEY': 'key-one', 'GEMINI_API_KEY_BACKUP': 'key-two', 'STUDIO_QA_RETRY_DELAY_SEC': '0', **(env or {})}
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, keys, clear=True), \
+                patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
+                patch.object(renderer.subprocess, 'run', side_effect=fake_ffmpeg), \
+                patch.object(renderer, 'probe_duration', return_value=audio_seconds), \
+                patch.object(renderer.time, 'sleep'), \
+                patch.object(renderer.urllib.request, 'build_opener') as opener, \
+                contextlib.redirect_stdout(io.StringIO()):
+            video = Path(root) / 'long.mp4'
+            video.write_bytes(b'v' * 14_000_001)
+            opener.return_value.open.side_effect = open_url
+            return renderer.audit_rendered_video_qa(video, episode, 480, Path(root), qualified_model='gemini-3.8-flash'), commands
+
+    @staticmethod
+    def _gemini_files_api(generate, *, upload_ok=lambda key: True):
+        """Files API double: an uploaded file exists only inside the project of the key that uploaded it."""
+        def open_url(req, timeout=85):
+            key = req.get_header('X-goog-api-key')
+            base = 'https://generativelanguage.googleapis.com'
+            if req.full_url == f'{base}/upload/v1beta/files':
+                if not upload_ok(key):
+                    raise TimeoutError('upload start timed out')
+                return Response(headers={'X-Goog-Upload-URL': f'{base}/upload/session?owner={key}'})
+            if '/upload/session' in req.full_url:
+                return Response({'file': {'name': 'files/' + req.full_url.split('owner=')[1]}})
+            if '/v1beta/files/' in req.full_url:
+                return Response({'state': 'ACTIVE'})
+            if ':generateContent' in req.full_url:
+                uri = json.loads(req.data)['contents'][0]['parts'][0]['fileData']['fileUri']
+                assert uri.endswith('/files/' + key), 'a key was given a file that belongs to another project'
+                return generate(req, key)
+            raise renderer.urllib.error.HTTPError(req.full_url, 503, 'down', {}, None)
+        return open_url
+
+    @staticmethod
+    def _pass_reply(model):
+        verdict = {'score': 93, 'verdict': 'PASS', 'lip_sync_ok': True, 'pronunciation_ok': True,
+                   'captions_ok': True, 'issues_ar': [], 'summary_ar': 'fixture'}
+        return verdict, {'modelVersion': model, 'responseId': 'resp-long',
+                         'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(verdict)}]}}]}
+
+    def test_long_video_is_uploaded_for_every_reviewer_key_and_survives_one_dead_key(self):
+        def busy_first_key(req, key):
+            if key == 'key-one':
+                raise renderer.urllib.error.HTTPError(req.full_url, 429, 'quota', {}, None)
+            return Response(self._pass_reply('gemini-3.8-flash')[1])
+
+        for name, files_api in {
+            'first_key_over_quota': self._gemini_files_api(busy_first_key),
+            'first_key_cannot_upload': self._gemini_files_api(busy_first_key, upload_ok=lambda key: key != 'key-one'),
+        }.items():
+            with self.subTest(name):
+                result, _ = self._review_long_video(files_api)
+                self.assertTrue(result['can_export_publish'])
+                self.assertEqual(result['models_attempted'], ['gemini-3.8-flash'])
+                self.assertEqual(result['evidence_coverage'], {'source': 'full_mp4'})
+
+    def test_long_video_that_cannot_be_uploaded_is_held_for_a_technical_recheck(self):
+        result, _ = self._review_long_video(self._gemini_files_api(None, upload_ok=lambda key: False))
+        self.assertFalse(result['can_export_publish'])
+        self.assertEqual(result['verdict'], 'QA_UNVERIFIED')
+        self.assertEqual(result['qa_failure_kind'], 'technical_provider_unavailable')
+
+    def test_long_video_fallback_hears_the_whole_audio_and_rejects_reviewers_that_cannot(self):
+        def google_down(req, key):
+            raise renderer.urllib.error.HTTPError(req.full_url, 503, 'down', {}, None)
+
+        files_api = self._gemini_files_api(google_down)
+        env = {'CREATOR_OS_BASE_URL': 'https://p2media-studio.pages.dev', 'STUDIO_BRIDGE_KEY': 'bridge', 'SANDBASE_API_KEY': 'sb'}
+        for reviewer, audio_seconds, approved in (
+            ('gemini-4-hydrogen', 480.0, True),
+            ('deepseek/deepseek-v4.1-flash:free', 480.0, False),
+            ('gemini-4-hydrogen', 65.0, False),
+        ):
+            sent, sandbase = [], []
+
+            def open_url(req, timeout=85):
+                if req.full_url.endswith('/api/vision-qa'):
+                    sent.append(json.loads(req.data))
+                    return Response({'status': 'SUCCESS', 'model': reviewer, 'response_id': 'bridge-1',
+                                     'verdict': self._pass_reply(reviewer)[0]})
+                if 'api.sandbase.ai' in req.full_url:
+                    sandbase.append(json.loads(req.data)['model'])
+                    raise renderer.urllib.error.HTTPError(req.full_url, 503, 'down', {}, None)
+                return files_api(req, timeout)
+
+            with self.subTest(reviewer=reviewer, audio_seconds=audio_seconds):
+                result, commands = self._review_long_video(open_url, env=env, audio_seconds=audio_seconds)
+                self.assertEqual(result['can_export_publish'], approved)
+                self.assertEqual(sandbase, [], 'an image-only or unmetered paid reviewer must not see a long video')
+                audio_cmd = next(c for c in commands if c[-1].endswith('.mp3'))
+                self.assertNotIn('-t', audio_cmd, 'the narration must not be cut')
+                self.assertGreaterEqual(len([c for c in commands if c[-1].endswith('.jpg')]), 20)
+                if audio_seconds < 480:
+                    self.assertEqual(sent, [], 'a truncated track is not evidence for the whole video')
+                    continue
+                self.assertTrue(sent[0]['requires_audio'])
+                self.assertEqual(sent[0]['audio_mime_type'], 'audio/mp3')
+                if approved:
+                    self.assertEqual(result['evidence_coverage'],
+                                     {'source': 'sampled_frames_and_audio', 'frames': 20, 'audio_seconds': 480.0, 'video_seconds': 480})
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'needs real ffmpeg (always present in CI)')
+    def test_fallback_media_from_a_real_video_contains_its_complete_audio(self):
+        with tempfile.TemporaryDirectory() as root:
+            video = Path(root) / 'real.mp4'
+            subprocess.run(['ffmpeg', '-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=2:duration=100',
+                            '-f', 'lavfi', '-i', 'sine=frequency=300:duration=100', '-shortest', '-pix_fmt', 'yuv420p', str(video)], check=True)
+            sheet, audio, mime, coverage = renderer._prepare_fallback_review_media(video, 100.0, Path(root), Path(root) / 'sheet.jpg')
+            self.assertTrue(sheet)
+            self.assertEqual(mime, 'audio/mp3')
+            self.assertGreaterEqual(coverage['audio_seconds'], 98)
+            self.assertEqual(coverage['frames'], 6)
+            heard = Path(root) / 'heard.mp3'
+            heard.write_bytes(renderer.base64.b64decode(audio))
+            self.assertGreaterEqual(renderer.probe_duration(heard), 98)
+
+    def test_cinema_lab_vision_fallback_uses_only_the_free_sandbase_model(self):
+        scorecard = importlib.import_module('forge.video_fx.vision_scorecard')
+        self.assertTrue(all(model.endswith(':free') for model in scorecard.SANDBASE_VISION_FALLBACK_CASCADE),
+                        'paid models may only run through the Cloudflare route that reserves the daily cap')
+
+    def test_renderer_never_calls_a_paid_sandbase_model_outside_the_daily_cap_ledger(self):
+        models = []
+
+        def all_down(req, timeout=85):
+            if 'api.sandbase.ai' in req.full_url:
+                models.append(json.loads(req.data)['model'])
+            raise renderer.urllib.error.HTTPError(req.full_url, 503, 'down', {}, None)
+
+        env = {'GEMINI_API_KEY': 'offline-key', 'STUDIO_QA_RETRY_DELAY_SEC': '0', 'SANDBASE_API_KEY': 'sb'}
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, env, clear=True), \
+                patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
+                patch.object(renderer.subprocess, 'run', side_effect=lambda cmd, **_: Path(cmd[-1]).write_bytes(b'\x01' * 4000)), \
+                patch.object(renderer.urllib.request, 'build_opener') as opener, \
+                contextlib.redirect_stdout(io.StringIO()):
+            (Path(root) / 'qa_contact_sheet.jpg').write_bytes(b'\xff' * 1200)
+            video = Path(root) / 'output.mp4'
+            video.write_bytes(b'fixture')
+            opener.return_value.open.side_effect = all_down
+            renderer.audit_rendered_video_qa(video, EP, 40, Path(root), qualified_model='gemini-3.8-flash')
+        self.assertEqual(models, ['deepseek/deepseek-v4.1-flash:free'])
+
+    def test_qa_rejects_unverifiable_gemini_receipt_and_continues_to_next_approved_model(self):
+        unverifiable = {
+            'missing_model_version': {'responseId': 'resp-37'},
+            'other_gemini_model': {'modelVersion': 'gemini-3.5-flash', 'responseId': 'resp-37'},
+            'weak_lite_model': {'modelVersion': 'gemini-3.7-flash-lite', 'responseId': 'resp-37'},
+            'missing_response_id': {'modelVersion': 'gemini-3.7-flash'},
+            'malformed_response_id': {'modelVersion': 'gemini-3.7-flash', 'responseId': 'bad id!'},
+        }
+        for name, reply in unverifiable.items():
+            with self.subTest(name):
+                res, calls = self._run_qa_with_37_reply(reply)
+                self.assertEqual(calls, ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.7-flash', 'gemini-3.6-flash'])
+                self.assertTrue(res['can_export_publish'])
+                # The approval comes ONLY from the verified 3.6 receipt, never from the rejected 3.7 reply.
+                self.assertEqual((res['verifying_model'], res['response_id']), ('gemini-3.6-flash', 'resp-36-ok'))
+                rejected = [e for e in res['provider_errors'] if e['status'] == 'receipt_unverified']
+                self.assertEqual([(e['model'], e['returned_model']) for e in rejected],
+                                 [('gemini-3.7-flash', reply.get('modelVersion'))])
+
+    def test_qa_unverifiable_receipt_never_publishes_when_no_other_model_verifies(self):
+        res, _ = self._run_qa_with_37_reply({'modelVersion': 'gemini-3.5-flash', 'responseId': 'resp-37'}, ok_36=False)
+        self.assertFalse(res['can_export_publish'])
+        self.assertEqual(res['verdict'], 'QA_UNVERIFIED')
+        self.assertIsNone(res['score'])
+        self.assertIn('Complete response or exact Gemini provider receipt missing.', res['issues'])
+
+    def test_qa_foreign_identity_still_aborts_mid_chain(self):
+        res, calls = self._run_qa_with_37_reply({'modelVersion': 'spoofed-model', 'responseId': 'resp-37'})
+        self.assertFalse(res['can_export_publish'])
+        self.assertEqual(calls[-1], 'gemini-3.7-flash')
+        self.assertEqual(res['issues'], ['Complete response or exact Gemini provider receipt missing.'])
+
+    def test_settlement_accepts_only_the_server_recheck_hold_for_unverified_qa(self):
+        cases = (
+            # (client QA report, server status, settlement accepted)
+            ({'verdict': 'QA_UNVERIFIED', 'qa_failure_kind': 'qa_unverified'}, 'qa_recheck_pending', True),
+            ({'verdict': 'QA_UNVERIFIED', 'qa_failure_kind': 'qa_unverified'}, 'qa_blocked_needs_fix', True),
+            ({'verdict': 'QA_UNVERIFIED', 'qa_failure_kind': 'qa_unverified'}, 'rendered_artifact_ready', False),
+            ({'verdict': 'FAIL', 'score': 40}, 'qa_recheck_pending', False),
+            ({'verdict': 'RELIGIOUS_REVIEW_REQUIRED'}, 'qa_recheck_pending', False),
+        )
+        for report, server_status, accepted in cases:
+            with self.subTest(report=report, server=server_status), tempfile.TemporaryDirectory() as root, \
+                    contextlib.ExitStack() as stack:
+                self.setup_run(Path(root), stack)
+                qa = {'can_export_publish': False, 'score': None, 'issues': ['held'], **report}
+                self.render.return_value = (Path(root) / 'fixture.mp4', Path(root) / 'not-present.jpg', 12.0, [], {}, qa)
+
+                def bridge(request, **_):
+                    body = json.loads(request.data)
+                    self.requests.append(body['action'])
+                    if body['action'] == 'claim_studio_episode':
+                        return Response({'ok': True, 'episode': EP, 'studio_claim': PROOF})
+                    return Response({'ok': True, 'status': server_status, 'publish_verified': False})
+                self.opener.side_effect = bridge
+                self.assertEqual(renderer.main(), 1)
+                self.assertEqual(self.requests[:2], ['claim_studio_episode', 'mark_published'])
+                self.assertNotIn('arm_studio_upload', self.requests)
+                self.oauth.assert_not_called()
+                saved = json.loads((Path(root) / 'studio_run_status.json').read_text(encoding='utf-8'))
+                self.assertEqual(saved['status'], server_status if accepted else 'SETTLEMENT_OR_UPLOAD_FAILED')
+                self.assertEqual(saved['upload_state'], 'UPLOAD_NOT_STARTED')
 
     def test_resolve_youtube_publish_schedule_rolls_past_iso_without_rec_cairo(self):
         import datetime as _dt

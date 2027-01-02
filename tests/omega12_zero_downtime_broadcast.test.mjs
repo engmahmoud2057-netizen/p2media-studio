@@ -49,7 +49,7 @@ function makeD1() {
 test('Pillar 1: wrangler.toml enables P2MEDIA_GEMINI_VISION_ONLY=true in production and ABORTED_PRE_FETCH never poisons paid emergency idempotency', async () => {
   const wranglerRaw = fs.readFileSync(path.join(REPO_ROOT, 'wrangler.toml'), 'utf8');
   assert.match(wranglerRaw, /"P2MEDIA_GEMINI_VISION_ONLY":"true"/, 'Production must reserve Gemini free tier for Voice TTS & Vision QA');
-  assert.match(wranglerRaw, /"P2MEDIA_EMERGENCY_DAILY_CAP_USD":"0\.20"/);
+  assert.match(wranglerRaw, /"P2MEDIA_EMERGENCY_DAILY_CAP_USD":"1\.00"/);
 
   const { sql, DB } = makeD1();
   try {

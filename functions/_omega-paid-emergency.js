@@ -1,7 +1,7 @@
 /**
- * P2Media OMEGA 12 — Emergency Paid SandBase Circuit Breaker ($0.20/day Hard D1 Fuse)
+ * P2Media OMEGA 12 — Emergency Paid SandBase Circuit Breaker ($1.00/day Hard D1 Fuse)
  * ===================================================================================
- * Founder-authorized Paid Emergency route (`$0.20/day` hard D1 fuse) used AFTER
+ * Founder-authorized Paid Emergency route (`$1.00/day` hard D1 fuse) used AFTER
  * free SandBase `:free` and free Gemini fail, and BEFORE Cloudflare Workers AI
  * (`gpt-oss-120b` / `gemma-4-26b`, which stays strictly LAST resort).
  *
@@ -12,17 +12,22 @@
  *      - Studio Episode Release & Review (`production_workday_episode_release`, `production_workday_episode_review`)
  *      - Direct Founder Telegram (`private_telegram_conversation`, `telegram_executive_reasoning`)
  *      Strictly FORBIDDEN on Arena V4/V5, Auto-Discovery, and background retry loops.
- *   3. Atomic D1 daily cap (`omega_emergency_spend_ledger`, default `$0.10/day`, hard max `$0.25/day`).
+ *   3. Atomic D1 daily cap (`omega_emergency_spend_ledger`, limits owned by `_domain/provider/emergency-spend-policy.js`).
  *   4. Unique `idempotency_key` fence prevents duplicate spend on retries.
  *   5. Never touches `_studio-transport.js` `freeRoute()` — free paths stay 100% locked to `$0.00`.
  */
 
 import { recordAuthorizedTransportReceipt, requestContext } from './_studio-transport.js';
+import { resolveEmergencyDailyCapUsd } from './_domain/provider/emergency-spend-policy.js';
+
+export {
+  DEFAULT_EMERGENCY_DAILY_CAP_USD,
+  HARD_MAX_EMERGENCY_DAILY_CAP_USD,
+  resolveEmergencyDailyCapUsd,
+} from './_domain/provider/emergency-spend-policy.js';
 
 export const EMERGENCY_PAID_SANDBASE_MODEL = 'deepseek/deepseek-v4.1-flash';
 export const EMERGENCY_SANDBASE_CHAT_URL = 'https://api.sandbase.ai/v1/chat/completions';
-export const DEFAULT_EMERGENCY_DAILY_CAP_USD = 0.20;
-export const HARD_MAX_EMERGENCY_DAILY_CAP_USD = 0.25;
 export const EMERGENCY_INPUT_USD_PER_M = 0.30;
 export const EMERGENCY_OUTPUT_USD_PER_M = 1.20;
 
@@ -43,12 +48,6 @@ export const EMERGENCY_ALLOWED_MODELS = new Set([
   'deepseek/deepseek-v4.1-flash',
   'google/gemini-3.8-flash',
 ]);
-
-export function resolveEmergencyDailyCapUsd(env = {}) {
-  const raw = Number(env?.P2MEDIA_EMERGENCY_DAILY_CAP_USD);
-  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_EMERGENCY_DAILY_CAP_USD;
-  return Math.min(HARD_MAX_EMERGENCY_DAILY_CAP_USD, Math.max(0.01, Number(raw.toFixed(4))));
-}
 
 export function isEmergencyPaidEnabled(env = {}, { capability = '', channelId = '' } = {}) {
   if (String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() !== 'production') return false;

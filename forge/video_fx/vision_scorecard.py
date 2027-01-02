@@ -31,8 +31,7 @@ QUALIFIED_GEMINI_VISION_CASCADE = (
     "gemini-3.6-flash",
 )
 SANDBASE_VISION_FALLBACK_CASCADE = (
-    "deepseek/deepseek-v4.1-flash:free",
-    "deepseek/deepseek-v4.1-flash",
+    "deepseek/deepseek-v4.1-flash:free",  # free only: a direct paid call here would bypass the Founder daily cap ledger
 )
 VISION_DEFER_CAIRO_SLOT = "10:05"
 

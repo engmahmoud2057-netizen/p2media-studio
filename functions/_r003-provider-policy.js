@@ -8,6 +8,8 @@
  * Secrets/keys NEVER appear in this catalog; only credential-presence flags are inspected.
  */
 
+import { DEFAULT_EMERGENCY_DAILY_CAP_USD, HARD_MAX_EMERGENCY_DAILY_CAP_USD } from './_domain/provider/emergency-spend-policy.js';
+
 export const R003_PROVIDER_POLICY_VERSION = '2026.12.27-r003-v1';
 
 export const R003_PROVIDER_CATALOG = Object.freeze([
@@ -53,8 +55,8 @@ export const R003_PROVIDER_CATALOG = Object.freeze([
     method: 'POST',
     route_class: 'paid_emergency',
     cost_class: 'capped_emergency_paid',
-    max_daily_cap_usd: 0.25,
-    default_daily_cap_usd: 0.20,
+    max_daily_cap_usd: HARD_MAX_EMERGENCY_DAILY_CAP_USD,
+    default_daily_cap_usd: DEFAULT_EMERGENCY_DAILY_CAP_USD,
     capabilities: Object.freeze(['text', 'json']),
     max_context_tokens: 131072,
     max_output_tokens: 8192,
