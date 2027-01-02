@@ -30,7 +30,6 @@ jobs:
       ENABLE_AUTONOMOUS_CREATIVE_SELECTION: 'true'
       ENABLE_ORGANIZATIONAL_LEARNING: 'true'
       ENABLE_LIVE_PUBLISHING: 'false'
-      ALLOW_VOICE_FALLBACK: '0'
       KAGGLE_WAN22_KERNEL_SLUG: 'p2media-wan22-worker'
     steps:
       - uses: actions/checkout@v4

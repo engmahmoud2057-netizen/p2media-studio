@@ -5,6 +5,7 @@
  */
 
 import { normalizeWorkdaySlotId } from '../workday/typed-handoff-envelope.js';
+import { isGrokReviewer } from '../provider/paid-grok-policy.js';
 
 export function truncateOnWordBoundary(text, maxLen = 48) {
   const s = String(text || '').trim();
@@ -68,7 +69,7 @@ export const APPROVED_STUDIO_QA_MODELS = new Set([
 export function hasPassingStudioAvQa(qa) {
   return qa?.can_export_publish === true && qa.verdict === 'PASS'
     && qa.evidence_scope === 'FULL_AUDIOVISUAL_MODEL_REVIEW'
-    && APPROVED_STUDIO_QA_MODELS.has(qa.model)
+    && (APPROVED_STUDIO_QA_MODELS.has(qa.model) || isGrokReviewer(qa.model))
     && typeof qa.response_id === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(qa.response_id)
     && typeof qa.artifact_sha256 === 'string' && /^[a-f0-9]{64}$/.test(qa.artifact_sha256)
     && typeof qa.score === 'number' && qa.score >= 80 && qa.score <= 100

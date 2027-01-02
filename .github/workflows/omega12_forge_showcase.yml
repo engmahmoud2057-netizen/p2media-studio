@@ -653,7 +653,6 @@ jobs:
           CREATOR_CHANNEL_ID: 'tamanina_space'
           EPISODE_FORMAT: 'short'
           TTS_ENGINE: 'gemini'
-          ALLOW_VOICE_FALLBACK: '1'
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
@@ -840,7 +839,6 @@ jobs:
           TARGET_EPISODE_ID: 'EP-6788B6FC'
           REUSED_FROM_ARTIFACT: ${{ steps.check_reuse.outputs.reused }}
           TTS_ENGINE: 'gemini'
-          ALLOW_VOICE_FALLBACK: '1'
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
@@ -1048,7 +1046,6 @@ jobs:
           CREATOR_CHANNEL_ID: 'tamanina_space'
           EPISODE_FORMAT: 'short'
           TTS_ENGINE: 'gemini'
-          ALLOW_VOICE_FALLBACK: '1'
           SANDBASE_API_KEY: ${{ secrets.SANDBASE_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}

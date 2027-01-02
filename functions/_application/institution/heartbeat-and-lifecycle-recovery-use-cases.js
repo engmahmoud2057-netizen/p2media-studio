@@ -959,10 +959,13 @@ export async function maybeDispatchLateStudioRender(env, {
 
   // Scope catch-up dispatch budget per ready episode so a failing/quarantined legacy episode
   // can NEVER exhaust COOLDOWN_OR_CAP for newly-released healthy episodes on the same day.
-  const claimed = await claimRecovery(db, `studio-catchup:${channelId}:${cairo.date}:${readyEp.id}`, nowMs, {
-    maxAttempts: allowRollingTPlusOneBuffer ? (hasBackupGeminiKey ? 6 : 5) : (hasBackupGeminiKey ? 5 : 4),
+  // The narrator has only Google's voice, so a film waiting for it is tried across the whole quota day. The day is
+  // Google's (Pacific): counted by Cairo's, the night used up every attempt before the quota came back at 10:00.
+  const quotaDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date(nowMs));
+  const claimed = await claimRecovery(db, `studio-catchup:${channelId}:${quotaDay}:${readyEp.id}`, nowMs, {
+    maxAttempts: 9,
     baseBackoffMs: 2400000,
-    maxBackoffMs: 3600000,
+    maxBackoffMs: 10800000,
   }).catch(() => false);
   if (!claimed) return { dispatched: false, reason: 'COOLDOWN_OR_CAP' };
 
