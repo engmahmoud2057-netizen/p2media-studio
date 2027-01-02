@@ -1,4 +1,5 @@
 import {outbound as fetch} from './_studio-transport.js';
+import {isApprovedPaidGrokReceipt} from './_domain/provider/paid-grok-policy.js';
 // Only the slot lease owner can publish checkpoints, telemetry or a retry.
 export async function checkpoint(db,key,owner,data) {
   const saved=await db.prepare(`UPDATE omega_idempotency_keys SET response_json=?,updated_at=?
@@ -101,7 +102,8 @@ export async function studioCall({db,key,owner,channel,step,attempt,timeout=9500
     else if (reported!=null) throw Error('BILLING_BLOCKED');
     const approvedEmergencyPaid = result?.provider==='sandbase_deepseek_paid_emergency'
       && ['PROVIDER_REPORTED','TOKEN_ESTIMATED'].includes(usage?.cost_evidence_source)
-      && cost!==null && cost>=0 && cost<=0.05;
+      && cost!==null && cost>=0 && cost<=0.05
+      || isApprovedPaidGrokReceipt(result?.provider,usage);
     const approvedGeminiBackupFree = result?.provider==='google_gemini_backup_free'
       && usage?.cost_evidence_source==='GOOGLE_GEMINI_BACKUP_FREE_TIER'
       && cost===0;

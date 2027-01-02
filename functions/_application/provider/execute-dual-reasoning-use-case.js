@@ -68,6 +68,7 @@ import {
   STUDIO_FALLBACK_CAPABILITY_SET,
   computePaidProbeTimeoutMs,
 } from "../../_domain/provider/dual-routing-policies.js";
+import { PAID_GROK_MIN_WINDOW_MS, isPaidGrokEnabled } from "../../_domain/provider/paid-grok-policy.js";
 import { parseQualifiedGeminiModels } from "../../_infrastructure/providers/provider-runtime-helpers.js";
 import {
   reserveStudioGemini,
@@ -345,7 +346,7 @@ export async function executeDualReasoning(db, env = {}, {
         try {
           const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import("../../_omega-paid-emergency.js");
           if (isEmergencyPaidEnabled(env, { capability, channelId: cleanChannel })) {
-            const paidCapMs = computePaidProbeTimeoutMs(studioLiveCtx, {
+            const paidWindowMs = () => computePaidProbeTimeoutMs(studioLiveCtx, {
               hasBackupGemini: hasStudioBackupGemini,
               strictStrongOnly: strictStudioStrongOnly,
               baseCapMs: 45000,
@@ -355,30 +356,51 @@ export async function executeDualReasoning(db, env = {}, {
               minProbeMs: 25000,
               minBackupMs: 12000,
             });
+            let paidCapMs = paidWindowMs();
             if (paidCapMs === 0) {
               await notePaidSkip('PAID_WINDOW_TOO_SHORT');
               return null;
             }
             const studioThinking = capability === 'production_workday_episode_release' ? 'none' : 'low';
-            const paid = await callEmergencyPaidSandBase(db, env, {
+            const paidRequest = {
               prompt: cleanPrompt.text,
               systemPrompt: cleanSystem?.text || '',
               channelId: cleanChannel,
               employeeId: canonEmp.id,
               capability,
               correlationId: corr,
-              idempotencyKey: `emg:${capability}:${corr}`,
               maxTokens: studioMaxTok,
               jsonMode,
-              thinkingLevel: studioThinking,
               // Never pass studioCall's free-only outbound() wrapper into the Founder-approved capped paid path;
               // keep _studio-transport.js freeRoute() 100% locked to $0.00 while allowing mock fetchImpl in tests.
               fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
-              maxTimeoutMs: paidCapMs,
-              singleAttempt: hasStudioBackupGemini,
               leaseFence: activeLeaseFence,
-            });
-            if (paid && !paid.ok && ['REVISION_FENCE_LOST', 'EMERGENCY_PAID_SETTLEMENT_PERSISTENCE_FAILED', 'EMERGENCY_CONTROL_STATE_UNVERIFIED'].includes(paid.error_code)) {
+            };
+            const isTerminalRefusal = (code) => ['REVISION_FENCE_LOST', 'EMERGENCY_PAID_SETTLEMENT_PERSISTENCE_FAILED', 'EMERGENCY_CONTROL_STATE_UNVERIFIED'].includes(code);
+            // Founder order 2027-01-02: Grok writes and judges first; the cheaper paid model is next if Grok refuses or fails in time.
+            let paid = null;
+            if (paidCapMs >= PAID_GROK_MIN_WINDOW_MS && isPaidGrokEnabled(env, { capability, channelId: cleanChannel })) {
+              const { callPaidGrok } = await import("../../_infrastructure/providers/grok-gateway.js");
+              paid = await callPaidGrok(db, env, { ...paidRequest, idempotencyKey: `grok:${capability}:${corr}`, maxTimeoutMs: paidCapMs });
+              if (!paid.ok && !isTerminalRefusal(paid.error_code)) {
+                await notePaidSkip(paid.error_code);
+                paidCapMs = paidWindowMs();
+                if (paidCapMs === 0) {
+                  await notePaidSkip('PAID_WINDOW_TOO_SHORT');
+                  return null;
+                }
+              }
+            }
+            if (!paid?.ok && !isTerminalRefusal(paid?.error_code)) {
+              paid = await callEmergencyPaidSandBase(db, env, {
+                ...paidRequest,
+                idempotencyKey: `emg:${capability}:${corr}`,
+                thinkingLevel: studioThinking,
+                maxTimeoutMs: paidCapMs,
+                singleAttempt: hasStudioBackupGemini,
+              });
+            }
+            if (paid && !paid.ok && isTerminalRefusal(paid.error_code)) {
               paidTerminalFailure = {
                 ok: false,
                 status: paid.error_code,

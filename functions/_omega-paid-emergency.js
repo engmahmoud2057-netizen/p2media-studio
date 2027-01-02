@@ -137,6 +137,83 @@ function parseCostUsd(val) {
   return null;
 }
 
+const denyPaid = (code, extra = {}) => ({ ok: false, error_code: code, cost_usd: 0, ...extra });
+
+/** Every paid provider passes this first: kill switch and lease fence, both fail-closed. Null means it may continue. */
+export async function refusePaidDispatch(db, { leaseFence = null, channelId = '' } = {}) {
+  // Enforce kill switch FAIL-CLOSED before spending even a fraction of a cent.
+  // A D1 read error is NEVER treated as kill_switch_active=0 (R003 P02 / C24).
+  let ctrl;
+  try {
+    ctrl = await db.prepare("SELECT kill_switch_active, omega_enabled FROM omega_control_state WHERE id='global'").first();
+  } catch (ctrlErr) {
+    return denyPaid('EMERGENCY_CONTROL_STATE_UNVERIFIED', { detail: String(ctrlErr?.message || ctrlErr).slice(0, 120) });
+  }
+  if (ctrl && (Number(ctrl.kill_switch_active) !== 0 || Number(ctrl.omega_enabled) !== 1)) {
+    return denyPaid('OMEGA_KILL_SWITCH_OR_DISABLED');
+  }
+
+  // Pre-dispatch lease fence check (R003 P07): stale workers MUST NOT reserve or dispatch paid egress.
+  if (leaseFence?.idempotencyKey && leaseFence?.owner) {
+    let fenceRow = null;
+    try {
+      fenceRow = await db.prepare(
+        `SELECT correlation_id, status FROM omega_idempotency_keys
+          WHERE idempotency_key = ? AND scope = ? AND channel_id = ? LIMIT 1`
+      ).bind(
+        String(leaseFence.idempotencyKey),
+        String(leaseFence.scope || 'studio_workday_release'),
+        String(leaseFence.channelId || channelId),
+      ).first();
+    } catch {
+      return denyPaid('REVISION_FENCE_LOST');
+    }
+    if (!fenceRow || fenceRow.status !== 'IN_PROGRESS' || fenceRow.correlation_id !== String(leaseFence.owner)) {
+      return denyPaid('REVISION_FENCE_LOST');
+    }
+  }
+  return null;
+}
+
+/** The one atomic reservation on the daily ledger. `share` additionally limits Grok to its own part of the cap. */
+export async function reservePaidSpend(db, env, {
+  resId, dayUtc, capability, channelId, correlationId, idemKey, model, estUsd, capUsd, nowIso, share = null,
+}) {
+  // Atomic conditional insert: succeeds ONLY if key is fresh (or prior row aborted pre-fetch with $0 network call) AND day total + estUsd <= daily cap.
+  const reserve = await db.prepare(`
+    INSERT INTO omega_emergency_spend_ledger
+      (id, day_utc, capability, channel_id, correlation_id, idempotency_key, model, estimated_usd, actual_usd, cost_source, status, created_at, updated_at)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'RESERVED_ESTIMATE', 'RESERVED', ?, ?
+    WHERE (
+      SELECT COALESCE(SUM(COALESCE(actual_usd, estimated_usd)), 0)
+      FROM omega_emergency_spend_ledger
+      WHERE day_utc = ? AND status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED','UNKNOWN_OUTCOME')
+    ) + ? <= ?${share ? ` AND (
+      SELECT COALESCE(SUM(COALESCE(actual_usd, estimated_usd)), 0)
+      FROM omega_emergency_spend_ledger
+      WHERE day_utc = ? AND model LIKE 'grok-%' AND status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED','UNKNOWN_OUTCOME')
+    ) + ? <= ?` : ''}
+    ON CONFLICT(idempotency_key) DO UPDATE SET
+      id = excluded.id,
+      day_utc = excluded.day_utc,
+      estimated_usd = excluded.estimated_usd,
+      actual_usd = NULL,
+      cost_source = 'RESERVED_ESTIMATE',
+      status = 'RESERVED',
+      updated_at = excluded.updated_at
+    WHERE omega_emergency_spend_ledger.status = 'FAILED'
+      AND omega_emergency_spend_ledger.cost_source = 'ABORTED_PRE_FETCH'
+  `).bind(resId, dayUtc, capability, channelId, correlationId || resId, idemKey, model, estUsd, nowIso, nowIso, dayUtc, estUsd, capUsd, ...(share ? [dayUtc, estUsd, share.usd] : [])).run().catch(() => null);
+
+  if (!reserve?.success || Number(reserve?.meta?.changes || 0) !== 1) {
+    const existing = await db.prepare('SELECT id, status FROM omega_emergency_spend_ledger WHERE idempotency_key = ?').bind(idemKey).first().catch(() => null);
+    if (existing?.id) return denyPaid('EMERGENCY_DUPLICATE_IDEMPOTENCY_BLOCKED', { existing_id: existing.id });
+    const statusNow = await getEmergencyPaidDailyStatus(db, env, { dayUtc });
+    return denyPaid('EMERGENCY_DAILY_CAP_REACHED', statusNow);
+  }
+  return null;
+}
+
 export async function callEmergencyPaidSandBase(db, env, {
   prompt,
   systemPrompt = '',
@@ -170,37 +247,8 @@ export async function callEmergencyPaidSandBase(db, env, {
   if (!hasMultimodal && !String(prompt || '').trim()) {
     return deny('EMERGENCY_EMPTY_PROMPT');
   }
-  // Enforce kill switch FAIL-CLOSED before spending even a fraction of a cent.
-  // A D1 read error is NEVER treated as kill_switch_active=0 (R003 P02 / C24).
-  let ctrl;
-  try {
-    ctrl = await db.prepare("SELECT kill_switch_active, omega_enabled FROM omega_control_state WHERE id='global'").first();
-  } catch (ctrlErr) {
-    return deny('EMERGENCY_CONTROL_STATE_UNVERIFIED', { detail: String(ctrlErr?.message || ctrlErr).slice(0, 120) });
-  }
-  if (ctrl && (Number(ctrl.kill_switch_active) !== 0 || Number(ctrl.omega_enabled) !== 1)) {
-    return deny('OMEGA_KILL_SWITCH_OR_DISABLED');
-  }
-
-  // Pre-dispatch lease fence check (R003 P07): stale workers MUST NOT reserve or dispatch paid egress.
-  if (leaseFence?.idempotencyKey && leaseFence?.owner) {
-    let fenceRow = null;
-    try {
-      fenceRow = await db.prepare(
-        `SELECT correlation_id, status FROM omega_idempotency_keys
-          WHERE idempotency_key = ? AND scope = ? AND channel_id = ? LIMIT 1`
-      ).bind(
-        String(leaseFence.idempotencyKey),
-        String(leaseFence.scope || 'studio_workday_release'),
-        String(leaseFence.channelId || channelId),
-      ).first();
-    } catch {
-      return deny('REVISION_FENCE_LOST');
-    }
-    if (!fenceRow || fenceRow.status !== 'IN_PROGRESS' || fenceRow.correlation_id !== String(leaseFence.owner)) {
-      return deny('REVISION_FENCE_LOST');
-    }
-  }
+  const refusal = await refusePaidDispatch(db, { leaseFence, channelId });
+  if (refusal) return refusal;
 
   await ensureEmergencySpendTable(db);
   const liveCtx = requestContext();
@@ -219,7 +267,7 @@ export async function callEmergencyPaidSandBase(db, env, {
   const fuseCutoffIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
   const recentUnknown = await db.prepare(
     `SELECT COUNT(*) AS cnt FROM omega_emergency_spend_ledger
-      WHERE day_utc = ? AND capability = ? AND status = 'UNKNOWN_OUTCOME' AND created_at >= ?`
+      WHERE day_utc = ? AND capability = ? AND status = 'UNKNOWN_OUTCOME' AND created_at >= ? AND model NOT LIKE 'grok-%'`
   ).bind(dayUtc, capability, fuseCutoffIso).first().catch(() => null);
   if (Number(recentUnknown?.cnt || 0) >= 2) {
     return deny('EMERGENCY_CONSECUTIVE_TIMEOUT_FUSE', {
@@ -234,34 +282,10 @@ export async function callEmergencyPaidSandBase(db, env, {
   const resId = `OMG-EMG-${crypto.randomUUID().slice(0, 12).toUpperCase()}`;
   const nowIso = new Date().toISOString();
 
-  // Atomic conditional insert: succeeds ONLY if key is fresh (or prior row aborted pre-fetch with $0 network call) AND day total + estUsd <= daily cap.
-  const reserve = await db.prepare(`
-    INSERT INTO omega_emergency_spend_ledger
-      (id, day_utc, capability, channel_id, correlation_id, idempotency_key, model, estimated_usd, actual_usd, cost_source, status, created_at, updated_at)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'RESERVED_ESTIMATE', 'RESERVED', ?, ?
-    WHERE (
-      SELECT COALESCE(SUM(COALESCE(actual_usd, estimated_usd)), 0)
-      FROM omega_emergency_spend_ledger
-      WHERE day_utc = ? AND status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED','UNKNOWN_OUTCOME')
-    ) + ? <= ?
-    ON CONFLICT(idempotency_key) DO UPDATE SET
-      id = excluded.id,
-      day_utc = excluded.day_utc,
-      estimated_usd = excluded.estimated_usd,
-      actual_usd = NULL,
-      cost_source = 'RESERVED_ESTIMATE',
-      status = 'RESERVED',
-      updated_at = excluded.updated_at
-    WHERE omega_emergency_spend_ledger.status = 'FAILED'
-      AND omega_emergency_spend_ledger.cost_source = 'ABORTED_PRE_FETCH'
-  `).bind(resId, dayUtc, capability, channelId, correlationId || resId, idemKey, targetModel, estUsd, nowIso, nowIso, dayUtc, estUsd, capUsd).run().catch(() => null);
-
-  if (!reserve?.success || Number(reserve?.meta?.changes || 0) !== 1) {
-    const existing = await db.prepare('SELECT id, status FROM omega_emergency_spend_ledger WHERE idempotency_key = ?').bind(idemKey).first().catch(() => null);
-    if (existing?.id) return deny('EMERGENCY_DUPLICATE_IDEMPOTENCY_BLOCKED', { existing_id: existing.id });
-    const statusNow = await getEmergencyPaidDailyStatus(db, env, { dayUtc });
-    return deny('EMERGENCY_DAILY_CAP_REACHED', statusNow);
-  }
+  const refused = await reservePaidSpend(db, env, {
+    resId, dayUtc, capability, channelId, correlationId, idemKey, model: targetModel, estUsd, capUsd, nowIso,
+  });
+  if (refused) return refused;
   const isDeepSeekPaid = targetModel === EMERGENCY_PAID_SANDBASE_MODEL && !hasMultimodal;
   const rawThinking = String(thinkingLevel || 'low').trim().toLowerCase();
   // DeepSeek V4.1 counts reasoning_content against max_tokens AND can stall >28s in 'low'/'medium' reasoning

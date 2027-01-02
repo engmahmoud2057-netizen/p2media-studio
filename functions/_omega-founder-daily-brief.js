@@ -11,6 +11,7 @@ import { buildSimpleFounderDailySummaryAr } from './_domain/assurance/founder-da
 
 import { CANONICAL_AGENT_BY_ID, CREATOR_AGENTS_10, cairoNow } from './_creator-core.js';
 import { getDailyBudgetSummary } from './_budget-controller.js';
+import { PAID_GROK_MAX_CALL_USD, PAID_GROK_PROVIDER } from './_domain/provider/paid-grok-policy.js';
 import { OMEGA_SHARED_SANDBASE_CATEGORY } from './_omega-foundation.js';
 import { getOmegaActivationState } from './_omega-live-orchestrator.js';
 
@@ -30,8 +31,10 @@ export async function collectDeterministicOperationalChecks(db, env, channelId =
           AND CAST(COALESCE(json_extract(resource_consumption_json, '$.cost_usd'), 0) AS REAL) > 0
           AND NOT (
             json_valid(actual_model_and_provider_json)
-            AND json_extract(actual_model_and_provider_json, '$.provider') = 'sandbase_deepseek_paid_emergency'
-            AND CAST(COALESCE(json_extract(resource_consumption_json, '$.cost_usd'), 0) AS REAL) <= 0.05
+            AND CAST(COALESCE(json_extract(resource_consumption_json, '$.cost_usd'), 0) AS REAL) <=
+              CASE json_extract(actual_model_and_provider_json, '$.provider')
+                WHEN 'sandbase_deepseek_paid_emergency' THEN 0.05
+                WHEN '${PAID_GROK_PROVIDER}' THEN ${PAID_GROK_MAX_CALL_USD} ELSE 0 END
           )`
     : `SELECT COUNT(*) AS cnt FROM omega_execution_traces
         WHERE json_valid(resource_consumption_json)
