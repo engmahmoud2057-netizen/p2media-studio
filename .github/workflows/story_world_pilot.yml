@@ -98,7 +98,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: out
-          merge-multiple: true
           run-id: ${{ steps.run.outputs.id }}
           github-token: ${{ github.token }}
       - name: Push the results branch
