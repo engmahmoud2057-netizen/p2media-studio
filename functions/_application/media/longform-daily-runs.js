@@ -61,3 +61,28 @@ export async function remakeDailyLongform(db, { channelId, day, nowIso = new Dat
   if (!saved) return refuse('REMAKE_ALREADY_OPEN');
   return { ok: true, status: 'LONG_EPISODE_REMAKE_OPENED', run: runs.length + 1, previous_episode_id: previousId || null, previous_on_youtube: uploaded };
 }
+
+/** Where today's long episode stands and what the scheduler last decided about it: the reason of a wait, readable from outside. */
+export async function readLongformRunState(db, { channelId, day }) {
+  const [runs, lane] = await Promise.all([
+    longformRunsOfDay(db, channelId, day),
+    db.prepare(
+      `SELECT json_extract(detail_json, '$.status') AS status, created_at FROM omega_audit_log
+        WHERE action = 'PRODUCTION_RELEASE_LANE' AND channel_id = ? AND json_extract(detail_json, '$.lane') = 'longform'
+        ORDER BY created_at DESC LIMIT 1`
+    ).bind(channelId).first(),
+  ]);
+  const last = runs.at(-1);
+  let saved = {};
+  try { saved = JSON.parse(last?.response_json) || {}; } catch { /* a run with nothing saved yet */ }
+  return {
+    run: runs.length,
+    status: last?.status || null,
+    code: saved.code || null,
+    attempts: Number(saved.attempts || 0),
+    provider_failure: saved.provider_failure || null,
+    episode_id: saved.episode_id || null,
+    updated_at: last?.updated_at || null,
+    scheduler: lane ? { status: lane.status, at: lane.created_at } : null,
+  };
+}

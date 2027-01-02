@@ -1,4 +1,5 @@
-import { CANONICAL_AGENT_BY_ID } from './_creator-core.js';
+import { CANONICAL_AGENT_BY_ID, cairoNow } from './_creator-core.js';
+import { readLongformRunState } from './_application/media/longform-daily-runs.js';
 import {
   buildAstraCouncilBrief,
   buildAstraCompetitorInsights,
@@ -146,6 +147,7 @@ export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd, g
   const ownKey = (keyRows || []).find((row) => {
     try { return JSON.parse(row.assigned_channels_json).includes(id); } catch { return false; }
   });
+  const longRun = await readLongformRunState(db, { channelId: id, day: cairoNow().date }).catch(() => null);
   const notes = latestEditorialNotes(noteRows || []);
   const teamPlan = buildTeamPlan(
     { khalid_channel_retro_audit: khalidReview, salma_channel_self_audit: salmaReview },
@@ -217,6 +219,7 @@ export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd, g
     history: history && history.filter((v, i) => history.findIndex((h) => h.snapshot_date === v.snapshot_date) === i).slice(0, 28),
     goals: goals && goals.map((goal) => ({ ...withOwner(goal), note: notes[goal.owner] || null })),
     linked,
+    longRun,
     teamPlan,
     geminiKey: ownKey ? { hint: ownKey.masked_hint, health: ownKey.health_status } : null,
     lessons: lessons && lessons.map(withOwner),

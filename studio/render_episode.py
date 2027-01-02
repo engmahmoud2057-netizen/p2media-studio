@@ -297,7 +297,6 @@ CHARACTER_TTS_STYLES: dict[str, str] = {
 
 # FOUNDER STRICT VOICE LOCK: ALL 4 canonical characters are LOCKED to Gemini 3.8 Flash TTS family!
 # (gemini-3.8-flash-tts 10 RPD + gemini-3.8-flash-lite-tts 10 RPD = 20 acting lines/day with IDENTICAL Aoede/Puck/Charon/Leda voices!)
-# Never silently swap voice timbre to flat VoiceTut unless ALLOW_VOICE_FALLBACK=1 is explicitly set.
 CANONICAL_GEMINI_38_VOICES: dict[str, str] = {
     "زوزو": "Aoede",
     "سمبو": "Puck",
@@ -316,7 +315,7 @@ VALID_GEMINI_VOICES_LOWER: dict[str, str] = {v.lower(): v for v in VALID_GEMINI_
 
 def resolve_valid_gemini_voice(raw_voice: str, *, channel_id: str = "", default_voice: str = "Charon") -> str:
     """Guarantee only official Gemini TTS prebuilt voice names are sent to Google TTS
-    (prevents LLM labels like 'verified_human' or 'human_calm' from causing HTTP 400 -> VoiceTut fallback)."""
+    (prevents LLM labels like 'verified_human' or 'human_calm' from causing HTTP 400)."""
     cand = str(raw_voice or "").strip()
     if cand in VALID_GEMINI_PREBUILT_VOICES:
         return cand
@@ -459,70 +458,32 @@ def build_acting_performance(
     return tagged, full_style
 
 
-def _save_voice_reference_clip(character_ar: str, raw_wav: bytes) -> None:
-    """Saves a clean reference WAV per canonical character for Zero-Shot Voice Cloning backups (VoiceTut/Audar/Chatterbox)."""
-    char_map = {"زوزو": "zozo", "سمبو": "sambo", "بندق": "bondoq", "توتة": "tota"}
-    slug = char_map.get(character_ar)
-    if not slug or len(raw_wav) < 24000:
-        return
-    try:
-        ref_dir = OUT_DIR / "voice_refs"
-        ref_dir.mkdir(parents=True, exist_ok=True)
-        ref_path = ref_dir / f"{slug}.wav"
-        if not ref_path.exists() or len(raw_wav) > ref_path.stat().st_size:
-            ref_path.write_bytes(raw_wav)
-    except Exception:
-        pass
+class GoogleVoiceUnavailable(RuntimeError):
+    """Every Google voice route refused. The film is held and read again later; it never gets another voice (Founder order 2027-01-02)."""
+
+    def __init__(self, message: str, *, spent_for_today: bool = False) -> None:
+        super().__init__(message)
+        self.spent_for_today = spent_for_today
 
 
-def _try_opensource_acting_tts(clean_text: str, character_ar: str, out_wav: Path) -> tuple[Path, str] | None:
-    """Tier-4 Unlimited $0 Expressive Open-Source Backup (ONLY if ALL 3 Gemini TTS quota buckets are exhausted):
-    1) Optional free VoiceTut-TTS / Audar-TTS-V1-Flash HTTP endpoint (HF Space / Colab / GGUF server) via OPENSOURCE_TTS_URL.
-    2) Local Chatterbox Multilingual CPU zero-shot voice cloning using our saved canonical cat reference WAVs.
-    Strictly NEVER uses robotic edge-tts!"""
-    char_map = {"زوزو": "zozo", "سمبو": "sambo", "بندق": "bondoq", "توتة": "tota"}
-    slug = char_map.get(character_ar, "zozo")
-    ref_wav = OUT_DIR / "voice_refs" / f"{slug}.wav"
+# What one run may wait for Google's voice, in total. After that the run ends, and the next one goes on from the saved lines.
+_VOICE_WAITS = [30, 60, 120, 180, 210]
 
-    # 1) Optional VoiceTut-TTS / Audar-TTS-V1 external free endpoint
-    os_url = os.environ.get("OPENSOURCE_TTS_URL", "").strip()
-    if os_url:
+
+def synthesize_character_voice(*args: Any, **kwargs: Any) -> tuple[Path, str]:
+    """Reads one line in the employee's chosen Google voice, waiting while Google is busy. A spent daily quota is not worth waiting for."""
+    while True:
         try:
-            payload = {"text": clean_text, "character": slug, "language": "ar-EG", "dialect": "egyptian", "expressive": True}
-            req = urllib.request.Request(
-                os_url,
-                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=45) as r:
-                raw = r.read()
-            if len(raw) > 4000 and raw.startswith(b"RIFF"):
-                out_wav.write_bytes(raw)
-                print(f"[VOICE BACKUP OPENSOURCE] {character_ar} -> OPENSOURCE_TTS_URL ({len(raw)} bytes)")
-                return out_wav, f"opensource-acting-tts:{slug}"
-        except Exception as e:
-            print(f"[WARN] OPENSOURCE_TTS_URL fallback failed: {e}")
-
-    # 2) Optional installed Chatterbox Multilingual / Nano CPU zero-shot voice clone
-    try:
-        import torchaudio  # type: ignore
-        from chatterbox.mtl_tts import ChatterboxMultilingualTTS  # type: ignore
-        model = ChatterboxMultilingualTTS.from_pretrained(device="cpu")
-        kwargs: dict[str, Any] = {"language_id": "ar", "exaggeration": 0.78, "cfg_weight": 0.45}
-        if ref_wav.exists() and ref_wav.stat().st_size > 16000:
-            kwargs["audio_prompt_path"] = str(ref_wav)
-        wav_tensor = model.generate(clean_text, **kwargs)
-        torchaudio.save(str(out_wav), wav_tensor, model.sr)
-        if out_wav.exists() and out_wav.stat().st_size > 4000:
-            print(f"[VOICE BACKUP CHATTERBOX] {character_ar} -> chatterbox-ar-cloned ({out_wav.stat().st_size} bytes)")
-            return out_wav, f"chatterbox-ar:{slug}"
-    except Exception:
-        pass
-    return None
+            return _ask_google_for_voice(*args, **kwargs)
+        except GoogleVoiceUnavailable as busy:
+            if busy.spent_for_today or not _VOICE_WAITS:
+                raise
+            pause = _VOICE_WAITS.pop(0)
+            print(f"[VOICE] Google's voice is busy; asking again in {pause}s.")
+            time.sleep(pause)
 
 
-def synthesize_character_voice(
+def _ask_google_for_voice(
     text: str,
     voice_name: str,
     character_ar: str,
@@ -531,13 +492,7 @@ def synthesize_character_voice(
     acting_style_override: str = "",
     channel_id: str = "",
 ) -> tuple[Path, str]:
-    """AGT-06 (فارس): V4.1 Theatrical Cairo Acting Voice Stack (0 EGP):
-    - PRIMARY ALWAYS (TTS_ENGINE=gemini [default]):
-      3 independent Free-Tier Gemini Acting TTS pools (gemini-3.8-flash-tts -> gemini-3.8-flash-lite-tts -> gemini-3.1-flash-tts-preview)
-      with dynamic per-line dramatic acting styles + native inline tags (<gasp>/<sigh>/<short pause>).
-    - AUTOMATIC UNLIMITED $0 BACKUP (or explicit TTS_ENGINE=voicetut):
-      MohammedAly22/VoiceTut-TTS-GGUF (--language arz, audio.cpp v0.9.7 CPU, 4 locked Egyptian studio actors, ZERO quota!).
-    - STRICTLY bans robotic edge-tts!"""
+    """One round over every Google voice model, every key and the site's bridge, with the line's acting direction."""
     clean_text = sanitize_arabic_dialogue(text, character_ar)
     if not clean_text:
         raise RuntimeError(f"STRICT VOICE LOCK: Empty voiceover text for {character_ar}")
@@ -545,7 +500,6 @@ def synthesize_character_voice(
     # Enforce canonical character -> Gemini 3.8 Flash voice mapping ONLY for recurring Zozo cast characters;
     # all other channels/narrators strictly honor the employee-authored voice choice across all 30 Gemini voices!
     voice_name = CANONICAL_GEMINI_38_VOICES.get(character_ar, voice_name)
-    allow_fallback = os.environ.get("ALLOW_VOICE_FALLBACK", "0").strip().lower() in ("1", "true", "yes")
 
     d_norm_tts = str(dialect or "egyptian").strip().lower()
     has_ar_tts = bool(re.search(r"[\u0600-\u06FF]", clean_text))
@@ -564,17 +518,6 @@ def synthesize_character_voice(
 
     tts_cache_dir = OUT_DIR / "tts_cache"
     tts_cache_dir.mkdir(parents=True, exist_ok=True)
-    tts_engine = os.environ.get("TTS_ENGINE", "gemini").strip().lower()
-
-    # Optional explicit VoiceTut-only override ONLY when founder explicitly sets TTS_ENGINE=voicetut & ALLOW_VOICE_FALLBACK=1
-    if tts_engine == "voicetut" and allow_fallback:
-        try:
-            import voicetut_engine as _vt  # type: ignore
-            if _vt.is_voicetut_ready():
-                return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
-        except Exception as _vte:
-            print(f"[WARN] VoiceTut-TTS-GGUF explicit mode failed for {character_ar}, failing over to Gemini 3.8 Flash TTS: {_vte}")
-
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     backup_api_key = os.environ.get("GEMINI_API_KEY_BACKUP", "").strip()
     backup_api_key_2 = os.environ.get("GEMINI_API_KEY_BACKUP_2", "").strip()
@@ -612,7 +555,6 @@ def synthesize_character_voice(
                 shared_cached_wav.write_bytes(raw_wav_bytes)
             except Exception:
                 pass
-        _save_voice_reference_clip(character_ar, raw_wav_bytes)
 
     def _try_cloudflare_tts_bridge() -> tuple[Path, str] | None:
         if not (bridge_url and bridge_key):
@@ -652,14 +594,7 @@ def synthesize_character_voice(
         bridge_hit = _try_cloudflare_tts_bridge()
         if bridge_hit is not None:
             return bridge_hit
-        if allow_fallback:
-            try:
-                import voicetut_engine as _vt  # type: ignore
-                if _vt.is_voicetut_ready():
-                    return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
-            except Exception:
-                pass
-        raise RuntimeError(
+        raise GoogleVoiceUnavailable(
             f"STRICT GEMINI-3.8-FLASH-TTS VOICE LOCK: GEMINI_API_KEY (or live /api/tts bridge) is required for {character_ar} ({voice_name}); "
             "silent fallback to other voice engines is disabled to preserve canonical character voices!"
         )
@@ -668,6 +603,7 @@ def synthesize_character_voice(
     int_url = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
     last_err: Exception | None = None
+    refusals: set[str] = set()
     # Try each configured Gemini API key (primary -> backup) across non-exhausted Gemini TTS model pools!
     for key_idx, active_api_key in enumerate(api_keys):
         is_last_key = (key_idx == len(api_keys) - 1)
@@ -733,16 +669,18 @@ def synthesize_character_voice(
                         last_err = he
                         err_body = ""
                         try:
-                            err_body = he.read().decode("utf-8", errors="ignore")[:180]
+                            err_body = he.read().decode("utf-8", errors="ignore")
                         except Exception:
                             pass
-                        print(f"[WARN] {tts_model} interactions HTTP {he.code} (key#{key_idx+1}, try {attempt+1}) for {character_ar}: {err_body}")
+                        print(f"[WARN] {tts_model} interactions HTTP {he.code} (key#{key_idx+1}, try {attempt+1}) for {character_ar}: {err_body[:180]}")
+                        refusals.add("DAY" if he.code == 429 and "PerDay" in err_body else "BUSY")
                         if he.code in (429, 404):
-                            if is_last_key:
+                            if is_last_key and (he.code == 404 or "PerDay" in err_body):
                                 _EXHAUSTED_TTS_MODELS.add(tts_model)
                             break
                     except Exception as e:
                         last_err = e
+                        refusals.add("BUSY")
                         print(f"[WARN] {tts_model} interactions (key#{key_idx+1}, try {attempt+1}) for {character_ar}: {e}")
 
                 # 2) Classic :generateContent transport (used directly for gemini-3.1-flash-tts-preview, or transport fallback on 3.8)
@@ -777,16 +715,18 @@ def synthesize_character_voice(
                     last_err = he2
                     err_body2 = ""
                     try:
-                        err_body2 = he2.read().decode("utf-8", errors="ignore")[:180]
+                        err_body2 = he2.read().decode("utf-8", errors="ignore")
                     except Exception:
                         pass
-                    print(f"[WARN] {tts_model} gc HTTP {he2.code} (key#{key_idx+1}, try {attempt+1}) for {character_ar}: {err_body2}")
+                    print(f"[WARN] {tts_model} gc HTTP {he2.code} (key#{key_idx+1}, try {attempt+1}) for {character_ar}: {err_body2[:180]}")
+                    refusals.add("DAY" if he2.code == 429 and "PerDay" in err_body2 else "BUSY")
                     if he2.code in (429, 404):
-                        if is_last_key:
+                        if is_last_key and (he2.code == 404 or "PerDay" in err_body2):
                             _EXHAUSTED_TTS_MODELS.add(tts_model)
                         break
                 except Exception as e2:
                     last_err = e2
+                    refusals.add("BUSY")
                     print(f"[WARN] {tts_model} gc (key#{key_idx+1}, try {attempt+1}) for {character_ar}: {e2}")
 
                 if attempt == 0:
@@ -798,22 +738,10 @@ def synthesize_character_voice(
     if bridge_rescue is not None:
         return bridge_rescue
 
-    # STRICT VOICE LOCK: Only fail over to VoiceTut if founder explicitly enables ALLOW_VOICE_FALLBACK=1;
-    # otherwise fail closed (PAUSED_QUOTA) so canonical Gemini 3.8 Flash character voices never change!
-    if allow_fallback:
-        try:
-            import voicetut_engine as _vt  # type: ignore
-            if _vt.is_voicetut_ready():
-                print(f"[VOICE EXPLICIT-FALLBACK] gemini-3.8-flash-tts exhausted & ALLOW_VOICE_FALLBACK=1 -> switching {character_ar} to VoiceTut-TTS-GGUF ($0).")
-                return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
-        except Exception as _vt_fb_err:
-            print(f"[WARN] VoiceTut-TTS-GGUF auto-backup failed: {_vt_fb_err}")
-
-        os_backup = _try_opensource_acting_tts(clean_text, character_ar, out_wav)
-        if os_backup:
-            return os_backup
-
-    raise RuntimeError(f"STRICT GEMINI-3.8-FLASH-TTS VOICE LOCK FAILED (PAUSED_QUOTA): {character_ar} ({voice_name}): {last_err}")
+    raise GoogleVoiceUnavailable(
+        f"STRICT GEMINI-3.8-FLASH-TTS VOICE LOCK FAILED (PAUSED_QUOTA): {character_ar} ({voice_name}): {last_err}",
+        spent_for_today=bool(refusals) and refusals == {"DAY"},
+    )
 
 
 def sync_subtitle_typos_to_spoken_line(subtitle_ar: str, spoken_ar: str) -> str:
@@ -3069,10 +2997,13 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         )
 
     try:
+        from studio.film_evidence import EVIDENCE_SOURCE, ask_site, review_film
         from studio.visual_intent_director import contract_prompt, evaluate_visual_fidelity
     except ImportError:
+        from film_evidence import EVIDENCE_SOURCE, ask_site, review_film
         from visual_intent_director import contract_prompt, evaluate_visual_fidelity
     visual_contract = meta.get("visual_contract")
+    plain_qa_prompt = qa_prompt
     qa_prompt += contract_prompt(visual_contract)
 
     inline_video = None
@@ -3099,12 +3030,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
 
     max_polls = (12 if qualified_model else 25) if is_short else 40
     full_video = any(_review_media(key) for key in qa_api_keys)
-    if qualified_model and not full_video:
-        return {"agent": "AGT-11 ليلى", "score": None, "verdict": "QA_UNVERIFIED",
-                "can_export_publish": False, "artifact_sha256": artifact_sha256,
-                "qa_failure_kind": "technical_provider_unavailable",
-                "issues": ["Full video could not be sent for audiovisual review."]}
-    sheet_part = None if full_video else {
+    sheet_part = None if full_video or qualified_model else {
         "inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii")}}
     # Approved Gemini Vision QA chain (`3.8 -> 4-hydrogen -> 3.7 -> 3.6 Flash`, strictly zero downgrade to weak/lite models),
     # with SandBase Audiovisual/Vision fallback (free directly, paid only through the capped bridge)
@@ -3121,6 +3047,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
     provider_errors: list[dict[str, Any]] = []
 
     def _finalize_qa_verdict(parsed_obj: dict[str, Any], *, model_used: str, resp_id: str | None, usage_meta: Any = None, scope_label: str = "FULL_AUDIOVISUAL_MODEL_REVIEW", coverage: dict[str, Any] | None = None) -> dict[str, Any]:
+        saw_whole_film = full_video or (coverage or {}).get("source") == EVIDENCE_SOURCE
         lip_val = parsed_obj["lip_sync_ok"]
         pron_val = parsed_obj["pronunciation_ok"]
         fidelity = evaluate_visual_fidelity(visual_contract, parsed_obj)
@@ -3141,7 +3068,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             score_val = min(score_val, 74)
         verdict_val = (
             "PASS"
-            if (score_val >= 80 and raw_v == "PASS" and lip_val and pron_val and parsed_obj["captions_ok"] and full_video and not parsed_obj["issues_ar"] and not hard_issues and not drift_issues)
+            if (score_val >= 80 and raw_v == "PASS" and lip_val and pron_val and parsed_obj["captions_ok"] and saw_whole_film and not parsed_obj["issues_ar"] and not hard_issues and not drift_issues)
             else ("FAIL" if score_val < 65 or raw_v == "FAIL" else "NEEDS_POLISH")
         )
         verdict_obj = {
@@ -3156,7 +3083,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             "verifying_model": model_used,
             "models_attempted": attempted_models,
             "provider_errors": provider_errors,
-            "evidence_scope": scope_label if full_video else "CONTACT_SHEET_ONLY",
+            "evidence_scope": scope_label if saw_whole_film else "CONTACT_SHEET_ONLY",
             "evidence_coverage": coverage or {"source": "full_mp4" if full_video else "contact_sheet"},
             **({"response_id": resp_id, "artifact_sha256": artifact_sha256,
                 "usage": usage_meta} if qualified_model else {"artifact_sha256": artifact_sha256}),
@@ -3165,6 +3092,37 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             "summary_ar": str(parsed_obj.get("summary_ar") or ""),
         }
         return evaluate_final_visual_coupling(meta, verdict_obj)
+
+    def _review_without_google() -> dict[str, Any] | None:
+        """Grok judges sharp frames, the transcript and measurements of the whole film. None keeps the film held."""
+        site, key = (os.environ.get(name, "").strip() for name in ("CREATOR_OS_BASE_URL", "STUDIO_BRIDGE_KEY"))
+        if not (qualified_model and site and key):
+            return None
+        script = episode.get("script") or {}
+        try:
+            found = review_film(
+                mp4_path, dur, work=work_dir, channel_id=str(episode.get("channel_id") or ""), base_prompt=plain_qa_prompt,
+                written=" ".join(str(s.get("voiceover") or "") for s in script.get("scenes") or [] if isinstance(s, dict) and not s.get("is_quran_recitation")),
+                language="en" if str(script.get("dialect") or episode.get("dialect") or "").lower().startswith("en") else "ar",
+                contract=visual_contract, plan_prompt=contract_prompt,
+                ask=lambda payload: ask_site(site.rstrip("/"), key, CREATOR_UA, payload, opener=urllib.request.build_opener(_NoRedirects).open),
+            )
+        except Exception as error:
+            provider_errors.append({"model": "film-check", "attempt": 1, "status": getattr(error, "code", "unavailable"), "error": f"{type(error).__name__}: {error}"[:300]})
+            print(f"[WARN] AGT-11 review without Google did not finish: {type(error).__name__}: {str(error)[:300]}")
+            return None
+        if evaluate_visual_fidelity(visual_contract, found["verdict"])["status"] == "NOT_REPORTED":
+            provider_errors.append({"model": found["model"], "attempt": 1, "status": "visual_fidelity_missing", "error": "VisualFidelityNotReported"})
+            return None
+        attempted_models.append(found["model"])
+        return _finalize_qa_verdict(found["verdict"], model_used=found["model"], resp_id=found["response_id"], usage_meta=found["usage"], coverage=found["coverage"])
+
+    if qualified_model and not full_video:
+        return _review_without_google() or {
+            "agent": "AGT-11 ليلى", "score": None, "verdict": "QA_UNVERIFIED",
+            "can_export_publish": False, "artifact_sha256": artifact_sha256, "provider_errors": provider_errors,
+            "qa_failure_kind": "technical_provider_unavailable",
+            "issues": ["Full video could not be sent for audiovisual review."]}
 
     active_qa_keys = qa_api_keys
     review_timeout = 85 if is_short else 180
@@ -3284,7 +3242,8 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
     # Prepare contact sheet + audio from the exact rendered MP4 (`_prepare_fallback_review_media`), then try:
     #   (A) Authenticated Cloudflare Pages `/api/vision-qa` bridge (uses fresh encrypted GEMINI_API_KEY_BACKUP on
     #       gemini-4-hydrogen [$0.00] -> SandBase free DeepSeek -> SandBase paid emergency under the Founder daily D1 cap!)
-    #   (B) Direct SandBase API, free model only (deepseek/deepseek-v4.1-flash:free)
+    #   (B) Grok through the site, on frames, transcript and measurements of the whole film (same daily cap)
+    #   (C) Direct SandBase API, free model only (deepseek/deepseek-v4.1-flash:free)
     bridge_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
     sandbase_key = os.environ.get("SANDBASE_API_KEY", "").strip()
@@ -3312,7 +3271,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                         "mime_type": "image/jpeg",
                         "audio_wav_base64": fb_audio_b64,
                         "audio_mime_type": fb_audio_mime,
-                        "requires_audio": needs_hearing,
+                        "requires_audio": bool(fb_audio_b64),  # a reviewer that only sees thumbnails comes last
                         "qa_prompt": fb_prompt,
                     }
                     br_req = urllib.request.Request(
@@ -3343,48 +3302,53 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                     provider_errors.append({"model": "vision-qa-bridge", "attempt": 1, "status": br_st, "error": type(br_exc).__name__})
                     print(f"[WARN] AGT-11 Cloudflare vision-qa bridge fallback failed: {type(br_exc).__name__} ({br_st})")
 
-            # (B) Direct SandBase, free model only. Paid reviewers run solely behind (A), where every call is reserved in the
-            #     daily cap ledger. This model is image-only, so it never reviews a long video.
-            if sandbase_key and not needs_hearing:
-                sb_plans = [
-                    ("deepseek/deepseek-v4.1-flash:free", [
-                        {"type": "text", "text": fb_prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{fb_sheet_b64}"}},
-                    ]),
-                ]
-                for sb_model, sb_content in sb_plans:
-                    attempted_models.append(sb_model)
-                    try:
-                        sb_req = urllib.request.Request(
-                            "https://api.sandbase.ai/v1/chat/completions",
-                            data=json.dumps({
-                                "model": sb_model,
-                                "max_tokens": 1600,
-                                "temperature": 0.15,
-                                "messages": [{"role": "user", "content": sb_content}],
-                            }, ensure_ascii=False).encode("utf-8"),
-                            headers={"Content-Type": "application/json", "Authorization": f"Bearer {sandbase_key}", "User-Agent": CREATOR_UA},
-                            method="POST",
-                        )
-                        open_sb = urllib.request.build_opener(_NoRedirects).open if qualified_model else urllib.request.urlopen
-                        with open_sb(sb_req, timeout=75) as sb_r:
-                            sb_d = json.loads(sb_r.read().decode("utf-8"))
-                            sb_rid = str(sb_d.get("id") or sb_r.headers.get("x-request-id") or "").strip()
-                        sb_choice = (sb_d.get("choices") or [{}])[0]
-                        sb_txt = re.sub(r"<think>[\s\S]*?</think>", "", str((sb_choice.get("message") or {}).get("content") or ""), flags=re.I).strip()
-                        sb_parsed = extract_json_obj(sb_txt)
-                        if (re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", sb_rid)
-                                and sb_choice.get("finish_reason") == "stop"
-                                and type(sb_parsed.get("score")) in (int, float) and 0 <= sb_parsed["score"] <= 100
-                                and all(type(sb_parsed.get(k)) is bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
-                                and isinstance(sb_parsed.get("issues_ar"), list)
-                                and evaluate_visual_fidelity(visual_contract, sb_parsed)["status"] != "NOT_REPORTED"):
-                            return _finalize_qa_verdict(sb_parsed, model_used=sb_model, resp_id=sb_rid, usage_meta=sb_d.get("usage"), coverage=fb_coverage)
-                        provider_errors.append({"model": sb_model, "attempt": 1, "status": "INVALID_PAYLOAD", "error": "ReceiptOrSchemaInvalid"})
-                    except Exception as sb_exc:
-                        sb_st = sb_exc.code if isinstance(sb_exc, urllib.error.HTTPError) else "unavailable"
-                        provider_errors.append({"model": sb_model, "attempt": 1, "status": sb_st, "error": type(sb_exc).__name__})
-                        print(f"[WARN] AGT-11 SandBase QA ({sb_model}) failed: {type(sb_exc).__name__} ({sb_st})")
+        # (B) Every reviewer that can listen is down.
+        seen = _review_without_google()
+        if seen:
+            return seen
+
+        # (C) Direct SandBase, free model only. Paid reviewers run solely behind (A), where every call is reserved in the
+        #     daily cap ledger. This model is image-only, so it never reviews a long video.
+        if fb_sheet_b64 and sandbase_key and not needs_hearing:
+            sb_plans = [
+                ("deepseek/deepseek-v4.1-flash:free", [
+                    {"type": "text", "text": fb_prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{fb_sheet_b64}"}},
+                ]),
+            ]
+            for sb_model, sb_content in sb_plans:
+                attempted_models.append(sb_model)
+                try:
+                    sb_req = urllib.request.Request(
+                        "https://api.sandbase.ai/v1/chat/completions",
+                        data=json.dumps({
+                            "model": sb_model,
+                            "max_tokens": 1600,
+                            "temperature": 0.15,
+                            "messages": [{"role": "user", "content": sb_content}],
+                        }, ensure_ascii=False).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Authorization": f"Bearer {sandbase_key}", "User-Agent": CREATOR_UA},
+                        method="POST",
+                    )
+                    open_sb = urllib.request.build_opener(_NoRedirects).open if qualified_model else urllib.request.urlopen
+                    with open_sb(sb_req, timeout=75) as sb_r:
+                        sb_d = json.loads(sb_r.read().decode("utf-8"))
+                        sb_rid = str(sb_d.get("id") or sb_r.headers.get("x-request-id") or "").strip()
+                    sb_choice = (sb_d.get("choices") or [{}])[0]
+                    sb_txt = re.sub(r"<think>[\s\S]*?</think>", "", str((sb_choice.get("message") or {}).get("content") or ""), flags=re.I).strip()
+                    sb_parsed = extract_json_obj(sb_txt)
+                    if (re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", sb_rid)
+                            and sb_choice.get("finish_reason") == "stop"
+                            and type(sb_parsed.get("score")) in (int, float) and 0 <= sb_parsed["score"] <= 100
+                            and all(type(sb_parsed.get(k)) is bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
+                            and isinstance(sb_parsed.get("issues_ar"), list)
+                            and evaluate_visual_fidelity(visual_contract, sb_parsed)["status"] != "NOT_REPORTED"):
+                        return _finalize_qa_verdict(sb_parsed, model_used=sb_model, resp_id=sb_rid, usage_meta=sb_d.get("usage"), coverage=fb_coverage)
+                    provider_errors.append({"model": sb_model, "attempt": 1, "status": "INVALID_PAYLOAD", "error": "ReceiptOrSchemaInvalid"})
+                except Exception as sb_exc:
+                    sb_st = sb_exc.code if isinstance(sb_exc, urllib.error.HTTPError) else "unavailable"
+                    provider_errors.append({"model": sb_model, "attempt": 1, "status": sb_st, "error": type(sb_exc).__name__})
+                    print(f"[WARN] AGT-11 SandBase QA ({sb_model}) failed: {type(sb_exc).__name__} ({sb_st})")
 
     receipt_issues = (
         ["Complete response or exact Gemini provider receipt missing."]
@@ -4149,38 +4113,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     ai_video_scenes_rendered = 0
     max_ai_video_scenes = 2
 
-    # AGT-15 reads every picture by meaning once, before anything is generated or searched.
-    visual_plan = plan_episode_visuals(sc, channel_id=ch_id)
-    print(f"[AGT-15 VISUAL PLAN] status={visual_plan['status']} decided={len(visual_plan['items'])}")
-
-    def _verdict(item_id: str) -> dict[str, Any] | None:
-        return visual_plan["items"].get(item_id)
-
-    # AGT-05 writes, previews and corrects her motion scenes before any of them is rendered in full.
-    try:
-        motion_plan = author_motion_scenes(
-            episode, sc, channel_id=ch_id, width=vid_w, height=vid_h, font_family=ep_font_family,
-        )
-    except Exception as motion_err:
-        motion_plan = {"scenes": {}, "report": [{"status": "AUTHOR_FAILED", "error": str(motion_err)[:200]}], "requests": 0}
-    for entry in motion_plan["report"]:
-        print(f"[AGT-05 MOTION DIRECTOR] {json.dumps(entry, ensure_ascii=False)[:400]}")
-    try:
-        world_plan = author_episode_worlds(episode, sc, channel_id=ch_id, long_form=vid_w > vid_h, forbid_living=channel_forbids_ai_living_beings(ch_id, sc))
-    except Exception as world_err:
-        world_plan = {"scenes": {}, "report": [{"status": "AUTHOR_FAILED", "error": str(world_err)[:200]}]}
-    for entry in world_plan["report"]:
-        print(f"[AGT-05 STORY WORLD] {json.dumps(entry, ensure_ascii=False)[:400]}")
-
-    sound_design: list[dict[str, Any]] = []
-    chapter_film: dict[str, Any] = {}
-    try:
-        from studio.engine_c_motion_board import split_arabic_caption_phrases as _split_caps
-    except ImportError:
-        from engine_c_motion_board import split_arabic_caption_phrases as _split_caps
-
-    def speak(s: dict[str, Any], line: str, idx: int) -> tuple[Path, float]:
-        """One request for the voice of a scene, or of a whole chapter; then a short rest."""
+    def read_aloud(s: dict[str, Any], line: str, idx: int) -> tuple[Path, str]:
         raw_wav = work / f"seg_{idx}_raw.wav"
         # Honor employee-selected voice (scene-level -> episode-level) across all 30 official Gemini voices!
         raw_voice_in = str(
@@ -4227,18 +4160,52 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     "expressive documentary and storytelling voice acting; "
                     "engaging dynamic pacing, clear dramatic emphasis matching the scene emotion, natural human energy"
                 )
-        # Keep strict Gemini 3.8 TTS voice lock on tamanina_space (never silently drop to VoiceTut/Zozo!);
-        # only allow VoiceTut fallback if ALLOW_VOICE_FALLBACK=1 was explicitly configured in the environment.
-        prev_fb = os.environ.get("ALLOW_VOICE_FALLBACK", "0")
-        try:
-            if ch_id != "tamanina_space" and scene_dialect == "egyptian":
-                os.environ["ALLOW_VOICE_FALLBACK"] = "1"
-            _, eng = synthesize_character_voice(
-                line, scene_voice, scene_char, scene_dialect, raw_wav,
-                acting_style_override=scene_acting, channel_id=ch_id,
-            )
-        finally:
-            os.environ["ALLOW_VOICE_FALLBACK"] = prev_fb
+        return synthesize_character_voice(
+            line, scene_voice, scene_char, scene_dialect, raw_wav,
+            acting_style_override=scene_acting, channel_id=ch_id,
+        )
+
+    # Every line is read before any picture is planned, so a busy voice costs no picture work and the finished lines are kept for the next run.
+    readings: dict[int, tuple[Path, str]] = {}
+    for idx, s in enumerate(raw_scenes):
+        film = s.get("_spoken_by")
+        line = str((film or s).get("voiceover") or "").strip()
+        if line and not s.get("is_quran_recitation") and not (film and s["_shot"]):
+            readings[idx] = read_aloud(film or s, line, idx)
+
+    # AGT-15 reads every picture by meaning once, before anything is generated or searched.
+    visual_plan = plan_episode_visuals(sc, channel_id=ch_id)
+    print(f"[AGT-15 VISUAL PLAN] status={visual_plan['status']} decided={len(visual_plan['items'])}")
+
+    def _verdict(item_id: str) -> dict[str, Any] | None:
+        return visual_plan["items"].get(item_id)
+
+    # AGT-05 writes, previews and corrects her motion scenes before any of them is rendered in full.
+    try:
+        motion_plan = author_motion_scenes(
+            episode, sc, channel_id=ch_id, width=vid_w, height=vid_h, font_family=ep_font_family,
+        )
+    except Exception as motion_err:
+        motion_plan = {"scenes": {}, "report": [{"status": "AUTHOR_FAILED", "error": str(motion_err)[:200]}], "requests": 0}
+    for entry in motion_plan["report"]:
+        print(f"[AGT-05 MOTION DIRECTOR] {json.dumps(entry, ensure_ascii=False)[:400]}")
+    try:
+        world_plan = author_episode_worlds(episode, sc, channel_id=ch_id, long_form=vid_w > vid_h, forbid_living=channel_forbids_ai_living_beings(ch_id, sc))
+    except Exception as world_err:
+        world_plan = {"scenes": {}, "report": [{"status": "AUTHOR_FAILED", "error": str(world_err)[:200]}]}
+    for entry in world_plan["report"]:
+        print(f"[AGT-05 STORY WORLD] {json.dumps(entry, ensure_ascii=False)[:400]}")
+
+    sound_design: list[dict[str, Any]] = []
+    chapter_film: dict[str, Any] = {}
+    try:
+        from studio.engine_c_motion_board import split_arabic_caption_phrases as _split_caps
+    except ImportError:
+        from engine_c_motion_board import split_arabic_caption_phrases as _split_caps
+
+    def speak(idx: int) -> tuple[Path, float]:
+        """The reading of a scene, or of a whole chapter; then a short rest."""
+        raw_wav, eng = readings[idx]
         wav_p = work / f"seg_{idx}_narration.wav"
         run_cmd(["ffmpeg", "-y", "-i", str(raw_wav), "-af", "apad=pad_dur=0.35", "-ar", "48000", "-ac", "2", str(wav_p)])
         dur_s = max(3.5, math.ceil(probe_duration(wav_p) * 100) / 100)
@@ -4320,7 +4287,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             if film and s["_shot"] == 0:
                 # The chapter is spoken once; its shots are cut from that one reading, on the words where they begin.
                 chapter_line = str(film["voiceover"]).strip()
-                whole_wav, whole_sec = speak(film, chapter_line, idx)
+                whole_wav, whole_sec = speak(idx)
                 chapter_words = chapter_line.split()
                 aligned = _align_words_faster_whisper(whole_wav, chapter_words, whole_sec)
                 said = word_times(chapter_words, aligned, _detect_speech_span(whole_wav, whole_sec))
@@ -4338,7 +4305,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 _w_spans = [(max(0.0, a - first / FPS), min(dur_s, b - first / FPS)) for a, b in chapter_film["said"][s["_words"][0]:s["_words"][1]]]
                 _s_span = None
             else:
-                wav_p, dur_s = speak(s, line, idx)
+                wav_p, dur_s = speak(idx)
                 _line_words = line.split()
                 _w_spans = _align_words_faster_whisper(wav_p, _line_words, dur_s) if _line_words else None
                 _s_span = None if _w_spans else _detect_speech_span(wav_p, dur_s)

@@ -3,10 +3,11 @@
  * =====================================================================
  * Single owner of when the Founder's paid Grok account may be used, which model, and how much one call may cost.
  *
- * Grok leads from the morning council to the last scene; the free route is its fallback (Founder order 2027-01-02). It never judges:
- * Hajar and Khalid stay on another model, so no episode is approved by the mind that wrote it. It makes no pictures or
- * video. It shares the one daily paid ledger and never takes the last part of it, so the cheaper paid route always has
- * money left for the rest of the day.
+ * Grok leads from the morning council to the last scene; the free route is its fallback (Founder order 2027-01-02). It never judges
+ * what an episode says: Hajar and Khalid stay on another model, so no text is approved by the mind that wrote it. When every Google
+ * reviewer is down, it checks how the finished film came out. It makes no pictures, video or voices: the narrator is always
+ * Google's voice (Founder order 2027-01-02).
+ * It shares the one daily paid ledger. Writing never takes the last part of it; finishing a film that is already written may.
  * Prices and model names: https://docs.grok.com/developers/models (read 2027-01-02).
  */
 
@@ -28,6 +29,13 @@ const PAID_GROK_LEAD_MAX_MS = 45000;
 const PAID_GROK_LEAVE_FOR_FREE_MS = 46000;
 const MAX_PROMPT_TOKENS = 30000;
 const REASONING_RESERVE_TOKENS = 3000;
+/** The documentation gives no count for one picture; this is the safe side until bills show it. */
+const PICTURE_TOKENS = 2000;
+/** https://docs.grok.com/developers/models (read 2027-01-02): transcription $0.10 an hour. */
+const TRANSCRIPT_USD_PER_SEC = 0.10 / 3600;
+
+export const FILM_REVIEW_CAPABILITY = 'studio_final_av_qa';
+export const FILM_TRANSCRIPT_CAPABILITY = 'studio_film_transcript';
 
 const COUNCIL_CAPABILITIES = new Set([
   'public_youtube_council_decision', 'live_workday_council', 'live_workday_task', 'council_planning', 'council_novelty_retry',
@@ -38,6 +46,8 @@ const CAPABILITY_EFFORT = Object.freeze({
   production_workday_episode_release: 'low',
   longform_mini_council_pitch: 'low',
   studio_scene_authoring: 'low',
+  [FILM_REVIEW_CAPABILITY]: 'low',
+  [FILM_TRANSCRIPT_CAPABILITY]: 'low',
 });
 
 const isOn = (value) => String(value ?? '').trim().toLowerCase() === 'true';
@@ -57,7 +67,12 @@ export function paidGrokLeadWindowMs(remainingMs) {
   return spare >= PAID_GROK_MIN_WINDOW_MS ? spare : 0;
 }
 
-export const paidGrokDailyShare = (capability) => (COUNCIL_CAPABILITIES.has(capability) ? COUNCIL_DAILY_SHARE : PAID_GROK_DAILY_SHARE);
+const FINISHING_CAPABILITIES = new Set([FILM_REVIEW_CAPABILITY, FILM_TRANSCRIPT_CAPABILITY]);
+
+export function paidGrokDailyShare(capability) {
+  if (FINISHING_CAPABILITIES.has(capability)) return 1;
+  return COUNCIL_CAPABILITIES.has(capability) ? COUNCIL_DAILY_SHARE : PAID_GROK_DAILY_SHARE;
+}
 
 export const paidGrokEffort = (capability) => CAPABILITY_EFFORT[capability] || 'low';
 
@@ -83,12 +98,17 @@ export function choosePaidGrokModel(listing, unhealthyModels = []) {
 }
 
 /** Worst case at the approved maximum price, or null when one call would be too large or too dear. */
-export function estimatePaidGrokUsd(promptText, maxOutputTokens) {
-  const input = Math.ceil(String(promptText || '').length / 2.5);
+export function estimatePaidGrokUsd(promptText, maxOutputTokens, pictures = 0) {
+  const input = Math.ceil(String(promptText || '').length / 2.5) + pictures * PICTURE_TOKENS;
   if (input > MAX_PROMPT_TOKENS) return null;
   const usd = (input * PAID_GROK_MAX_PRICE.input + (maxOutputTokens + REASONING_RESERVE_TOKENS) * PAID_GROK_MAX_PRICE.output) / 1e6;
   return usd <= PAID_GROK_MAX_CALL_USD ? Number(usd.toFixed(6)) : null;
 }
+
+export const estimateTranscriptUsd = (seconds) => Number((seconds * TRANSCRIPT_USD_PER_SEC).toFixed(6));
+
+/** A reviewer's name as it appears in a saved verdict. */
+export const isGrokReviewer = (model) => Number(GROK_TEXT_MODEL.exec(String(model || ''))?.[1]) >= GROK_MIN_VERSION;
 
 /** The billed cost the provider reports; else computed from tokens at the maximum approved price. */
 export function paidGrokCost(usage) {

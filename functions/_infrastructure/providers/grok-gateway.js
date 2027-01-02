@@ -49,15 +49,32 @@ function readAnswer(data, jsonMode) {
   try { JSON.parse(text); return text; } catch { return ''; }
 }
 
+/** Reserves one Grok call on the daily ledger. Returns the refusal, or the way to close the reservation once its outcome is known. */
+export async function reserveGrokSpend(db, env, { capability, channelId, correlationId = '', idempotencyKey = '', model, estUsd }) {
+  const nowIso = new Date().toISOString();
+  const resId = `OMG-GRK-${crypto.randomUUID().slice(0, 12).toUpperCase()}`;
+  const capUsd = resolveEmergencyDailyCapUsd(env);
+  const refused = await reservePaidSpend(db, env, {
+    resId, dayUtc: nowIso.slice(0, 10), capability, channelId, correlationId, idemKey: String(idempotencyKey || resId).slice(0, 200),
+    model, estUsd, capUsd, nowIso, share: { usd: capUsd * paidGrokDailyShare(capability) },
+  });
+  if (refused) return { refused };
+  const close = (status, actualUsd, costSource, responseId = null) => db.prepare(
+    'UPDATE omega_emergency_spend_ledger SET status=?, actual_usd=?, cost_source=?, response_id=?, updated_at=? WHERE id=?',
+  ).bind(status, actualUsd, costSource, responseId, new Date().toISOString(), resId).run();
+  return { resId, close };
+}
+
 export async function callPaidGrok(db, env, {
   prompt, systemPrompt = '', channelId = '', employeeId = '', capability = '', correlationId = '', idempotencyKey = '',
   maxTokens = 4096, temperature = 0.35, jsonMode = true, maxTimeoutMs = 30000, leaseFence = null, fetchImpl = null,
+  pictures = [], // JPEG, base64
 } = {}) {
   const deny = (code, extra = {}) => ({ ok: false, error_code: code, cost_usd: 0, ...extra });
   if (!isPaidGrokEnabled(env, { capability, channelId })) return deny('GROK_DISABLED');
   const refusal = await refusePaidDispatch(db, { leaseFence, channelId });
   if (refusal) return refusal;
-  const estUsd = estimatePaidGrokUsd(systemPrompt + prompt, maxTokens);
+  const estUsd = estimatePaidGrokUsd(systemPrompt + prompt, maxTokens, pictures.length);
   if (estUsd === null) return deny('GROK_CALL_TOO_LARGE');
 
   const key = String(env.XAI_API_KEY).trim();
@@ -70,18 +87,8 @@ export async function callPaidGrok(db, env, {
   } catch { /* an unreadable listing or ledger means no model is proven usable */ }
   if (!model) return deny('GROK_NO_USABLE_MODEL');
 
-  const nowIso = new Date().toISOString();
-  const resId = `OMG-GRK-${crypto.randomUUID().slice(0, 12).toUpperCase()}`;
-  const capUsd = resolveEmergencyDailyCapUsd(env);
-  const refused = await reservePaidSpend(db, env, {
-    resId, dayUtc: nowIso.slice(0, 10), capability, channelId, correlationId, idemKey: String(idempotencyKey || resId).slice(0, 200),
-    model, estUsd, capUsd, nowIso, share: { usd: capUsd * paidGrokDailyShare(capability) },
-  });
+  const { refused, resId, close } = await reserveGrokSpend(db, env, { capability, channelId, correlationId, idempotencyKey, model, estUsd });
   if (refused) return refused;
-
-  const close = (status, actualUsd, costSource, responseId = null) => db.prepare(
-    'UPDATE omega_emergency_spend_ledger SET status=?, actual_usd=?, cost_source=?, response_id=?, updated_at=? WHERE id=?',
-  ).bind(status, actualUsd, costSource, responseId, new Date().toISOString(), resId).run();
   const sentAt = Date.now();
   const note = (status, error, cost, quota) => recordAuthorizedTransportReceipt({
     provider: PAID_GROK_PROVIDER, model, status, elapsedMs: Date.now() - sentAt, error, cost, quota,
@@ -96,7 +103,13 @@ export async function callPaidGrok(db, env, {
       signal: AbortSignal.timeout(Math.max(1000, maxTimeoutMs - (sentAt - startedAt))),
       body: JSON.stringify({
         model,
-        input: [...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []), { role: 'user', content: prompt }],
+        input: [...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []), {
+          role: 'user',
+          content: pictures.length ? [
+            ...pictures.map((data) => ({ type: 'input_image', image_url: `data:image/jpeg;base64,${data}`, detail: 'high' })),
+            { type: 'input_text', text: prompt },
+          ] : prompt,
+        }],
         reasoning: { effort: paidGrokEffort(capability) },
         max_output_tokens: maxTokens,
         temperature,

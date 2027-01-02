@@ -4,7 +4,7 @@
  * dropped at midnight. Isolated SQLite D1 + fake transport only ($0.00, zero live egress).
  */
 import { buildUnifiedVisualVoiceContractDirective } from '../functions/_domain/media/episode-pure-policies.js';
-import { remakeDailyLongform } from '../functions/_application/media/longform-daily-runs.js';
+import { readLongformRunState, remakeDailyLongform } from '../functions/_application/media/longform-daily-runs.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -373,6 +373,28 @@ test('Render after midnight: a finished long episode waits for its own day’s S
   assert.deepEqual([res.episode_id, sent[0].format], ['LONG', 'long']);
 });
 
+test('A film waiting for Google’s voice is still tried after the night, when the quota comes back at 10:00 Cairo', async (t) => {
+  const h = await setup(t);
+  h.addEpisode('NIGHT', h.today, { status: 'ypp_approved_ready_to_render', video: '' });
+  const sent = [];
+  const gh = async (url) => {
+    if (String(url).includes('/runs?')) return Response.json({ workflow_runs: [] });
+    return new Response(null, { status: 204 });
+  };
+  // Every 15 minutes from midnight in Cairo, each film stopping at the voice.
+  const midnight = Date.parse('2027-01-02T22:00:00Z');
+  for (let tick = 0; tick < 96; tick += 1) {
+    const nowMs = midnight + tick * 900000;
+    const hhmm = new Date(nowMs + 7200000).toISOString().slice(11, 16);
+    const res = await maybeDispatchLateStudioRender({ ...h.env, GITHUB_DISPATCH_TOKEN: 'gh', GEMINI_API_KEY_BACKUP: 'bak' },
+      { channelId: CHANNEL, cairo: { date: h.today, hhmm }, fetchImpl: gh, nowMs });
+    if (res.dispatched) sent.push(hhmm);
+  }
+  assert.ok(sent.some((at) => at >= '10:00' && at <= '11:00'), `tried again as soon as the quota is back: ${sent}`);
+  assert.ok(sent.at(-1) >= '18:00', `and still tried in the evening: ${sent}`);
+  assert.ok(sent.length <= 18, 'never an endless loop');
+});
+
 test('A long render keeps its lock for its whole 90-minute job; a Short still frees it after 45', async (t) => {
   const h = await setup(t);
   h.addEpisode('LONG', h.today, { format: 'long', video: '' });
@@ -430,6 +452,11 @@ test('The Founder asks for today’s long episode again: a new run from the coun
   assert.equal((await remake()).status, 'LONG_EPISODE_STILL_BEING_WRITTEN');
   assert.deepEqual(keys(), [h.key(h.today), `${h.key(h.today)}:r1`]);
   assert.equal(h.saved(h.today).episode_id, first.episode_id, 'the first run keeps its receipt');
+
+  h.sql.prepare("INSERT INTO omega_audit_log (id, actor, action, channel_id, correlation_id, outcome, detail_json, created_at) VALUES ('A1', 'cloudflare_heartbeat', 'PRODUCTION_RELEASE_LANE', ?, 'c', 'OK', ?, '2027-01-02T15:45:00Z')")
+    .run(CHANNEL, JSON.stringify({ lane: 'longform', status: 'WAITING_FOR_DAILY_SHORTS_TO_FINISH' }));
+  const waiting = await readLongformRunState(h.DB, { channelId: CHANNEL, day: h.today });
+  assert.deepEqual([waiting.run, waiting.status, waiting.code, waiting.scheduler.status], [2, 'RETRYABLE_ERROR', 'FOUNDER_REMAKE', 'WAITING_FOR_DAILY_SHORTS_TO_FINISH']);
 
   const before = h.calls.length;
   const second = await h.release(h.today);

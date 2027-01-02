@@ -21,6 +21,8 @@ import {
   PAID_GROK_MAX_CALL_USD, choosePaidGrokModel, estimatePaidGrokUsd, isPaidGrokEnabled,
 } from '../functions/_domain/provider/paid-grok-policy.js';
 import { onRequestPost as writeScene } from '../functions/api/scene-author.js';
+import { onRequestPost as checkFilm } from '../functions/api/film-check.js';
+import { hasPassingStudioAvQa } from '../functions/_domain/media/episode-pure-policies.js';
 import { REPO_ROOT, createIsolatedD1, installNoLiveEgressGuard } from './helpers/r003_isolated_harness.mjs';
 
 const WRITER = 'production_workday_episode_release';
@@ -95,11 +97,11 @@ test('The highest Grok version the account lists at an approved price is used, w
   assert.equal(choosePaidGrokModel(null), null);
 });
 
-test('Grok is limited to the council, episode ideas and writing in production, with a key and the switch on', () => {
+test('Grok is limited to the council, episode ideas, writing and the backup film review in production, with a key and the switch on', () => {
   const at = (env, scope = {}) => isPaidGrokEnabled(prodEnv(null, env), { capability: WRITER, channelId: 'tamanina_space', ...scope });
   assert.equal(at({}), true);
   for (const env of [{ XAI_API_KEY: '' }, { P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED: 'false' }, { P2MEDIA_RUNTIME_ENV: 'preview' }, { P2MEDIA_PREVIEW_ISOLATED: 'true' }]) assert.equal(at(env), false);
-  for (const capability of ['private_telegram_conversation', 'telegram_executive_reasoning', 'arena_synapse_eval', 'studio_final_av_qa', 'production_workday_episode_review', 'longform_mini_council_khalid_veto']) assert.equal(at({}, { capability }), false);
+  for (const capability of ['private_telegram_conversation', 'telegram_executive_reasoning', 'arena_synapse_eval', 'production_workday_episode_review', 'longform_mini_council_khalid_veto']) assert.equal(at({}, { capability }), false);
   assert.equal(at({}, { channelId: 'zozo_crew' }), false);
   assert.ok(estimatePaidGrokUsd('س'.repeat(20000), 8192) <= PAID_GROK_MAX_CALL_USD);
   assert.equal(estimatePaidGrokUsd('س'.repeat(200000), 4096), null);
@@ -328,4 +330,55 @@ test('The site says plainly whether Grok has a key, and never shows the key', ()
   assert.equal(health(true).grok.tone, 'green');
   assert.equal(health(false).grok.label, 'المفتاح لسه متضافش');
   assert.ok(!('grok' in health()));
+});
+
+test('When Google cannot review, the site transcribes and judges the film inside the daily cap, and never shows the key', async () => {
+  const d1 = await setup({ spent: [{ model: 'grok-4.7', usd: 0.86 }] });
+  const env = prodEnv(d1.db, { STUDIO_BRIDGE_KEY: 'bridge-fixture' });
+  const verdict = { score: 90, verdict: 'PASS', lip_sync_ok: true, pronunciation_ok: true, captions_ok: true, issues_ar: [] };
+  const sent = [];
+  let speechStatus = 200;
+  const fetchImpl = async (url, init = {}) => {
+    if (url.endsWith('/language-models')) return Response.json({ models: [GROK_47] });
+    sent.push({ url, body: init.body });
+    if (url === 'https://api.grok.com/v1/stt') {
+      return speechStatus === 200 ? Response.json({ text: 'سكينة', duration: 480, words: [{ text: 'سكينة', start: 0, end: 0.5 }] }) : new Response('', { status: speechStatus });
+    }
+    return grokReply('grok-4.7', { text: JSON.stringify(verdict) });
+  };
+  const post = async (body, auth = 'Bearer bridge-fixture') => {
+    const response = await checkFilm({
+      request: new Request('https://site.test/api/film-check', { method: 'POST', headers: { Authorization: auth }, body: JSON.stringify({ channel_id: 'tamanina_space', ...body }) }), env, fetchImpl,
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const listen = { step: 'transcript', audio_mp3_base64: btoa('mp3'), seconds: 480, language: 'ar' };
+  const look = { step: 'review', prompt: 'راجع', pictures: ['anBn', 'anBn'] };
+
+  assert.equal((await post(look, 'Bearer wrong')).status, 401);
+  for (const bad of [{ step: 'voice' }, { ...listen, seconds: 0 }, { ...look, pictures: [] }, { ...look, pictures: Array(11).fill('anBn') }]) assert.equal((await post(bad)).status, 400);
+  assert.equal((await post({ ...look, channel_id: 'zozo_crew' })).body.error, 'GROK_DISABLED');
+  assert.equal(sent.length, 0);
+
+  const heard = await post(listen);
+  assert.deepEqual([heard.body.ok, heard.body.words.length, heard.body.cost_usd], [true, 1, 0.013333]);
+  assert.deepEqual([...sent[0].body.keys()], ['model', 'language', 'file'], 'the provider ignores what comes after the file');
+  // Writing stops at 85% of the cap; finishing a film that is already made may still use what is left.
+  const seen = await post(look);
+  assert.deepEqual([seen.body.ok, seen.body.model, seen.body.verdict.score], [true, 'grok-4.7', 90]);
+  const question = JSON.parse(sent[1].body).input.at(-1).content;
+  assert.deepEqual(question.map((part) => part.type), ['input_image', 'input_image', 'input_text']);
+  assert.ok(!JSON.stringify([heard, seen]).includes(env.XAI_API_KEY));
+
+  const saved = { ...verdict, issues: [], can_export_publish: true, evidence_scope: 'FULL_AUDIOVISUAL_MODEL_REVIEW', response_id: seen.body.response_id, artifact_sha256: 'a'.repeat(64) };
+  assert.equal(hasPassingStudioAvQa({ ...saved, model: seen.body.model }), true);
+  for (const model of ['grok-4', 'grok-imagine-video', 'grok-4.7-evil', '']) assert.equal(hasPassingStudioAvQa({ ...saved, model }), false, model);
+
+  speechStatus = 503;
+  assert.equal((await post(listen)).body.error, 'GROK_HTTP_503');
+  assert.equal(d1.sql.prepare("SELECT actual_usd FROM omega_emergency_spend_ledger WHERE cost_source='HTTP_503'").get().actual_usd, 0);
+  d1.sql.exec("UPDATE omega_emergency_spend_ledger SET actual_usd = 0.999 WHERE id = 'S-0'");
+  assert.equal((await post(look)).body.error, 'EMERGENCY_DAILY_CAP_REACHED');
+  d1.sql.exec("UPDATE omega_control_state SET kill_switch_active = 1 WHERE id = 'global'");
+  assert.equal((await post(listen)).body.error, 'OMEGA_KILL_SWITCH_OR_DISABLED');
 });
