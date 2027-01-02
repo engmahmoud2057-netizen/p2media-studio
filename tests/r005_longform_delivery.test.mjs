@@ -478,6 +478,9 @@ test('The Founder asks for today’s long episode again: a new run from the coun
   if (second.episode_id) assert.notEqual(second.episode_id, first.episode_id);
   else assert.ok(second.status, JSON.stringify(second));
 
+  h.sql.prepare("UPDATE omega_idempotency_keys SET response_json = ? WHERE idempotency_key = ?").run(JSON.stringify({ notes: ['قديم', 'الأفكار قريبة من حلقة أمس'] }), `${h.key(h.today)}:r1`);
+  assert.equal((await readLongformRunState(h.DB, { channelId: CHANNEL, day: h.today })).last_note, 'الأفكار قريبة من حلقة أمس', 'the reason of the last rejection is readable');
+
   // An episode already on YouTube is left exactly as it is.
   h.sql.prepare("UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ? WHERE idempotency_key = ?").run(JSON.stringify({ episode_id: 'L1' }), `${h.key(h.today)}:r1`);
   h.addEpisode('L1', h.today, { format: 'long' });
