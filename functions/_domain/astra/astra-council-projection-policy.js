@@ -6,6 +6,7 @@
  */
 
 import { buildKnownSelfViewerAnonIds, computeStayedToWatchPct } from '../analytics/audience-policies.js';
+import { DEFAULT_EMERGENCY_DAILY_CAP_USD } from '../provider/emergency-spend-policy.js';
 
 const SECRET_PATTERN = /AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_-]{15,}|1\/\/[0-9A-Za-z_-]{20,}|GOCSPX-[0-9A-Za-z_-]{10,}|ghp_[0-9A-Za-z]{20,}|hf_[0-9A-Za-z]{20,}|sk-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api_key|client_secret|refresh_token|access_token|password)\s*[:=]\s*\S+/i;
 
@@ -421,7 +422,7 @@ export function buildAstraRecentEpisodes(rows = []) {
 /**
  * Builds the non-sensitive Provider Health & Daily Emergency Budget bar.
  */
-export function buildAstraProviderHealth({ healthRows = [], emergencySpend = null, emergencyCapUsd = 0.20 } = {}) {
+export function buildAstraProviderHealth({ healthRows = [], emergencySpend = null, emergencyCapUsd = DEFAULT_EMERGENCY_DAILY_CAP_USD } = {}) {
   const list = Array.isArray(healthRows) ? healthRows : [];
   if (!list.length && !emergencySpend) return null;
   const byProvider = Object.fromEntries(list.map((r) => [String(r?.provider || ''), r]));
@@ -435,7 +436,7 @@ export function buildAstraProviderHealth({ healthRows = [], emergencySpend = nul
     return { label: 'توقف مؤقت', tone: 'warn' };
   };
   const spent = safeNum(emergencySpend?.used_usd);
-  const cap = safeNum(emergencyCapUsd) ?? 0.20;
+  const cap = safeNum(emergencyCapUsd) ?? DEFAULT_EMERGENCY_DAILY_CAP_USD;
   return {
     sandbase: mapStatus(sb),
     gemini: mapStatus(gem),

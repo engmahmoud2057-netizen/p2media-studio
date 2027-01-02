@@ -308,13 +308,16 @@ export function computePaidProbeTimeoutMs(liveCtx, {
   baseCapMs = 22000,
   nonStrictCapMs = 14000,
   reserveForBackupMs = 24000,
+  minProbeMs = 10000,
+  minBackupMs = reserveForBackupMs + 2000 - minProbeMs,
 } = {}) {
   if (!hasBackupGemini) return null;
   const desiredCap = strictStrongOnly ? baseCapMs : nonStrictCapMs;
   if (!liveCtx || !Number.isFinite(liveCtx.start)) return desiredCap;
   const remMs = 104000 - (Date.now() - liveCtx.start);
-  if (remMs < (reserveForBackupMs + 2000)) return 0;
-  return Math.min(desiredCap, Math.max(10000, remMs - reserveForBackupMs));
+  // Either the paid call gets a window it can finish in, or it is not dispatched: a cut call still reserves its cost.
+  if (remMs < minProbeMs + minBackupMs) return 0;
+  return Math.min(desiredCap, Math.max(minProbeMs, remMs - reserveForBackupMs));
 }
 
 export const PRIVATE_TELEGRAM_CAPABILITIES = Object.freeze([

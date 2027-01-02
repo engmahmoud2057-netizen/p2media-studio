@@ -9,7 +9,7 @@ import {
 } from './_domain/astra/astra-council-projection-policy.js';
 
 // Optional read projection. No bootstrap, no raw prompts, private notes or task artifacts.
-export async function astraRead(db, channel, latestEpisode) {
+export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd } = {}) {
   const id = channel.id;
   const rows = async (sql, ...args) => {
     try {
@@ -160,6 +160,7 @@ export async function astraRead(db, channel, latestEpisode) {
   const health = buildAstraProviderHealth({
     healthRows: healthRows || [],
     emergencySpend: emergencySpendRow,
+    emergencyCapUsd,
   });
   const synapseStatusCounts = Object.fromEntries(
     (synapseStatusRows || []).map((r) => [String(r?.status || '').toUpperCase(), Number(r?.cnt || 0)])

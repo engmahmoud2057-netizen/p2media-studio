@@ -670,7 +670,7 @@ async function executePublicNumericTask(db, env = {}, {
       ? '\nCRITICAL SCHEMA REQUIREMENT: Return raw JSON object ONLY (no extra keys, no URLs). Every string field (meeting_summary_ar, limitation_ar, pre_release_check_ar, and inside today_primary_slot & today_secondary_slot: topic_ar, hook_ar, why_chosen_ar, next_action_ar, acceptance_metric_ar, publish_time_rationale_ar) MUST be 3 to 14 Arabic words (8..200 chars, STRICTLY <= 16 words!), owner_role_id MUST be a valid AGT-01..AGT-16 ID, decision MUST be APPROVE_SLOT, and primary topic_ar/next_action_ar MUST differ from secondary.'
       : '';
     let other = null;
-    // Founder-mandated ordering: SandBase DeepSeek V4.1 Paid (~$0.002-$0.004, hard $0.20/day cap)
+    // Founder-mandated ordering: SandBase DeepSeek V4.1 Paid (~$0.002-$0.004, under the Founder daily D1 cap)
     // ALWAYS runs BEFORE Cloudflare Workers AI (gpt-oss-120b) on BOTH Morning Council & Live Workday
     // when SandBase :free + Gemini fail. Workers AI stays strictly LAST resort.
     const tryPaidCouncilOrWorkday = async () => {

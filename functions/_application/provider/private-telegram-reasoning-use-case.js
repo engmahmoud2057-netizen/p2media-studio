@@ -218,7 +218,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
   // Founder-approved ladder (Production Telegram):
   //   1. SandBase DeepSeek :free ($0.00, 2,000/day Silver)
   //   2. Gemini 3.8 -> 3.7 -> 3.6 ($0.00, soft reserve protecting Voice TTS & Vision QA)
-  //   3. SandBase Paid Emergency ($0.10/day hard D1 fuse) — BEFORE Workers AI!
+  //   3. SandBase Paid Emergency (Founder daily D1 cap) — BEFORE Workers AI!
   //   4. Cloudflare Workers AI gpt-oss-120b ($0.00, protectedNeurons=500) — STRICTLY LAST RESORT!
   const strictStrongPrivate = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
   const hasBackupGeminiPrivate = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());

@@ -188,11 +188,17 @@ async function handleFinalAvQaFallback(env, body) {
   const imageBase64 = String(body.contact_sheet_base64 || '').replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').replace(/\s+/g, '');
   const mimeType = String(body.mime_type || 'image/jpeg').trim();
   const audioBase64 = String(body.audio_wav_base64 || '').replace(/\s+/g, '');
+  const audioMime = body.audio_mime_type === 'audio/mp3' ? 'audio/mp3' : 'audio/wav';
+  // Long videos: only reviewers that can hear the complete narration may return a verdict (DeepSeek routes are image-only).
+  const requiresAudio = body.requires_audio === true;
   const qaPrompt = String(body.qa_prompt || '').trim();
   const channelId = String(body.channel_id || 'tamanina_space').trim();
   const episodeId = String(body.episode_id || 'UNKNOWN').trim();
   if (!imageBase64 || imageBase64.length < 500 || !qaPrompt) {
     return jsonResponse(400, { status: 'FAILURE', error: 'Missing contact_sheet_base64 or qa_prompt' });
+  }
+  if (requiresAudio && !audioBase64) {
+    return jsonResponse(400, { status: 'FAILURE', error: 'Complete audio track required for this video' });
   }
 
   const geminiKeys = [...new Set([
@@ -207,7 +213,7 @@ async function handleFinalAvQaFallback(env, body) {
   for (const gKey of geminiKeys) {
     const parts = [
       { inlineData: { mimeType, data: imageBase64 } },
-      ...(audioBase64 ? [{ inlineData: { mimeType: 'audio/wav', data: audioBase64 } }] : []),
+      ...(audioBase64 ? [{ inlineData: { mimeType: audioMime, data: audioBase64 } }] : []),
       { text: qaPrompt },
     ];
     for (const model of gemModels) {
@@ -263,7 +269,7 @@ async function handleFinalAvQaFallback(env, body) {
 
   // Tier 2A: SandBase Free ($0.00) deepseek/deepseek-v4.1-flash:free (image + audio telemetry prompt)
   const sbKey = String(env?.SANDBASE_API_KEY || '').trim();
-  if (sbKey) {
+  if (sbKey && !requiresAudio) {
     try {
       const sbResp = await globalThis.fetch('https://api.sandbase.ai/v1/chat/completions', {
         method: 'POST',
@@ -308,7 +314,7 @@ async function handleFinalAvQaFallback(env, body) {
     }
   }
 
-  // Tier 2B: SandBase Paid Emergency (hard $0.10/day D1 cap) — google/gemini-3.8-flash (image + WAV audio!) then deepseek/deepseek-v4.1-flash
+  // Tier 2B: SandBase Paid Emergency (Founder daily D1 cap) — google/gemini-3.8-flash (image + WAV audio!) then deepseek/deepseek-v4.1-flash
   if (env?.DB && isEmergencyPaidEnabled(env, { capability: 'studio_final_av_qa', channelId })) {
     const paidPlans = [
       ...(audioBase64 ? [{
@@ -316,16 +322,16 @@ async function handleFinalAvQaFallback(env, body) {
         content: [
           { type: 'text', text: qaPrompt },
           { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
-          { type: 'input_audio', input_audio: { data: audioBase64, format: 'wav' } },
+          { type: 'input_audio', input_audio: { data: audioBase64, format: audioMime.split('/')[1] } },
         ],
       }] : []),
-      {
+      ...(!requiresAudio ? [{
         model: 'deepseek/deepseek-v4.1-flash',
         content: [
           { type: 'text', text: qaPrompt },
           { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
         ],
-      },
+      }] : []),
     ];
     for (const plan of paidPlans) {
       const emg = await callEmergencyPaidSandBase(env.DB, env, {

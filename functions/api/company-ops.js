@@ -100,8 +100,22 @@ export async function onRequest({ request, env: rawEnv }) {
       qaRemediationSweepFn: runQaAutoRemediationSweep,
       fastTrackRescueFn: releaseFastTrackZeroOutputEpisode,
       replenishReserveFn: replenishEvergreenReserveEpisode,
+      releaseLanesDispatched: body?.release_lanes_dispatched === true,
     });
     return jsonResponse(res.ok ? 200 : 503, res);
+  }
+
+  if (action === 'production_release_lane') {
+    const { releaseFastTrackZeroOutputEpisode } = await import('./episodes.js');
+    const { runProductionReleaseLane } = await import('../_application/institution/production-release-lane-use-case.js');
+    const res = await runProductionReleaseLane(env, {
+      lane: String(body?.lane || ''),
+      channelId: String(body?.channel_id || 'tamanina_space'),
+      releaseWorkdayFn: releaseEpisodesFromCompletedWorkday,
+      conveneMeetingFn: conveneChannelExecutiveMeeting,
+      fastTrackRescueFn: releaseFastTrackZeroOutputEpisode,
+    });
+    return jsonResponse(res.ok ? 200 : res.status === 'UNKNOWN_RELEASE_LANE' ? 400 : 503, res);
   }
 
   if (action === 'founder_exception_workday_release') {
