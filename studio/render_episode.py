@@ -1566,6 +1566,29 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         wavs.append(wv_pad)
         durs.append(d)
         chunks_list.append(build_caption_chunks(clean_cap, d, wav_path=wv_pad))
+        # Mix AGT-06 Halal natural ambience & momentary foley/transition SFX AFTER caption alignment (zero music!)
+        z_amb = str(sc.get("ambient_sound") or script.get("ambient_sound") or "").strip()
+        z_cue = str(sc.get("foley_cue") or sc.get("transition_sfx") or sc.get("sfx") or "").strip()
+        z_snd_q = str(sc.get("sound_query_en") or "").strip()
+        if z_amb or z_cue or z_snd_q:
+            try:
+                z_res = mix_halal_soundscape_under_voice_wav(
+                    wv_pad,
+                    ambient_sound=z_amb,
+                    foley_cue=z_cue,
+                    sound_query_en=z_snd_q,
+                    duration_sec=d,
+                    work_dir=work,
+                    ambient_gain_db=float(sc.get("ambient_volume_db")) if isinstance(sc.get("ambient_volume_db"), (int, float)) else -24.0,
+                    sfx_gain_db=float(sc.get("sfx_volume_db")) if isinstance(sc.get("sfx_volume_db"), (int, float)) else -15.5,
+                    sfx_at_sec=float(sc.get("sfx_at_sec")) if isinstance(sc.get("sfx_at_sec"), (int, float)) else 0.02,
+                    seed=131 + idx * 19,
+                    allow_cc0_fetch=bool(z_snd_q),
+                )
+                if z_res.get("applied"):
+                    print(f"[AGT-06 HALAL FOLEY] Character scene {idx+1}: amb='{z_res.get('ambient')}' cue='{z_res.get('foley_cue')}'")
+            except Exception as z_foley_err:
+                print(f"[WARN] Character scene {idx+1} foley skipped (non-fatal): {z_foley_err}")
 
     # Concatenate padded character voices into one crisp continuous track (exact 1:1 sync with scene durations!)
     concat_txt = work / "audio_concat.txt"
@@ -3446,6 +3469,7 @@ try:
     from studio.halal_foley_engine import (
         SUPPORTED_HALAL_AMBIENT_SOUNDS,
         SUPPORTED_HALAL_FOLEY_CUES,
+        extract_chapter_subshot_foley_cues,
         mix_halal_soundscape_under_voice_wav,
         normalize_halal_ambient_sound,
         normalize_halal_foley_cue,
@@ -3455,6 +3479,7 @@ except ImportError:
     from halal_foley_engine import (
         SUPPORTED_HALAL_AMBIENT_SOUNDS,
         SUPPORTED_HALAL_FOLEY_CUES,
+        extract_chapter_subshot_foley_cues,
         mix_halal_soundscape_under_voice_wav,
         normalize_halal_ambient_sound,
         normalize_halal_foley_cue,
@@ -4145,20 +4170,22 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             scene_caption_phrases = _split_caps(line, dur_s, max_words=6, word_spans=_w_spans, speech_span=_s_span)
             if _w_spans:
                 print(f"[WHISPER PHRASE SYNC] Scene {idx+1}: {len(scene_caption_phrases)} voice-locked RTL phrases ({len(_w_spans)} words)")
-            # AGT-06 Halal Stereo Soundscape, Momentary Foley & Sidechain Voice Ducking (ZERO music, AFTER Whisper alignment!)
+            # AGT-06 Halal Stereo Soundscape, Multi-Shot/Long-Form Foley Cues & Sidechain Voice Ducking (ZERO music, AFTER Whisper alignment!)
             raw_amb = str(s.get("ambient_sound") or sc.get("ambient_sound") or "").strip()
             raw_cue = str(s.get("foley_cue") or s.get("transition_sfx") or s.get("sfx") or "").strip()
             raw_snd_q = str(s.get("sound_query_en") or "").strip()
             raw_amb_db = s.get("ambient_volume_db") if isinstance(s.get("ambient_volume_db"), (int, float)) else -23.5
             raw_sfx_db = s.get("sfx_volume_db") if isinstance(s.get("sfx_volume_db"), (int, float)) else -15.5
             raw_sfx_at = s.get("sfx_at_sec") if isinstance(s.get("sfx_at_sec"), (int, float)) else 0.02
-            if raw_amb or raw_cue or raw_snd_q:
+            sub_cues = extract_chapter_subshot_foley_cues(s, dur_s, default_sfx_gain_db=float(raw_sfx_db))
+            if raw_amb or raw_cue or raw_snd_q or sub_cues:
                 try:
                     snd_res = mix_halal_soundscape_under_voice_wav(
                         wav_p,
                         ambient_sound=raw_amb,
                         foley_cue=raw_cue,
                         sound_query_en=raw_snd_q,
+                        extra_foley_cues=sub_cues,
                         duration_sec=dur_s,
                         work_dir=work,
                         ambient_gain_db=float(raw_amb_db),
@@ -4170,7 +4197,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     if snd_res.get("applied"):
                         print(
                             f"[AGT-06 HALAL FOLEY] Scene {idx+1}: amb='{snd_res.get('ambient')}' "
-                            f"cue='{snd_res.get('foley_cue')}' src='{snd_res.get('source')}' "
+                            f"cues={snd_res.get('cues_applied')} src='{snd_res.get('source')}' "
                             f"ducking={snd_res.get('sidechain_ducking')} (zero music)"
                         )
                 except Exception as amb_err:
@@ -4812,8 +4839,19 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         raise RuntimeError("TAMANINA_NO_SCENES_RENDERED: zero playable scenes produced")
 
     def _concat_segments(segments_list: list[Path], target_mp4: Path) -> float:
+        # Uniform YouTube broadcast loudness mastering (-14 LUFS, -1.5 dBTP, 160k stereo AAC) for BOTH Shorts & Long-Form!
+        # Keeps Quran recitations 100% pure (no harsh EQ), while balancing level differences across chapters/scenes.
+        master_af = "aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-14:TP=-1.5:LRA=11"
         if len(segments_list) == 1:
-            shutil.copy2(segments_list[0], target_mp4)
+            run_cmd([
+                "ffmpeg", "-y",
+                "-i", str(segments_list[0]),
+                "-c:v", "copy",
+                "-af", master_af,
+                "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+                "-movflags", "+faststart",
+                str(target_mp4),
+            ])
         else:
             concat_vid = work / "tam_scenes.txt"
             concat_vid.write_text("\n".join(f"file '{p.resolve()}'" for p in segments_list), encoding="utf-8")
@@ -4821,7 +4859,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "ffmpeg", "-y",
                 "-f", "concat", "-safe", "0", "-i", str(concat_vid),
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-r", "24", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                "-af", master_af,
+                "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
                 "-movflags", "+faststart",
                 str(target_mp4),
             ])

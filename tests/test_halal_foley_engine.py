@@ -20,6 +20,7 @@ from studio.halal_foley_engine import (
     SUPPORTED_HALAL_FOLEY_CUES,
     _compute_sidechain_duck_curve,
     contains_forbidden_music_token,
+    extract_chapter_subshot_foley_cues,
     infer_halal_ambient_from_description,
     is_audio_free_of_musical_tones,
     mix_halal_soundscape_under_voice_wav,
@@ -199,6 +200,59 @@ class TestHalalFoleyEngine(unittest.TestCase):
             w_out = synthesize_halal_natural_ambience_wav("night_crickets", 1.4, td_p / "crickets.wav", seed=3)
             self.assertIsNotNone(w_out)
             self.assertTrue(w_out.exists() and w_out.stat().st_size > 20_000)
+
+    def test_longform_subshot_and_timeline_foley_cues_and_zozo_pop_alias(self) -> None:
+        # Zozo / character-episode safe non-musical aliases
+        self.assertEqual(normalize_halal_foley_cue("pop"), "water_drop")
+        self.assertEqual(normalize_halal_foley_cue("whoosh"), "air_whoosh")
+
+        # Long-Form multi-shot chapter (60s across 3 sub_shots with proportional scaling + music rejection)
+        chapter = {
+            "sub_shots": [
+                {"shot_type": "cinema_plate", "seconds": 10.0, "foley_cue": "breath_swell"},
+                {"shot_type": "map_duel", "seconds": 20.0, "foley_cue": "paper_flip"},
+                {"shot_type": "cinema_plate", "seconds": 30.0, "foley_cue": "piano_melody"},  # MUST be blocked!
+            ],
+            "foley_cues": [
+                {"cue": "air_whoosh", "at_sec": 30.0, "gain_db": -16.0},
+            ],
+        }
+        cues = extract_chapter_subshot_foley_cues(chapter, chapter_duration_sec=60.0)
+        names = [c[0] for c in cues]
+        self.assertIn("breath_swell", names)
+        self.assertIn("paper_flip", names)
+        self.assertIn("air_whoosh", names)
+        self.assertEqual(len(cues), 3, "Music sub_shot cue must be rejected fail-closed")
+        # Shot 2 starts at exact 10.0s boundary
+        paper_at = next(at for nm, at, _ in cues if nm == "paper_flip")
+        self.assertAlmostEqual(paper_at, 10.0, places=2)
+
+        # Mix multiple timed cues into a 4.0s chapter WAV
+        sr = 24000
+        dur = 4.0
+        n = int(sr * dur)
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            ch_wav = td_p / "long_chapter.wav"
+            zeros = np.zeros((n, 2), dtype=np.int16).tobytes()
+            with wave.open(str(ch_wav), "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(zeros)
+            res = mix_halal_soundscape_under_voice_wav(
+                ch_wav,
+                ambient_sound="desert_breeze",
+                foley_cue="breath_swell",
+                extra_foley_cues=[("paper_flip", 1.5, -15.0), ("air_whoosh", 3.0, -16.0)],
+                duration_sec=dur,
+                work_dir=td_p,
+                seed=21,
+                allow_cc0_fetch=False,
+            )
+            self.assertTrue(res["applied"])
+            self.assertEqual(res["ambient"], "desert_breeze")
+            self.assertEqual(res["cues_applied"], ["breath_swell", "paper_flip", "air_whoosh"])
 
 
 if __name__ == "__main__":

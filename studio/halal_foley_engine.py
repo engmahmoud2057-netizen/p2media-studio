@@ -192,6 +192,9 @@ _FOLEY_CUE_ALIASES = {
     "droplet": "water_drop",
     "drip": "water_drop",
     "raindrop": "water_drop",
+    "pop": "water_drop",
+    "bubble_pop": "water_drop",
+    "soft_pop": "water_drop",
     "step": "footstep_step",
     "footstep": "footstep_step",
     "footsteps": "footstep_step",
@@ -1173,12 +1176,64 @@ def _loop_or_trim_stereo(arr, target_n: int, sample_rate: int):
     return out
 
 
+def extract_chapter_subshot_foley_cues(
+    scene: dict[str, Any],
+    chapter_duration_sec: float,
+    *,
+    default_sfx_gain_db: float = -15.5,
+) -> list[tuple[str, float, float]]:
+    """Extracts timed mid-chapter Halal foley cues from Long-Form `sub_shots` transitions and/or
+    explicit `foley_cues` timelines (`[{cue, at_sec, gain_db}]`), scaled identically to Athar's
+    shot timing so visual cuts and sound transitions lock 1:1 (ZERO music, fail-closed)."""
+    out: list[tuple[str, float, float]] = []
+    if not isinstance(scene, dict):
+        return out
+    dur = max(1.0, float(chapter_duration_sec or 4.0))
+
+    # 1) Explicit employee timeline `foley_cues: [{cue, at_sec, gain_db}]`
+    raw_list = scene.get("foley_cues")
+    if isinstance(raw_list, list):
+        for item in raw_list[:12]:
+            if not isinstance(item, dict):
+                continue
+            canon = normalize_halal_foley_cue(item.get("cue") or item.get("foley_cue") or item.get("sfx"))
+            if canon == "none":
+                continue
+            at_s = max(0.0, min(dur - 0.12, float(item.get("at_sec") or 0.0)))
+            g_db = float(item.get("gain_db")) if isinstance(item.get("gain_db"), (int, float)) else default_sfx_gain_db
+            out.append((canon, at_s, g_db))
+
+    # 2) Long-Form multi-shot transitions (`sub_shots[*].foley_cue` / `transition_sfx`)
+    subs = scene.get("sub_shots")
+    if isinstance(subs, list) and len(subs) >= 2:
+        per_shot = dur / float(len(subs))
+        raw_secs = [
+            max(0.8, float(sh.get("seconds") or per_shot)) if isinstance(sh, dict) else max(0.8, per_shot)
+            for sh in subs[:8]
+        ]
+        raw_sum = max(0.8, sum(raw_secs))
+        scale = dur / raw_sum
+        clock = 0.0
+        for idx, sh in enumerate(subs[:8]):
+            if isinstance(sh, dict):
+                raw_c = sh.get("foley_cue") or sh.get("transition_sfx") or sh.get("sfx") or ""
+                canon = normalize_halal_foley_cue(raw_c)
+                if canon != "none":
+                    at_s = 0.02 if idx == 0 else max(0.05, min(dur - 0.15, clock))
+                    g_db = float(sh.get("sfx_volume_db")) if isinstance(sh.get("sfx_volume_db"), (int, float)) else default_sfx_gain_db
+                    out.append((canon, at_s, g_db))
+            clock += raw_secs[idx] * scale
+
+    return out
+
+
 def mix_halal_soundscape_under_voice_wav(
     voice_wav: Path,
     *,
     ambient_sound: str = "",
     foley_cue: str = "",
     sound_query_en: str = "",
+    extra_foley_cues: list[tuple[str, float, float]] | None = None,
     duration_sec: float = 4.0,
     work_dir: Path,
     ambient_gain_db: float = -23.5,
@@ -1188,25 +1243,41 @@ def mix_halal_soundscape_under_voice_wav(
     allow_cc0_fetch: bool = False,
 ) -> dict[str, Any]:
     """Mixes Stereo Halal natural ambience (with broadcast sidechain voice ducking!) and/or momentary
-    natural foley/transition SFX into `voice_wav` in-place. 100% ZERO music fail-closed.
-    MUST run AFTER Faster-Whisper alignment so speech timestamps stay untouched."""
+    natural foley/transition SFX (including Long-Form multi-shot `extra_foley_cues`) into `voice_wav` in-place.
+    100% ZERO music fail-closed. MUST run AFTER Faster-Whisper alignment so speech timestamps stay untouched."""
     import numpy as np
 
     voice_wav = Path(voice_wav)
     if not voice_wav.exists():
-        return {"applied": False, "ambient": "none", "foley_cue": "none", "source": "missing_voice"}
+        return {"applied": False, "ambient": "none", "foley_cue": "none", "cues_applied": [], "source": "missing_voice"}
 
     # Fail-closed music check across ALL employee inputs
     safe_amb = normalize_halal_ambient_sound(ambient_sound)
     safe_cue = normalize_halal_foley_cue(foley_cue)
     safe_query = "" if contains_forbidden_music_token(sound_query_en) else str(sound_query_en or "").strip()
 
+    # Collect primary + extra timed cues (deduplicated at near-identical timestamps)
+    scheduled_cues: list[tuple[str, float, float]] = []
+    if safe_cue != "none":
+        scheduled_cues.append((safe_cue, max(0.0, float(sfx_at_sec)), float(sfx_gain_db)))
+    for item in (extra_foley_cues or [])[:12]:
+        if not isinstance(item, (tuple, list)) or len(item) < 2:
+            continue
+        c_norm = normalize_halal_foley_cue(item[0])
+        if c_norm == "none":
+            continue
+        at_s = max(0.0, float(item[1]))
+        g_db = float(item[2]) if len(item) >= 3 and isinstance(item[2], (int, float)) else float(sfx_gain_db)
+        if any(sc == c_norm and abs(sat - at_s) < 0.08 for sc, sat, _ in scheduled_cues):
+            continue
+        scheduled_cues.append((c_norm, at_s, g_db))
+
     # If employee gave free sound_query_en without explicit ambient_sound, infer fallback too
     if safe_amb == "none" and safe_query:
         safe_amb = infer_halal_ambient_from_description(safe_query)
 
-    if safe_amb == "none" and safe_cue == "none" and not safe_query:
-        return {"applied": False, "ambient": "none", "foley_cue": "none", "source": "intentional_silence"}
+    if safe_amb == "none" and not scheduled_cues and not safe_query:
+        return {"applied": False, "ambient": "none", "foley_cue": "none", "cues_applied": [], "source": "intentional_silence"}
 
     with wave.open(str(voice_wav), "rb") as vf:
         n_ch = vf.getnchannels()
@@ -1215,7 +1286,7 @@ def mix_halal_soundscape_under_voice_wav(
         n_frames = vf.getnframes()
         raw_v = vf.readframes(n_frames)
     if sw != 2 or n_ch not in (1, 2) or n_frames <= 0:
-        return {"applied": False, "ambient": "none", "foley_cue": "none", "source": "unsupported_wav_fmt"}
+        return {"applied": False, "ambient": "none", "foley_cue": "none", "cues_applied": [], "source": "unsupported_wav_fmt"}
 
     v_pcm = np.frombuffer(raw_v, dtype=np.int16).astype(np.float32) / 32768.0
     v_stereo = np.stack([v_pcm, v_pcm], axis=1) if n_ch == 1 else v_pcm.reshape(-1, 2)
@@ -1236,7 +1307,6 @@ def mix_halal_soundscape_under_voice_wav(
         )
         if cc0_arr is not None:
             bed_arr = _loop_or_trim_stereo(cc0_arr, n_frames, sr)
-            # Normalize CC0 RMS cleanly to match procedural bed loudness
             rms_b = float(np.sqrt(np.mean(bed_arr * bed_arr)) + 1e-8)
             bed_arr = np.clip(bed_arr * (0.24 / max(rms_b, 0.04)), -0.95, 0.95)
             amb_source = str(cc0_meta.get("source") or "wikimedia_cc0_verified")
@@ -1255,21 +1325,22 @@ def mix_halal_soundscape_under_voice_wav(
         duck_curve = _compute_sidechain_duck_curve(v_stereo, sr, duck_db=-4.5)
         mixed += bed_arr * amb_lin * duck_curve
 
-    # 2) Momentary Cinematic Foley / Transition SFX Cue
-    cue_applied = "none"
-    if safe_cue != "none":
-        cue_arr = synthesize_halal_foley_cue_stereo(safe_cue, sample_rate=sr, seed=seed + 31)
+    # 2) Momentary Cinematic Foley / Transition SFX Cues (primary + Long-Form sub_shots transitions!)
+    cues_applied: list[str] = []
+    for ci, (cue_name, at_s, g_db) in enumerate(scheduled_cues):
+        cue_arr = synthesize_halal_foley_cue_stereo(cue_name, sample_rate=sr, seed=seed + 31 + ci * 19)
         if cue_arr is not None:
-            clamped_sfx_db = max(-26.0, min(-10.0, float(sfx_gain_db)))
+            clamped_sfx_db = max(-26.0, min(-10.0, float(g_db)))
             sfx_lin = 10.0 ** (clamped_sfx_db / 20.0)
-            start_idx = max(0, min(n_frames - 1, int(round(max(0.0, float(sfx_at_sec)) * sr))))
+            start_idx = max(0, min(n_frames - 1, int(round(max(0.0, float(at_s)) * sr))))
             cnt = min(cue_arr.shape[0], n_frames - start_idx)
             if cnt > 0:
                 mixed[start_idx : start_idx + cnt] += cue_arr[:cnt] * sfx_lin
-                cue_applied = safe_cue
+                cues_applied.append(cue_name)
 
-    if amb_label == "none" and cue_applied == "none":
-        return {"applied": False, "ambient": "none", "foley_cue": "none", "source": "nothing_mixed"}
+    cue_applied = cues_applied[0] if cues_applied else "none"
+    if amb_label == "none" and not cues_applied:
+        return {"applied": False, "ambient": "none", "foley_cue": "none", "cues_applied": [], "source": "nothing_mixed"}
 
     # Soft-knee broadcast peak limiter above 0.92 (ZERO harsh digital clipping!)
     knee = 0.92
@@ -1290,9 +1361,10 @@ def mix_halal_soundscape_under_voice_wav(
             "applied": True,
             "ambient": amb_label,
             "foley_cue": cue_applied,
+            "cues_applied": cues_applied,
             "source": amb_source,
             "sidechain_ducking": bed_arr is not None,
             "ambient_gain_db": round(max(-34.0, min(-18.0, float(ambient_gain_db))), 1) if bed_arr is not None else None,
-            "sfx_gain_db": round(max(-26.0, min(-10.0, float(sfx_gain_db))), 1) if cue_applied != "none" else None,
+            "sfx_gain_db": round(max(-26.0, min(-10.0, float(sfx_gain_db))), 1) if cues_applied else None,
         }
-    return {"applied": False, "ambient": "none", "foley_cue": "none", "source": "write_failed"}
+    return {"applied": False, "ambient": "none", "foley_cue": "none", "cues_applied": [], "source": "write_failed"}

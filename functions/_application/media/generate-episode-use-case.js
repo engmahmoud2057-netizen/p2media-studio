@@ -151,7 +151,7 @@ ${shariaRules}
     "palette": {"bg": "#0B1020", "accent": "#E6C27A", "text": "#F8FAFC"},
     "stock_nature_query": "استعلام إنجليزي سينمائي حر يناسب جو الحلقة",
     "scenes": [
-      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"${isReligiousChannel ? 'الراوي الهادئ' : 'الراوي'}","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr","visual_source":"...","stock_query_en":"...","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"${isReligiousChannel ? 'الراوي الهادئ' : 'الراوي'}","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr","visual_source":"...","camera_motion":"push_in | pull_out | pan_right | pan_left | tilt_up | tilt_down | dramatic_drift | whip_push | orbit_arc | dolly_zoom | handheld_breath | static_clean","ambient_sound":"none | room_tone | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds | night_crickets | quiet_street | courtyard_air | water_stream | tea_cafe_quiet | workshop_craft | footsteps_walk | desert_breeze","foley_cue":"none | air_whoosh | breath_swell | paper_flip | pen_write | tea_pour | water_drop | footstep_step | door_soft | wood_knock | heartbeat_soft | cloth_rustle | match_light","sound_query_en":"","stock_query_en":"...","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
 }`;

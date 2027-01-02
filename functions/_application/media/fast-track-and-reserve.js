@@ -223,7 +223,7 @@ ${fastUnifiedContract.directive_ar}
   "sharia_review": {"passed": true, "notes_ar": "مراجعة الضوابط الشرعية والحشمة وعدم التكرار"},
   "script": {
     "production_engine": "engine_d_hybrid | flux_ai_scenic | engine_c_motion_board",
-    "voice_acting_style_en": "calm warm spiritual reflection",
+    "voice_acting_style_en": "وصف إنجليزي حر لأسلوب الإلقاء والنبرة والسرعة والمشاعر يليق بهذه الحلقة",
     "graphic_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
     "layout_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
     "thumbnail_style": "curiosity_spotlight | editorial_poster | split_contrast_badge | cinematic_minimal_glow",
@@ -238,7 +238,7 @@ ${fastUnifiedContract.directive_ar}
     "text_align": "right | center",
     "stock_nature_query": "...",
     "scenes": [
-      {"scene_role":"hook","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir","visual_source":"flux_ai_scenic | motion_board | stock_footage","flux_prompt_en":"detailed cinematic English prompt when visual_source=flux_ai_scenic","stock_query_en":"...","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+      {"scene_role":"hook","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir","visual_source":"flux_ai_scenic | motion_board | stock_footage","camera_motion":"push_in | pull_out | pan_right | pan_left | tilt_up | tilt_down | dramatic_drift | whip_push | orbit_arc | dolly_zoom | handheld_breath | static_clean","ambient_sound":"none | room_tone | rain | wind | ocean | clock_tick | page_turn | fireplace | dawn_birds | night_crickets | quiet_street | courtyard_air | water_stream | tea_cafe_quiet | workshop_craft | footsteps_walk | desert_breeze","foley_cue":"none | air_whoosh | breath_swell | paper_flip | pen_write | tea_pour | water_drop | footstep_step | door_soft | wood_knock | heartbeat_soft | cloth_rustle | match_light","sound_query_en":"","flux_prompt_en":"detailed cinematic English prompt when visual_source=flux_ai_scenic","stock_query_en":"...","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
 }`;

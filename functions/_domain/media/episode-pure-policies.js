@@ -337,6 +337,7 @@ export function buildRecentVisualVoiceAntiCloneDirective(recentEpisodeRows = [])
     const bgHex = sc.palette && typeof sc.palette === 'object' && !Array.isArray(sc.palette) ? String(sc.palette.bg || '').trim() : '';
     const textHex = String(sc.thumbnail_text_hex || (sc.palette && typeof sc.palette === 'object' && !Array.isArray(sc.palette) ? sc.palette.text : '') || '').trim() || null;
     const bgFamily = classifyPaletteBgFamilyAr(bgHex) || null;
+    const ambSet = [...new Set(scenes.map((s) => String(s?.ambient_sound || '').trim().toLowerCase()).filter((a) => a && a !== 'none'))];
     let prayerPos = null;
     if (scenes.length) {
       const hitIdx = scenes.findIndex((s) => /(?:صل(?:ي|ّي|ِّ|وا)?\s+عل[ىي]|صلى الله عليه|اللهم\s+صل)/u.test(String(s?.voiceover || '')));
@@ -344,16 +345,17 @@ export function buildRecentVisualVoiceAntiCloneDirective(recentEpisodeRows = [])
       else if (hitIdx > 0 && hitIdx < scenes.length - 1) prayerPos = 'middle';
       else if (hitIdx === scenes.length - 1) prayerPos = 'closing';
     }
-    parsed.push({ voice, layout, thumb, font, thumbPos, textHex, bgHex, bgFamily, prayerPos });
+    parsed.push({ voice, layout, thumb, font, thumbPos, textHex, bgHex, bgFamily, prayerPos, ambSet });
   }
   if (!parsed.length) {
-    return { directive_ar: '', last_voice: null, last_layout: null, last_thumb_style: null, last_font: null, last_thumb_pos: null, last_text_hex: null, last_bg_family: null, last_prayer_position: null };
+    return { directive_ar: '', last_voice: null, last_layout: null, last_thumb_style: null, last_font: null, last_thumb_pos: null, last_text_hex: null, last_bg_family: null, last_prayer_position: null, recent_ambients: [] };
   }
   const latest = parsed[0];
   const recentVoices = [...new Set(parsed.map((p) => p.voice).filter(Boolean))];
   const recentThumbs = [...new Set(parsed.map((p) => p.thumb).filter(Boolean))];
   const recentLayouts = [...new Set(parsed.map((p) => p.layout).filter(Boolean))];
   const recentFonts = [...new Set(parsed.map((p) => p.font).filter(Boolean))];
+  const recentAmbients = [...new Set(parsed.flatMap((p) => p.ambSet || []).filter(Boolean))];
   const parts = [];
   if (latest.voice) parts.push(`الصوت الأخير: ${latest.voice}`);
   if (latest.layout) parts.push(`تخطيط الفيديو الأخير: ${latest.layout}`);
@@ -362,11 +364,15 @@ export function buildRecentVisualVoiceAntiCloneDirective(recentEpisodeRows = [])
   if (latest.textHex) parts.push(`لون خط الغلاف الأخير: ${latest.textHex}`);
   if (latest.bgFamily) parts.push(`فصيلة الألوان الأخيرة: ${latest.bgFamily}${latest.bgHex ? ` (${latest.bgHex})` : ''}`);
   if (latest.font) parts.push(`الخط الأخير: ${latest.font}`);
+  if (recentAmbients.length) parts.push(`الأجواء الصوتية الأخيرة: ${recentAmbients.slice(0, 3).join('، ')}`);
   const prayerHint = latest.prayerPos === 'closing'
     ? ' كما أن الحلقة السابقة وضعت الصلاة على النبي ﷺ في الخاتمة — جرّبوا إن ناسَب السياق توظيفها طبيعياً في نقطة التحول بالمنتصف أو البداية لتنويع الإيقاع.'
     : '';
+  const ambientAntiCloneHint = recentAmbients.length
+    ? ` وبخصوص الصوت (فارس AGT-06): نوّع الأجواء والمؤثرات بعيداً عن تكرار (${recentAmbients.slice(0, 3).join('، ')}) واجعل كل مشهد يطابق مكانه الفعلي باستخدام \`ambient_sound\` + \`foley_cue\` + \`sound_query_en\` (أو \`none\` / \`room_tone\` للصمت المؤثر).`
+    : '';
   const directive_ar = parts.length
-    ? `\nبصمة منع الاستنساخ البصري والصوتي لآخر الحلقات (بحريتكم الإبداعية الكاملة): [${parts.join(' | ')}]. لتجنب تكرار نفس الشكل أو نفس موضع النص أو نفس الخط أو نفس اللون الأبيض للخط: اختاروا لهذه الحلقة صوتاً مختلفاً عن (${recentVoices.slice(0, 2).join('، ') || 'السابق'}) وخطاً عربياً مختلفاً عن (${recentFonts.slice(0, 2).join('، ') || 'السابق'})، وغيّروا **لون خط الغلاف والنص** في \`thumbnail_text_hex\` و\`palette.text\` (لا تكرروا الأبيض/العاجي في كل حلقة — جربوا ألوان خطوط عالية التباين تليق بالمشهد مثل الذهبي المشرق \`#F4C95D\` أو العنبري \`#FB923C\` أو الفيروزي المضيء \`#5EEAD4\` أو الأصفر الدافئ \`#FDE047\` أو الفحمي الداكن \`#111827\` على خلفية فاتحة)، وغيّروا موضع عنوان الغلاف (\`thumbnail_text_position\`: top|center|bottom و\`thumbnail_text_align\`: right|center|left) وتخطيط الكابشن وأسلوب الغلاف (أو \`custom_thumbnail_html\`) بحرية تامة.${prayerHint}`
+    ? `\nبصمة منع الاستنساخ البصري والصوتي لآخر الحلقات (بحريتكم الإبداعية الكاملة): [${parts.join(' | ')}]. لتجنب تكرار نفس الشكل أو نفس موضع النص أو نفس الخط أو نفس اللون الأبيض للخط: اختاروا لهذه الحلقة صوتاً مختلفاً عن (${recentVoices.slice(0, 2).join('، ') || 'السابق'}) وخطاً عربياً مختلفاً عن (${recentFonts.slice(0, 2).join('، ') || 'السابق'})، وغيّروا **لون خط الغلاف والنص** في \`thumbnail_text_hex\` و\`palette.text\` (لا تكرروا الأبيض/العاجي في كل حلقة — جربوا ألوان خطوط عالية التباين تليق بالمشهد مثل الذهبي المشرق \`#F4C95D\` أو العنبري \`#FB923C\` أو الفيروزي المضيء \`#5EEAD4\` أو الأصفر الدافئ \`#FDE047\` أو الفحمي الداكن \`#111827\` على خلفية فاتحة)، وغيّروا موضع عنوان الغلاف (\`thumbnail_text_position\`: top|center|bottom و\`thumbnail_text_align\`: right|center|left) وتخطيط الكابشن وأسلوب الغلاف (أو \`custom_thumbnail_html\`) بحرية تامة.${prayerHint}${ambientAntiCloneHint}`
     : '';
   return {
     directive_ar,
@@ -382,6 +388,7 @@ export function buildRecentVisualVoiceAntiCloneDirective(recentEpisodeRows = [])
     recent_layouts: recentLayouts,
     recent_thumbs: recentThumbs,
     recent_fonts: recentFonts,
+    recent_ambients: recentAmbients,
   };
 }
 
@@ -655,6 +662,7 @@ export function buildUnifiedVisualVoiceContractDirective({
       ? [buildDynamicEngineMenuDirective({ channelId, format, channelBible })]
       : []),
     '  4) **صيغة الألوان (`palette`):** اكتب `palette` ككائن JSON صريح `{"bg":"#RRGGBB","accent":"#RRGGBB","text":"#RRGGBB"}`.',
+    '  5) **حرية التصميم الصوتي الحلال (فارس AGT-06 — صفر موسيقى 100%):** الاستوديو يدعم في الشورتس والطويل (وحتى لقطات `sub_shots` داخل الفصل الطويل) بيئة ستيريو `ambient_sound` (17 بيئة واقعية أو `none`/`room_tone`) + مؤثر انتقال/فولي لحظي `foley_cue` (`air_whoosh|breath_swell|paper_flip|pen_write|tea_pour|water_drop|footstep_step|door_soft|wood_knock|heartbeat_soft|cloth_rustle|match_light`) + استعلام تسجيل طبيعي CC0 حر `sound_query_en` مع خفض تلقائي تحت الكلام (Sidechain Ducking) وماسترنج `-14 LUFS`.',
     acousticMenu,
   ].filter(Boolean);
   return {
