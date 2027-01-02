@@ -39,6 +39,14 @@ import {
   extractLongformSagaContinuity,
   assembleLongformSagaDraft,
 } from '../../_domain/media/longform-council-policy.js';
+import {
+  applyTargetedRevision,
+  carryOverLongformProgress,
+  dropSpokenSubtitleCopies,
+  nextRevisionBase,
+  shouldYieldLongformStep,
+} from '../../_domain/media/longform-progress-policy.js';
+import { requestContext } from '../../_studio-transport.js';
 import { loadRecent14DayTopicsAndVerses } from '../../_infrastructure/d1/repetition-repository.js';
 import { hydrateEnvConfig } from '../../_omega-env-config.js';
 import {
@@ -114,6 +122,23 @@ function countArabicWords(text = '') {
   return String(text || '').trim().split(/\s+/).filter(Boolean).length;
 }
 
+function buildTargetedRevisionPrompt({ chRow, missionDirectiveAr, base }) {
+  const { title_ar, hook_ar, description_ar, pinned_comment_ar, script } = base.draft;
+  const chapters = script.scenes.map((scene, i) => ({ chapter: i + 1, ...scene }));
+  return `${IMMUTABLE_HARD_RED_LINES_AR}
+أنتِ نور الكاتبة (AGT-04) مع مالك (AGT-15) في قناة «${chRow.name}». المراجعة رفضت النسخة دي من الحلقة الطويلة، وده تعديل جديد هيتراجع من الأول.
+${missionDirectiveAr}
+أسباب الرفض بالنص (عالجيها كلها):
+- ${base.reasons.join('\n- ')}
+
+الحلقة المرفوضة (اللهجة ${script.dialect || 'egyptian'}، وضع الآيات ${script.verse_mode || 'REFLECTION_ONLY'}):
+${JSON.stringify({ title_ar, hook_ar, description_ar, pinned_comment_ar, chapters })}
+
+رجّعي اللي اتغيّر بس. أي فصل أو حقل مش مذكور هيفضل زي ما هو حرفياً. الفصل المعدّل يفضل من 95 إلى 150 كلمة في \`voiceover\`.
+JSON صالح فقط:
+{"title_ar": "لو اتغيّر", "hook_ar": "لو اتغيّر", "description_ar": "لو اتغيّر", "pinned_comment_ar": "لو اتغيّر", "chapters": [{"chapter": 3, "voiceover": "النص الجديد كامل", "flux_prompt_en": "لو اتغيّرت الصورة"}]}`;
+}
+
 const LONGFORM_POD_CRAFT_SPECS = Object.freeze([
   ['AGT-04', 250],
   ['AGT-05', 270],
@@ -156,6 +181,10 @@ function buildCompactAudiencePsychHintAr(psychBrief) {
   }
   return lines.join('\n');
 }
+
+const REQUEST_CLOCK_MS = 104000;
+const REQUEST_CALL_LIMIT = 40;
+const PROGRESS_KEYS = ['mini_council', 'pitches_checkpoint', 'wave_2a_checkpoint', 'draft_checkpoint', 'revision_base', 'revision_round', 'carried_from'];
 
 const TERMINAL_SHORT_SLOT_STATUSES = new Set(['COMPLETED', 'COMPLETED_REJECTED', 'OUTCOME_UNVERIFIED']);
 
@@ -274,6 +303,8 @@ export async function runMiniLongformCouncil(env, {
   priorNotes = [],
   engineMenuAr = '',
   savedPitchesCheckpoint = null,
+  onFailure = null,
+  beforeCritic = async () => null,
   fetchImpl = null,
 } = {}) {
   const radarBlock = marwanLongformBrief?.brief_ar
@@ -336,6 +367,7 @@ ${siblingBlock}${notesBlock}
       channelId,
       employeeId: 'AGT-01',
       capability: 'longform_mini_council_pitch',
+      onFailure,
       checkpointOnDualFailure: false,
       temperature: 0.78,
       jsonMode: true,
@@ -358,6 +390,8 @@ ${siblingBlock}${notesBlock}
       };
     }
     pitchModelUsed = String(pitchRes.model);
+    const yielded = await beforeCritic({ pitches: norm.pitches, pitch_model: pitchModelUsed });
+    if (yielded) return { ok: false, approved: false, yielded };
   }
 
   // Stage 1B — Independent Adversarial Critique & Binding Veto by Khalid (AGT-14)
@@ -408,6 +442,7 @@ ${JSON.stringify(norm.pitches, null, 2)}
     channelId,
     employeeId: 'AGT-14',
     capability: 'longform_mini_council_khalid_veto',
+    onFailure,
     checkpointOnDualFailure: false,
     temperature: 0.25,
     jsonMode: true,
@@ -480,7 +515,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
     `SELECT status, response_json, updated_at FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'studio_longform_release' LIMIT 1`
   ).bind(releaseKey).first().catch(() => null);
 
-  const prior = extractJsonSafe(existingClaim?.response_json) || {};
+  let prior = extractJsonSafe(existingClaim?.response_json) || {};
   if (existingClaim?.status === 'COMPLETED' && prior.episode_id) {
     return {
       ok: true,
@@ -507,6 +542,15 @@ export async function releaseDailyLongformEpisode(rawEnv, {
   if (Number(prior.retryAt || 0) > Date.now()) {
     return { ok: true, skipped: true, status: 'LONGFORM_BACKOFF_WAIT', retry_at: prior.retryAt };
   }
+  if (!existingClaim) {
+    // An episode the team already approved and started writing continues the next day instead of being thrown away at midnight.
+    const lastDay = await db.prepare(
+      `SELECT idempotency_key, status, response_json, updated_at FROM omega_idempotency_keys
+        WHERE scope = 'studio_longform_release' AND channel_id = ? AND idempotency_key < ?
+        ORDER BY idempotency_key DESC LIMIT 1`
+    ).bind(channelId, releaseKey).first().catch(() => null);
+    prior = carryOverLongformProgress(lastDay, { today: wdDate }) || {};
+  }
   const prevAttempts = Number(prior.attempts || 0);
   const prevRevisions = Number(prior.revision_attempts || 0);
   if (prevRevisions >= MAX_REVISIONS || prevAttempts >= PERSISTENT_TRANSIENT_MAX_ATTEMPTS) {
@@ -524,7 +568,7 @@ export async function releaseDailyLongformEpisode(rawEnv, {
        status = 'IN_PROGRESS',
        updated_at = excluded.updated_at
      WHERE omega_idempotency_keys.status IN ('FAILED_RETRYABLE', 'RETRYABLE_ERROR', 'RETRYABLE_TIMEOUT', 'ABANDONED_STALE_LOCK')
-        OR (omega_idempotency_keys.status = 'IN_PROGRESS' AND datetime(omega_idempotency_keys.updated_at) <= datetime('now', '-15 minutes'))`
+        OR (omega_idempotency_keys.status = 'IN_PROGRESS' AND datetime(omega_idempotency_keys.updated_at) <= datetime('now', '-5 minutes'))`
   ).bind(
     releaseKey,
     channelId,
@@ -538,29 +582,56 @@ export async function releaseDailyLongformEpisode(rawEnv, {
     return { ok: true, skipped: true, status: 'LONGFORM_CLAIM_IN_PROGRESS' };
   }
 
+  const progress = Object.fromEntries(PROGRESS_KEYS.filter((k) => prior[k]).map((k) => [k, prior[k]]));
+  const startedAt = requestContext()?.start;
+  let stepsDone = 0;
+  let providerFailure = null;
+  const onFailure = (info) => { providerFailure = String(info?.error_code || '').slice(0, 80) || null; };
+
+  const storeProgress = async (status, extra = {}) => db.prepare(
+    `UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ?
+      WHERE idempotency_key = ? AND correlation_id = ?`
+  ).bind(
+    status,
+    JSON.stringify({ slot: 'longform_daily', attempts: prevAttempts + 1, revision_attempts: prevRevisions, notes: prior.notes || [], ...progress, ...extra }),
+    new Date().toISOString(), releaseKey, corr,
+  ).run();
+  const checkpoint = async (patch) => {
+    Object.assign(progress, patch);
+    await storeProgress('IN_PROGRESS').catch(() => {});
+  };
+  /** Ends this request between two model calls; the scheduler opens a new one that starts at the saved step. */
+  const yieldIfShort = async () => {
+    const remainingMs = Number.isFinite(startedAt) ? REQUEST_CLOCK_MS - (Date.now() - startedAt) : Infinity;
+    const callsLeft = Number.isFinite(startedAt) ? REQUEST_CALL_LIMIT - requestContext().count : Infinity;
+    if (!shouldYieldLongformStep({ remainingMs, callsLeft, stepsDone })) return null;
+    await storeProgress('RETRYABLE_ERROR', { attempts: prevAttempts, code: 'LONGFORM_STEP_SAVED', retryAt: 0 });
+    return { ok: true, in_progress: true, continue_now: true, slot: 'longform_daily', status: 'LONGFORM_STEP_SAVED' };
+  };
+
   const deferLongform = async (reasonCode, { isContentRevision = false, extraNote = '', statePatch = {} } = {}) => {
     const nextRev = isContentRevision ? (prevRevisions + 1) : prevRevisions;
     const nextAtt = prevAttempts + 1;
     const terminal = nextRev >= MAX_REVISIONS || nextAtt >= PERSISTENT_TRANSIENT_MAX_ATTEMPTS;
-    const payload = {
-      slot: 'longform_daily',
-      attempts: nextAtt,
+    Object.assign(progress, statePatch);
+    await storeProgress(terminal ? 'COMPLETED_REJECTED' : 'RETRYABLE_ERROR', {
       revision_attempts: nextRev,
       code: reasonCode,
-      ...(prior.mini_council ? { mini_council: prior.mini_council } : {}),
-      ...(prior.pitches_checkpoint ? { pitches_checkpoint: prior.pitches_checkpoint } : {}),
-      ...(prior.wave_2a_checkpoint ? { wave_2a_checkpoint: prior.wave_2a_checkpoint } : {}),
-      ...(prior.draft_checkpoint ? { draft_checkpoint: prior.draft_checkpoint } : {}),
-      ...statePatch,
+      ...(providerFailure ? { provider_failure: providerFailure } : {}),
       notes: [...new Set([...(Array.isArray(prior.notes) ? prior.notes.slice(-4) : []), extraNote].filter(Boolean))],
       retryAt: Date.now() + (isContentRevision ? 60000 : 240000),
       ...(terminal ? { error: { terminal: true, code: reasonCode } } : {}),
-    };
-    await db.prepare(
-      `UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ?
-        WHERE idempotency_key = ? AND correlation_id = ?`
-    ).bind(terminal ? 'COMPLETED_REJECTED' : 'RETRYABLE_ERROR', JSON.stringify(payload), new Date().toISOString(), releaseKey, corr).run();
-    return { ok: false, retryable: !terminal, slot: 'longform_daily', status: reasonCode, attempts: nextAtt, revision_attempts: nextRev };
+    });
+    return { ok: false, retryable: !terminal, slot: 'longform_daily', status: reasonCode, attempts: nextAtt, revision_attempts: nextRev, ...(providerFailure ? { provider_failure: providerFailure } : {}) };
+  };
+  /** The rejected draft stays rejected. The writer corrects the named points in a new revision that is reviewed from scratch. */
+  const reviseDraft = async (reasonCode, draft, reasons, extraNote) => {
+    const base = nextRevisionBase(draft, reasons, progress.revision_round);
+    return deferLongform(reasonCode, {
+      isContentRevision: true,
+      extraNote,
+      statePatch: { wave_2a_checkpoint: null, draft_checkpoint: null, revision_base: base, revision_round: base?.round || 0 },
+    });
   };
 
   try {
@@ -711,8 +782,15 @@ export async function releaseDailyLongformEpisode(rawEnv, {
         priorNotes: prior.notes || [],
         engineMenuAr: unifiedContract.directive_ar,
         savedPitchesCheckpoint: prior.pitches_checkpoint || null,
+        onFailure,
+        beforeCritic: async (pitches) => {
+          stepsDone += 1;
+          await checkpoint({ pitches_checkpoint: pitches });
+          return yieldIfShort();
+        },
         fetchImpl,
       });
+      if (mcRes.yielded) return mcRes.yielded;
       if (!mcRes.approved) {
         const isVetoRevision = ['KHALID_LONGFORM_VETO_ALL', 'KHALID_OR_DETERMINISTIC_ALL_REJECTED', 'INSUFFICIENT_DISTINCT_DOCUMENTARY_PITCHES'].includes(mcRes.code);
         const preservePitchesCheckpoint = (mcRes.code === 'KHALID_CRITIQUE_LLM_FAILED' && Array.isArray(mcRes.pitches) && mcRes.pitches.length >= 2)
@@ -739,16 +817,10 @@ export async function releaseDailyLongformEpisode(rawEnv, {
         khalid_model: mcRes.khalid_model,
         longform_signal_ids: mcRes.longform_signal_ids || [],
       };
-      // Persist checkpoint immediately so transient Stage 2/3 errors resume straight from Khalid's winning pitch!
-      await db.prepare(
-        `UPDATE omega_idempotency_keys SET response_json = ?, updated_at = ?
-          WHERE idempotency_key = ? AND correlation_id = ?`
-      ).bind(
-        JSON.stringify({ ...prior, slot: 'longform_daily', attempts: prevAttempts + 1, mini_council: miniCouncil, pitches_checkpoint: null }),
-        new Date().toISOString(),
-        releaseKey,
-        corr,
-      ).run().catch(() => {});
+      stepsDone += 1;
+      await checkpoint({ mini_council: miniCouncil, pitches_checkpoint: null });
+      const paused = await yieldIfShort();
+      if (paused) return paused;
     }
 
     const winningPitch = miniCouncil.winning_pitch;
@@ -802,6 +874,24 @@ export async function releaseDailyLongformEpisode(rawEnv, {
         : '',
     ].filter(Boolean).join('\n');
 
+    // Runs on a fresh draft and on one saved on an earlier day: today's Shorts did not exist when that one was written.
+    const findCollision = (ep, topicAr, verseRef) => {
+      const repCheck = detect14DayMeetingRepetition(
+        { today_primary_slot: { surah_ayah_ref: verseRef, title_ar: ep.title_ar, topic_ar: topicAr } },
+        recentRepWindow,
+      );
+      const sibling = todaySiblings.find((sib) =>
+        detectSameDaySiblingWorldCollision({ title_ar: ep.title_ar, topic_ar: topicAr, hook_ar: ep.hook_ar, script: ep.script }, sib).collided
+      );
+      if (sibling) return `الفكرة تتشابه مع حلقة شورت اليوم («${sibling.title_ar}») — ابتكر موضوعاً وعالماً وثائقياً مختلفاً تماماً.`;
+      return repCheck.repeated ? `تجنب تكرار مواضيع/آيات آخر 14 يوماً (${(repCheck.reasons || []).join(', ')}).` : '';
+    };
+    const dropIdea = (extraNote) => deferLongform('ANTI_REPETITION_BLOCKED', {
+      isContentRevision: true,
+      extraNote,
+      statePatch: { mini_council: null, wave_2a_checkpoint: null, draft_checkpoint: null, revision_base: null, revision_round: 0 },
+    });
+
     let finalEp = null;
     let seoFinal = null;
     let ypp = null;
@@ -815,20 +905,55 @@ export async function releaseDailyLongformEpisode(rawEnv, {
       ypp = prior.draft_checkpoint.ypp;
       totalWords = Number(prior.draft_checkpoint.totalWords || 0);
       genModelUsed = String(prior.draft_checkpoint.genModelUsed || 'checkpoint_resumed');
+      const collision = prior.carried_from ? findCollision(finalEp, finalEp.script.topic_ar, finalEp.script.surah_ayah_ref) : '';
+      if (collision) return await dropIdea(collision);
     } else {
-      const wavePlan = planLongformSagaWaves(winningPitch, lfPolicy);
-      const act1OutlineStr = wavePlan.act1_outlines.map((c, idx) => `${idx + 1}) ${c}`).join(' | ');
-      const act2OutlineStr = wavePlan.act2_outlines.map((c, idx) => `${wavePlan.act1_count + idx + 1}) ${c}`).join(' | ');
+      let draft = null;
+      if (progress.revision_base) {
+        const base = progress.revision_base;
+        const revisionRes = await callGeminiCreator(env, buildTargetedRevisionPrompt({ chRow, missionDirectiveAr, base }), {
+          ...(fetchImpl ? { fetchImpl } : {}),
+          db,
+          channelId,
+          employeeId: 'AGT-04',
+          capability: 'production_workday_episode_release',
+          checkpointOnDualFailure: false,
+          temperature: 0.5,
+          jsonMode: true,
+          thinkingLevel: 'low',
+          maxTokens: 4096,
+          preferredModels: CREATIVE_WRITER_MODELS,
+          forbidGroq: true,
+          onFailure,
+        });
+        const patch = extractJsonSafe(revisionRes?.text);
+        if (!revisionRes?.model || !patch) return await deferLongform('LLM_CALL_FAILED_REVISION');
+        const revised = applyTargetedRevision(base, patch);
+        if (!revised.ok) {
+          return await deferLongform('REVISION_WITHOUT_CHANGES', {
+            isContentRevision: true,
+            extraNote: base.reasons.join(' | '),
+            statePatch: { revision_base: null, revision_round: 0 },
+          });
+        }
+        stepsDone += 1;
+        draft = revised.draft;
+        genModelUsed = revisionRes.model;
+      }
+      if (!draft) {
+        const wavePlan = planLongformSagaWaves(winningPitch, lfPolicy);
+        const act1OutlineStr = wavePlan.act1_outlines.map((c, idx) => `${idx + 1}) ${c}`).join(' | ');
+        const act2OutlineStr = wavePlan.act2_outlines.map((c, idx) => `${wavePlan.act1_count + idx + 1}) ${c}`).join(' | ');
 
-      // Stage 2A (Multi-Wave Saga v2): Packaging + Act I (chapters 1..act1_count) — bounded ~1,800-2,400 output tokens!
-      let wave2a = (prior.wave_2a_checkpoint?.wave2a?.title_ar && Array.isArray(prior.wave_2a_checkpoint?.wave2a?.script?.scenes) && prior.wave_2a_checkpoint.wave2a.script.scenes.length >= 2)
-        ? prior.wave_2a_checkpoint.wave2a
-        : null;
-      let wave2aResumed = Boolean(wave2a);
-      if (wave2a) {
-        genModelUsed = String(prior.wave_2a_checkpoint.genModelUsed || 'wave2a_resumed');
-      } else {
-        const prompt2a = `${IMMUTABLE_HARD_RED_LINES_AR}
+        // Stage 2A (Multi-Wave Saga v2): Packaging + Act I (chapters 1..act1_count) — bounded ~1,800-2,400 output tokens!
+        let wave2a = (prior.wave_2a_checkpoint?.wave2a?.title_ar && Array.isArray(prior.wave_2a_checkpoint?.wave2a?.script?.scenes) && prior.wave_2a_checkpoint.wave2a.script.scenes.length >= 2)
+          ? prior.wave_2a_checkpoint.wave2a
+          : null;
+        let wave2aResumed = Boolean(wave2a);
+        if (wave2a) {
+          genModelUsed = String(prior.wave_2a_checkpoint.genModelUsed || 'wave2a_resumed');
+        } else {
+          const prompt2a = `${IMMUTABLE_HARD_RED_LINES_AR}
 أنت الفريق الإبداعي المتكامل لقناة «${chRow.name}» (${chRow.handle}): نور الكاتبة (AGT-04) + يارا المصممة (AGT-05) + فارس مخرج الصوت (AGT-06) + آدم خبير الـ SEO (AGT-08) + جنى مهندسة المجتمع (AGT-09) + مازن محرر الإيقاع (AGT-12) + مالك المخرج السينمائي (AGT-15) + يوسف عالم النفس السلوكي (AGT-16).
 ${missionDirectiveAr}
 ${miniCouncilMandateBlock}
@@ -847,6 +972,7 @@ ${podCraft.directive_ar}
 1) اكتبي **${wavePlan.act1_count} فصول سردية عميقة في \`scenes\`**؛ كل فصل يمثّل دقيقة تقريباً (**95 إلى 150 كلمة عربية غنية ومشوّقة في \`voiceover\`**).
 2) لكل فصل ضع \`"chapter_title_ar"\` جذاب (2–5 كلمات لبناء فصول يوتيوب \`00:00\` تلقائياً)، ووجّه البصريات بحرية 100% (اختيار حر للمحرك: \`engine_athar_cinema\` بمكونات Omni V3 أو \`engine_d_hybrid\` أو \`stock\` أو \`flux_ai_scenic\` أو \`modern_parallax_canvas\` أو \`engine_c_motion_board\` — بدون أي محرك أو صوت أو لون مفروض!):
    - إن اخترت **«أثَر-أومني V3»** لفصل فمرّر \`"sub_shots"\` (2 لقطات/فصل) وركّب بحرية \`cinema_plate\` / \`map_duel\` / \`force_ratio\` / \`symbols\`؛ وإن اخترت محركاً آخر فمرّر \`stock_query_en\` أو \`flux_prompt_en\` أو \`custom_scene_html\` بحرية.
+   - ترجمة الشاشة بتتكتب تلقائياً من \`voiceover\`، فماتكرريهاش؛ ضيفي \`on_screen_subtitle_ar\` بس لو عايزة نص مختلف عن المنطوق.
 3) التزم بضوابط الشرع والدقة التاريخية: صفر موسيقى (\`music_allowed: false\`)، صفر أحاديث ضعيفة، وفي القصص التاريخية والسيرة التزم بالثابت في المصادر الموثوقة ولا تخترع أعماراً أو تواريخ رقمية غير مؤكدة. في \`REFLECTION_ONLY\` اترك \`surah_ayah_ref: null\` بدون كتابة آيات في \`voiceover\` (أو في \`AYAH_ANCHORED\` اجعل فصل الآية \`is_quran_recitation: true, voiceover: "", reciter_edition: "ar.alafasy"\` برقم \`سورة:آية\` دقيق).
 4) غلاف يوتيوب عريض 16:9 (\`1280x720\`) عالي الـ CTR في \`thumbnail_flux_prompt_en\` + \`thumbnail_hook_ar\` (2–4 كلمات خاطفة) + هاشتاجات بحثية قوية **بدون \`#shorts\`**.
 
@@ -898,66 +1024,53 @@ ${podCraft.directive_ar}
         "foley_cue": "مؤثر انتقال/فولي طبيعي لحظي اختياري (none | air_whoosh | breath_swell | paper_flip | tea_pour | footstep_step | door_soft | wood_knock | water_drop | heartbeat_soft | match_light)",
         "sound_query_en": "اختياري: وصف إنجليزي لصوت طبيعي CC0 خالٍ من الموسيقى",
         "on_screen_title_ar": "عنوان الفصل الأول",
-        "on_screen_subtitle_ar": "مطابق للنص المنطوق",
+        "flux_prompt_en": "الصورة اللي بتخدم معنى الفصل ده بالذات (أو motion_brief_ar لو مشهد موشن)",
+        "stock_query_en": "3 إلى 6 كلمات إنجليزي لنفس الشيء والمكان والوقت",
         "voiceover": "نص سردي غني من 95 إلى 150 كلمة لهذا الفصل..."
       }
     ]
   }
 }`;
 
-        const genRes2a = await callGeminiCreator(env, prompt2a, {
-          ...(fetchImpl ? { fetchImpl } : {}),
-          db,
-          channelId,
-          employeeId: 'AGT-04',
-          capability: 'production_workday_episode_release',
-          checkpointOnDualFailure: false,
-          temperature: 0.72,
-          jsonMode: true,
-          thinkingLevel: 'low',
-          maxTokens: 4096,
-          preferredModels: CREATIVE_WRITER_MODELS,
-          forbidGroq: true,
-        });
+          const genRes2a = await callGeminiCreator(env, prompt2a, {
+            ...(fetchImpl ? { fetchImpl } : {}),
+            db,
+            channelId,
+            employeeId: 'AGT-04',
+            capability: 'production_workday_episode_release',
+            checkpointOnDualFailure: false,
+            temperature: 0.72,
+            jsonMode: true,
+            thinkingLevel: 'low',
+            maxTokens: 4096,
+            preferredModels: CREATIVE_WRITER_MODELS,
+            forbidGroq: true,
+            onFailure,
+          });
 
-        wave2a = extractJsonSafe(genRes2a?.text);
-        if (!genRes2a?.model || !wave2a?.title_ar || !Array.isArray(wave2a?.script?.scenes) || wave2a.script.scenes.length < 2) {
-          return await deferLongform('LLM_CALL_FAILED', { statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: null } });
-        }
-        genModelUsed = genRes2a.model;
-      }
-
-      // Zero-Regression Short-Circuit: if Wave 2A already produced all >=chapters_min chapters cleanly, skip Wave 2B!
-      let draft = null;
-      const minRequiredChapters = Math.max(5, Number(lfPolicy.chapters_min || 6));
-      if (wave2a.script.scenes.length >= minRequiredChapters) {
-        draft = wave2a;
-      } else {
-        // Persist Wave 2A checkpoint immediately so any transient Stage 2B error resumes straight at Wave 2B!
-        const wave2aCheckpoint = { wave2a, genModelUsed };
-        if (!wave2aResumed) {
-          await db.prepare(
-            `UPDATE omega_idempotency_keys SET response_json = ?, updated_at = ?
-              WHERE idempotency_key = ? AND correlation_id = ?`
-          ).bind(
-            JSON.stringify({
-              ...prior,
-              slot: 'longform_daily',
-              attempts: prevAttempts + 1,
-              mini_council: miniCouncil,
-              wave_2a_checkpoint: wave2aCheckpoint,
-            }),
-            new Date().toISOString(),
-            releaseKey,
-            corr,
-          ).run().catch(() => {});
+          wave2a = extractJsonSafe(genRes2a?.text);
+          if (!genRes2a?.model || !wave2a?.title_ar || !Array.isArray(wave2a?.script?.scenes) || wave2a.script.scenes.length < 2) {
+            return await deferLongform('LLM_CALL_FAILED', { statePatch: { wave_2a_checkpoint: null } });
+          }
+          genModelUsed = genRes2a.model;
+          stepsDone += 1;
         }
 
-        const continuity = extractLongformSagaContinuity(wave2a.script.scenes);
-        const lockedVoice = String(wave2a.script?.voice_name || 'Charon').trim();
-        const lockedDialect = String(wave2a.script?.dialect || wave2a.dialect || 'egyptian').trim();
-        const lockedEngine = String(wave2a.script?.production_engine || winningPitch.recommended_engine || lfPolicy.preferred_engine).trim();
-        const prompt2b = `${IMMUTABLE_HARD_RED_LINES_AR}
+        // Zero-Regression Short-Circuit: if Wave 2A already produced all >=chapters_min chapters cleanly, skip Wave 2B!
+        const minRequiredChapters = Math.max(5, Number(lfPolicy.chapters_min || 6));
+        if (wave2a.script.scenes.length >= minRequiredChapters) {
+          draft = wave2a;
+        } else {
+          // Persist Wave 2A checkpoint immediately so any transient Stage 2B error resumes straight at Wave 2B!
+          if (!wave2aResumed) await checkpoint({ wave_2a_checkpoint: { wave2a, genModelUsed } });
+          const paused = await yieldIfShort();
+          if (paused) return paused;
+
+          const continuity = extractLongformSagaContinuity(wave2a.script.scenes);
+          const lockedVoice = String(wave2a.script?.voice_name || 'Charon').trim();
+          const lockedDialect = String(wave2a.script?.dialect || wave2a.dialect || 'egyptian').trim();
+          const lockedEngine = String(wave2a.script?.production_engine || winningPitch.recommended_engine || lfPolicy.preferred_engine).trim();
+          const prompt2b = `${IMMUTABLE_HARD_RED_LINES_AR}
 أنت نور الكاتبة (AGT-04) + مالك المخرج السينمائي (AGT-15) لقناة «${chRow.name}».
 هذه هي **الموجة الثانية والأخيرة (2B)** لاستكمال نفس الحلقة الطويلة بدون أي تكرار للفصول السابقة:
 • العنوان المثبّت: «${wave2a.title_ar}»
@@ -970,7 +1083,7 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
 
 قواعد الموجة الثانية (2B):
 1) اكتبي **${wavePlan.act2_count} فصول سردية عميقة في \`scenes\`**؛ كل فصل **95 إلى 150 كلمة عربية** متصلة عضوياً بما قبله وتُغلق الحلقة بخاتمة مؤثرة غير وعظية (بدون قفز أو تلخيص سريع).
-2) حافظي على نفس الصوت (\`${lockedVoice}\`) ونفس المحرك والأسلوب البصري (ولكل فصل \`chapter_title_ar\` و\`visual_source\` و\`sub_shots\` أو \`flux_prompt_en\`/\`stock_query_en\` بحرية مع الالتزام الكامل بالحشمة: صفر وجوه/رؤوس/حيوانات/موسيقى).
+2) حافظي على نفس الصوت (\`${lockedVoice}\`) ونفس المحرك والأسلوب البصري (ولكل فصل \`chapter_title_ar\` و\`visual_source\` و\`sub_shots\` أو \`flux_prompt_en\`/\`stock_query_en\` بحرية مع الالتزام الكامل بالحشمة: صفر وجوه/رؤوس/حيوانات/موسيقى). ترجمة الشاشة بتتكتب تلقائياً من \`voiceover\`، فماتكرريهاش؛ ضيفي \`on_screen_subtitle_ar\` بس لو عايزة نص مختلف عن المنطوق.
 3) الدقة التاريخية والشرعية: التزمي بالثابت في المصادر الموثوقة ولا تخترعي أعماراً أو تواريخ رقمية غير مؤكدة؛ وفي \`REFLECTION_ONLY\` لا تكتبي آيات داخل \`voiceover\`.
 
 أرجع JSON صالح فقط بهذا الشكل:
@@ -987,38 +1100,41 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
       "foley_cue": "مؤثر فولي طبيعي لحظي اختياري (أو none)",
       "sound_query_en": "",
       "on_screen_title_ar": "عنوان الفصل",
-      "on_screen_subtitle_ar": "مطابق للنص المنطوق",
+      "flux_prompt_en": "الصورة اللي بتخدم معنى الفصل ده بالذات (أو motion_brief_ar لو مشهد موشن)",
+      "stock_query_en": "3 إلى 6 كلمات إنجليزي لنفس الشيء والمكان والوقت",
       "voiceover": "نص سردي غني من 95 إلى 150 كلمة يكمل القصة حتى الخاتمة..."
     }
   ]
 }`;
 
-        const genRes2b = await callGeminiCreator(env, prompt2b, {
-          ...(fetchImpl ? { fetchImpl } : {}),
-          db,
-          channelId,
-          employeeId: 'AGT-04',
-          capability: 'production_workday_episode_release',
-          checkpointOnDualFailure: false,
-          temperature: 0.7,
-          jsonMode: true,
-          thinkingLevel: 'low',
-          maxTokens: 4096,
-          preferredModels: CREATIVE_WRITER_MODELS,
-          forbidGroq: true,
-        });
-
-        const wave2b = extractJsonSafe(genRes2b?.text);
-        const assembled = assembleLongformSagaDraft(wave2a, wave2b, { winningPitch, lfPolicy });
-        if (!genRes2b?.model || !assembled.ok || !assembled.draft) {
-          return await deferLongform('LLM_CALL_FAILED_STAGE_2B', {
-            statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: wave2aCheckpoint },
+          const genRes2b = await callGeminiCreator(env, prompt2b, {
+            ...(fetchImpl ? { fetchImpl } : {}),
+            db,
+            channelId,
+            employeeId: 'AGT-04',
+            capability: 'production_workday_episode_release',
+            checkpointOnDualFailure: false,
+            temperature: 0.7,
+            jsonMode: true,
+            thinkingLevel: 'low',
+            maxTokens: 4096,
+            preferredModels: CREATIVE_WRITER_MODELS,
+            forbidGroq: true,
+            onFailure,
           });
+
+          const wave2b = extractJsonSafe(genRes2b?.text);
+          const assembled = assembleLongformSagaDraft(wave2a, wave2b, { winningPitch, lfPolicy });
+          if (!genRes2b?.model || !assembled.ok || !assembled.draft) {
+            return await deferLongform('LLM_CALL_FAILED_STAGE_2B');
+          }
+          stepsDone += 1;
+          draft = assembled.draft;
+          genModelUsed = genModelUsed === genRes2b.model ? genModelUsed : `${genModelUsed}+${genRes2b.model}`;
         }
-        draft = assembled.draft;
-        genModelUsed = genModelUsed === genRes2b.model ? genModelUsed : `${genModelUsed}+${genRes2b.model}`;
       }
       draft.format = 'long';
+      draft.script.scenes = dropSpokenSubtitleCopies(draft.script.scenes);
 
       // Measure non-recurrence of prior verified lessons on Long-Form first drafts ($0.00, fail-open!)
       await verifyFirstDraftLessonCompliance(db, {
@@ -1035,7 +1151,7 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
         return await deferLongform('LONGFORM_SCRIPT_TOO_SHORT', {
           isContentRevision: true,
           extraNote: `النص الحالي قصير جداً (${scenes.length} فصول، ${totalWords} كلمة فقط) — يجب أن يكون ${lfPolicy.chapters_min}–${lfPolicy.chapters_max} فصول بإجمالي 620–1150 كلمة لتحقيق فيديو وثائقي 5–10 دقائق.`,
-          statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: null, draft_checkpoint: null },
+          statePatch: { wave_2a_checkpoint: null, draft_checkpoint: null, revision_base: null, revision_round: 0 },
         });
       }
 
@@ -1044,43 +1160,23 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
         return await deferLongform('CROSS_CHANNEL_CONTAMINATION_BLOCKED', {
           isContentRevision: true,
           extraNote: 'أزل أي إشارة أو كلمة تخص قناة أخرى.',
-          statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: null, draft_checkpoint: null },
+          statePatch: { wave_2a_checkpoint: null, draft_checkpoint: null, revision_base: null, revision_round: 0 },
         });
       }
       const modesty = detectReligiousModestyViolation(draft, { channelId });
       if (modesty?.blocked) {
-        return await deferLongform('POLICY_RELIGIOUS_MODESTY_GUARD', {
-          isContentRevision: true,
-          extraNote: 'التزم بضابط الحشمة الشرعية الكامل في كل الأوصاف البصرية.',
-          statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: null, draft_checkpoint: null },
-        });
+        const note = `التزم بضابط الحشمة الشرعية الكامل في كل الأوصاف البصرية. الألفاظ المرفوضة: ${(modesty.matched_terms || []).join('، ')}`;
+        return await reviseDraft('POLICY_RELIGIOUS_MODESTY_GUARD', draft, [note], note);
       }
       const checked = await validateDraft(channelId, draft, parseValidSurahAyahRef);
       if (checked.error) {
-        return await deferLongform(checked.error, {
-          isContentRevision: true,
-          extraNote: `اضبط ضابط الآيات بدقة (${checked.error}): إما REFLECTION_ONLY بدون أي آية، أو AYAH_ANCHORED بتلاوة بشرية معتمدة.`,
-          statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: null, draft_checkpoint: null },
-        });
+        const note = `اضبط ضابط الآيات بدقة (${checked.error}): إما REFLECTION_ONLY بدون أي آية، أو AYAH_ANCHORED بتلاوة بشرية معتمدة.`;
+        return await reviseDraft(checked.error, draft, [note], note);
       }
 
       const selectedTopic = String(draft.topic_ar || winningPitch.topic_ar || draft.title_ar).trim();
-      const repCheck = detect14DayMeetingRepetition(
-        { today_primary_slot: { surah_ayah_ref: checked.ref, title_ar: draft.title_ar, topic_ar: selectedTopic } },
-        recentRepWindow,
-      );
-      const siblingCollision = todaySiblings.find((sib) =>
-        detectSameDaySiblingWorldCollision({ title_ar: draft.title_ar, topic_ar: selectedTopic, hook_ar: draft.hook_ar, script: draft.script }, sib).collided
-      );
-      if (repCheck.repeated || siblingCollision) {
-        return await deferLongform('ANTI_REPETITION_BLOCKED', {
-          isContentRevision: true,
-          extraNote: siblingCollision
-            ? `الفكرة تتشابه مع حلقة شورت اليوم («${siblingCollision.title_ar}») — ابتكر موضوعاً وعالماً وثائقياً مختلفاً تماماً.`
-            : `تجنب تكرار مواضيع/آيات آخر 14 يوماً (${(repCheck.reasons || []).join(', ')}).`,
-          statePatch: { mini_council: null, wave_2a_checkpoint: null, draft_checkpoint: null },
-        });
-      }
+      const collision = findCollision(draft, selectedTopic, checked.ref);
+      if (collision) return await dropIdea(collision);
 
       const seoRaw = extractAgt08SeoPackage([], {
         channelId,
@@ -1154,46 +1250,30 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
         ypp = runYppMonetizationAudit({ channel: chRow, episode: { ...finalEp, seo: seoFinal }, recentTitles });
       }
       if (!ypp.can_auto_publish) {
-        return await deferLongform('YPP_GATE_REVISION_REQUIRED', {
-          isContentRevision: true,
-          extraNote: 'تأكد من أصالة العنوان والوصف وخلوهما من أي عبارات مضللة لسياسات YPP.',
-          statePatch: { mini_council: miniCouncil, wave_2a_checkpoint: null, draft_checkpoint: null },
-        });
+        const note = 'تأكد من أصالة العنوان والوصف وخلوهما من أي عبارات مضللة لسياسات YPP.';
+        return await reviseDraft('YPP_GATE_REVISION_REQUIRED', { ...finalEp, topic_ar: selectedTopic, seo: draft.seo }, [note], note);
       }
 
-      // Checkpoint verified Stage 2 draft before Hajar review so transient 503s resume straight at review!
-      await db.prepare(
-        `UPDATE omega_idempotency_keys SET response_json = ?, updated_at = ?
-          WHERE idempotency_key = ? AND correlation_id = ?`
-      ).bind(
-        JSON.stringify({
-          ...prior,
-          slot: 'longform_daily',
-          attempts: prevAttempts + 1,
-          mini_council: miniCouncil,
-          wave_2a_checkpoint: null,
-          draft_checkpoint: { finalEp, seoFinal, ypp, totalWords, genModelUsed },
-        }),
-        new Date().toISOString(),
-        releaseKey,
-        corr,
-      ).run().catch(() => {});
+      // Saved before Hajar's review, so an interrupted review resumes on this exact draft.
+      await checkpoint({ wave_2a_checkpoint: null, revision_base: null, draft_checkpoint: { finalEp, seoFinal, ypp, totalWords, genModelUsed } });
+      const paused = await yieldIfShort();
+      if (paused) return paused;
     }
 
     const hajarReview = await reviewStudioDraft(env, db, channelId, finalEp, [], fetchImpl).catch(() => null);
     if (!hajarReview || hajarReview.error || hajarReview.receipt?.decision !== 'APPROVE') {
-      const items = Array.isArray(hajarReview?.notes) && hajarReview.notes.length
-        ? hajarReview.notes.slice(-3).join(' | ')
-        : 'مراجعة مطلوبة';
-      const isDeferred = Boolean(hajarReview?.unknown || hajarReview?.error === 'AGT07_REVIEW_UNVERIFIED');
-      return await deferLongform(isDeferred ? 'REVIEW_DEFERRED' : (hajarReview?.error || 'AGT07_REVISION_REQUIRED'), {
-        isContentRevision: !isDeferred,
-        extraNote: items,
-        statePatch: {
-          mini_council: miniCouncil,
-          wave_2a_checkpoint: null,
-          draft_checkpoint: isDeferred ? { finalEp, seoFinal, ypp, totalWords, genModelUsed } : null,
-        },
+      const reasons = Array.isArray(hajarReview?.notes) ? hajarReview.notes : [];
+      const extraNote = reasons.length ? reasons.slice(-3).join(' | ') : 'مراجعة مطلوبة';
+      if (!hajarReview || hajarReview.unknown || hajarReview.error === 'AGT07_REVIEW_UNVERIFIED') {
+        return await deferLongform('REVIEW_DEFERRED', { extraNote: hajarReview ? extraNote : '' });
+      }
+      if (hajarReview.error === 'AGT07_REVISION_REQUIRED') {
+        return await reviseDraft(hajarReview.error, { ...finalEp, topic_ar: finalEp.script.topic_ar, seo: seoFinal }, reasons, extraNote);
+      }
+      return await deferLongform(hajarReview.error || 'AGT07_REVISION_REQUIRED', {
+        isContentRevision: true,
+        extraNote,
+        statePatch: { wave_2a_checkpoint: null, draft_checkpoint: null, revision_base: null, revision_round: 0 },
       });
     }
 
@@ -1264,6 +1344,8 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
     finalEp.script.workday_provenance = {
       slot: 'longform_daily',
       workday_date: wdDate,
+      ...(progress.carried_from ? { carried_from: progress.carried_from } : {}),
+      ...(progress.revision_round ? { targeted_revisions: progress.revision_round } : {}),
       generation_model: genModelUsed,
       reviewed_episode_sha256: reviewedSha,
       employee_craft_applied: [...new Set(['AGT-01', 'AGT-02', 'AGT-03', 'AGT-13', 'AGT-14', ...podCraft.applied_ids])],

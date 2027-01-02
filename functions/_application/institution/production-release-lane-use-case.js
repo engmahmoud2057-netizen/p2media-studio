@@ -40,6 +40,7 @@ async function runLongformLane(env, state, { channelId, cairo, fetchImpl }) {
   return {
     status: release?.status || (release?.episode_id ? 'RELEASED' : null),
     produced: Boolean(release?.episode_id),
+    continue_now: release?.continue_now === true,
     daily_longform_release: release,
   };
 }

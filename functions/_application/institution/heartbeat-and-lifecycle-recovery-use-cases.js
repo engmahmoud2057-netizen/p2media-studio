@@ -845,7 +845,9 @@ export async function maybeDispatchLateStudioRender(env, {
   let readyEp = readyShortEp;
   let readyFormat = 'short';
   if (!readyEp?.id && hasFormatCol) {
-    const readyLongEp = await db.prepare(`SELECT id, publish_status FROM creator_episodes
+    const readyLongEp = await db.prepare(`SELECT id, publish_status,
+        CASE WHEN json_valid(script_json) THEN json_extract(script_json, '$.workday_provenance.workday_date') END AS workday_date
+      FROM creator_episodes
       WHERE channel_id = ?
         AND COALESCE(format, 'short') = 'long'
         AND publish_status IN ('rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
@@ -856,7 +858,8 @@ export async function maybeDispatchLateStudioRender(env, {
         ELSE 2
       END ASC, created_at ASC LIMIT 1`).bind(channelId).first().catch(() => null);
     if (readyLongEp?.id) {
-      const shortsGate = await checkDailyShortsCompletedGate(db, channelId, cairo.date);
+      // An episode approved late at night waited for that day's Shorts already; it must not wait for tomorrow's too.
+      const shortsGate = await checkDailyShortsCompletedGate(db, channelId, readyLongEp.workday_date || cairo.date);
       if (!shortsGate.ready) {
         return {
           dispatched: false,

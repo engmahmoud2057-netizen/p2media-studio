@@ -5921,7 +5921,7 @@ def main() -> int:
                             if not isinstance(sc_obj, dict) or sc_obj.get("is_quran_recitation"):
                                 continue
                             vo_exact = str(sc_obj.get("voiceover") or "").strip()
-                            if vo_exact and str(sc_obj.get("on_screen_subtitle_ar") or "").strip() != vo_exact:
+                            if vo_exact and str(sc_obj.get("on_screen_subtitle_ar") or vo_exact).strip() != vo_exact:
                                 sc_obj["on_screen_subtitle_ar"] = vo_exact
                                 rewritten_any = True
                             if vo_exact and sc_obj.get("on_screen_title_ar"):
