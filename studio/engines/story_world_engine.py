@@ -6,6 +6,7 @@ import html
 import io
 import os
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -24,6 +25,8 @@ except ImportError:
 
 NATIVE = Path(__file__).resolve().parents[1] / "story_world" / "native"
 RENDER_SECONDS_PER_SECOND = 150  # one second of film may cost this much machine time before the scene gives up
+SHARES = (2 / 3, 1 / 2, 2 / 5)  # parts of the delivery size a shot may be traced at, best first
+PASSES = 5  # a single frame is traced this many times, a frame inside a shot once
 
 
 def build_renderer() -> Path:
@@ -43,6 +46,21 @@ def build_renderer() -> Path:
                    check=True, capture_output=True, text=True, timeout=300)
     partial.replace(target)
     return target
+
+
+def _pixel_seconds(said: str, width: int, height: int) -> float:
+    """What one pixel of one frame costs inside a shot, from the time the renderer gave for separate frames."""
+    count, spent = re.findall(r"frames (\d+) ([\d.]+)s", said)[-1]
+    return float(spent) / (int(count) * PASSES * width * height)
+
+
+def affordable_size(pixel_seconds: float, width: int, height: int, fps: int) -> tuple[int, int] | None:
+    """The largest size this machine can film within its time, or None when even the smallest would be stopped half way."""
+    for share in SHARES:
+        size = (int(width * share) // 2 * 2, int(height * share) // 2 * 2)
+        if pixel_seconds * size[0] * size[1] * fps <= .8 * RENDER_SECONDS_PER_SECOND:
+            return size
+    return None
 
 
 def write_page(book: dict[str, Any] | None, folder: Path) -> str:
@@ -119,17 +137,27 @@ def preview_story_world(compiled: dict[str, Any], moments: list[float], *, secon
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
         raw = folder / "preview.raw"
-        subprocess.run(_command(compiled, folder, seconds, width, height, 4, fps, str(raw), frames), check=True, capture_output=True, text=True, timeout=timeout)
+        said = subprocess.run(_command(compiled, folder, seconds, width, height, 4, fps, str(raw), frames), check=True, capture_output=True, text=True, timeout=timeout).stderr
         pictures = np.frombuffer(raw.read_bytes(), np.uint8).reshape(len(frames), height, width, 3)
-    return pictures, _measured_faults(pictures)
+    faults = _measured_faults(pictures)
+    if affordable_size(_pixel_seconds(said, width, height), *((1920, 1080) if width > height else (1080, 1920)), fps) is None:
+        faults.append("this place takes longer to film than a shot may have; use fewer copies, fewer leaves on each, or less mist")
+    return pictures, faults
 
 
 def render_story_world(compiled: dict[str, Any], output: Path, *, seconds: float, fps: int = 24, width: int = 1080, height: int = 1920, audio: Path | None = None) -> dict[str, Any]:
-    """Traced at two thirds of the delivery size, then enlarged, straight into the encoder."""
-    started, small = time.perf_counter(), (width * 2 // 3 // 2 * 2, height * 2 // 3 // 2 * 2)
+    """Traced at the largest size this machine has time for, then enlarged, straight into the encoder."""
+    started = time.perf_counter()
     total = int(round(seconds * fps))
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
+        trial = (width // 6 * 2, height // 6 * 2)
+        said = subprocess.run(_command(compiled, folder, seconds, *trial, 4, fps, str(folder / "trial.raw"), [total // 2]), capture_output=True, text=True, timeout=420)
+        if said.returncode:
+            return {"ok": False, "error": f"STORY_WORLD_RENDER_FAILED: renderer {said.returncode} {said.stderr[-300:]}", "render_sec": round(time.perf_counter() - started, 1)}
+        small = affordable_size(_pixel_seconds(said.stderr, *trial), width, height, fps)
+        if small is None:
+            return {"ok": False, "error": "STORY_WORLD_TOO_SLOW_FOR_THIS_MACHINE", "render_sec": round(time.perf_counter() - started, 1)}
         command = _command(compiled, folder, seconds, *small, 4, fps, "-", [])
         sound = ["-i", str(audio), "-c:a", "aac", "-b:a", "192k"] if audio else []
         encoder = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{small[0]}x{small[1]}", "-r", str(fps), "-i", "-", *sound[:2],
@@ -152,7 +180,7 @@ def render_story_world(compiled: dict[str, Any], output: Path, *, seconds: float
     spent = round(time.perf_counter() - started, 1)
     if code or encoded.returncode:
         return {"ok": False, "error": f"STORY_WORLD_RENDER_FAILED: renderer {code} {said} encoder {encoded.stderr[-300:]}", "render_sec": spent}
-    return {"ok": True, "video_path": str(output), "frames": total, "fps": fps, "render_sec": spent, "sec_per_frame": round(spent / total, 2)}
+    return {"ok": True, "video_path": str(output), "frames": total, "fps": fps, "traced_at": list(small), "render_sec": spent, "sec_per_frame": round(spent / total, 2)}
 
 
 def run_story_world_plugin(scene: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:

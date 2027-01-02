@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "studio")]
 
 from studio.engines import story_world_engine as engine  # noqa: E402
 from studio.engines.motion_director_engine import MotionSpecError  # noqa: E402
-from studio.story_world import author  # noqa: E402
+from studio.story_world import author, contest  # noqa: E402
 from studio.story_world.pieces import PIECES  # noqa: E402
 from studio.story_world.scene import GRAMMAR, MATERIALS, compile_story_world, grammar  # noqa: E402
 
@@ -187,6 +188,110 @@ class Authoring(unittest.TestCase):
         self.assertTrue(all(author.NO_LIVING in prompt for prompt, _ in asked))
 
 
+PINE = {"shape": "plant", "height": 6, "radius": .15, "material": "bark", "branching": 1, "branches": 30, "angle": 95, "cone": 1,
+        "leaves": {"kind": "needle", "size": .3, "count": 20, "material": "green"}}
+OPEN = {"sea": None, "air": {"fog": .05, "color": [.6, 1, 1.1]}, "ground": {"land": "mountains", "height": 40, "size": 90, "flat_radius": 20, "material": "snowy"},
+        "materials": {"snowy": {"light": [.3, .3, .3], "pattern": "layers", "size": 6, "top": {"color": [.85, .88, .94], "from": .4}},
+                      "bark": {"light": [.15, .1, .07], "pattern": "grain", "size": .3}, "green": {"light": [.05, .1, .05], "see_through": .4}},
+        "scatter": [{"part": PINE, "count": 60, "area": {"at": [0, -20], "radius": 30}, "gap": 2}], "parts": []}
+
+
+class OpenRecipes(unittest.TestCase):
+    """Whatever the story needs is described, not picked from a closed list."""
+
+    def scene(self, **changes):
+        scene = {**copy.deepcopy(SCENE), **copy.deepcopy(OPEN), **changes}
+        scene.pop("sea") if scene.get("sea") is None else None
+        return scene
+
+    def problems(self, **changes):
+        try:
+            compile_story_world(self.scene(**changes))
+        except MotionSpecError as exc:
+            return " | ".join(exc.problems)
+        return ""
+
+    def test_her_own_surfaces_reach_the_land_and_every_part(self):
+        recipes, land = lines(self.scene(), "recipe"), lines(self.scene(), "dunes")[0]
+        self.assertEqual((3, 40), (len(recipes), land[-2]))
+        self.assertEqual([41, 42], [lines(self.scene(), "plant")[0][0], lines(self.scene(), "plant")[0][15]])
+
+    def test_an_undescribed_surface_says_how_to_add_it(self):
+        self.assertIn("describe it under materials", self.problems(ground={"land": "hills", "height": 2, "material": "lava"}))
+
+    def test_wrong_words_and_numbers_are_named(self):
+        for changes, said in (({"materials": {"x": {"light": [.1, .1, .1], "pattern": "zebra"}}}, "materials.x.pattern"), ({"ground": {"land": "city"}}, "ground.land"),
+                              ({"scatter": [{"part": PINE, "count": 9000, "area": {"radius": 9}}]}, "scatter[0].count"),
+                              ({"scatter": [{"part": PINE, "count": 3500, "area": {"radius": 9}}] * 2}, "7000 copies"),
+                              ({"materials": {"x": {"light": ["1; rm", 0, 0]}}}, "materials.x.light")):
+            self.assertIn(said, self.problems(**changes))
+
+    def test_copies_are_different_individuals(self):
+        self.assertEqual(3, len({plant[-1] for plant in lines(self.scene(), "plant")}))
+
+    def test_the_way_she_wrote_sand_before_still_works(self):
+        old = lines({**SCENE, "sea": None, "dunes": {"height": 3}}, "dunes")[0]
+        self.assertEqual([0.0, MATERIALS["sand"]], [old[8], old[11]])
+
+
+class Contest(unittest.TestCase):
+    PAIR = {"id": "s", "voiceover": TEXT, "place": b"place", "footage": b"footage"}
+
+    def verdict(self, *choices, **options):
+        asked = []
+
+        def ask(prompt, **kwargs):
+            asked.append((prompt, kwargs))
+            choice = choices[len(asked) - 1]
+            return (None, {"ok": False}) if choice is None else ({"moments": [{"id": "s", "choice": choice, "a_shows": "a", "b_shows": "b"}]}, {"model": "fake"})
+
+        return contest.judge([self.PAIR], ask=ask, **options)["s"], asked
+
+    def test_the_order_is_turned_round_and_the_judge_is_told_nothing(self):
+        result, asked = self.verdict("A", "B")
+        self.assertEqual("place", result["winner"])
+        self.assertEqual([[b"place", b"footage"], [b"footage", b"place"]], [k["images"] for _, k in asked])
+        for prompt, kwargs in asked:
+            self.assertNotIn("written_for", kwargs)
+            self.assertNotRegex(prompt.lower(), r"engine|stock|generated|rendered|yara|3d")
+
+    def test_only_an_agreement_decides(self):
+        self.assertEqual(["tie", "footage", "neither", "not_judged"], [self.verdict(*c)[0]["winner"] for c in (("A", "A"), ("B", "A"), ("neither", "neither"), ("A", None))])
+
+    def test_what_was_seen_is_recorded_under_the_right_name(self):
+        first, second = self.verdict("A", "B")[0]["readings"]
+        self.assertEqual(("a", "b"), (first["place_shows"], second["place_shows"]))
+
+    def test_living_beings_rule_reaches_the_judge(self):
+        self.assertEqual([True, False], [author.NO_LIVING in self.verdict("A", "A", forbid_living=f)[1][0][0] for f in (True, False)])
+
+    def test_no_words_to_search_with_means_no_footage(self):
+        self.assertIsNone(contest.find_footage({**STORY, "footage_en": ""}, Path("unused"), channel_id="", size=(36, 64)))
+
+    def test_a_dead_link_moves_to_the_next_clip_and_photos_are_not_footage(self):
+        clips = [mock.Mock(media_type="image", asset_id="photo"), mock.Mock(media_type="video", asset_id="dead"), mock.Mock(media_type="video", asset_id="good")]
+        with mock.patch.object(contest.stock, "select_best_licensed_clip", return_value=(clips[0], clips)), \
+                mock.patch.object(contest.stock, "download_licensed_media_file", side_effect=lambda clip, folder: clip.asset_id), \
+                mock.patch.object(contest, "footage_frames", side_effect=[OSError("dead"), np.zeros((4, 64, 36, 3), np.uint8)]):
+            self.assertIs(clips[2], contest.find_footage({**STORY, "footage_en": "sea rock"}, Path("unused"), channel_id="", size=(36, 64))["clip"])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_a_wide_clip_is_cropped_to_the_tall_frame(self):
+        with tempfile.TemporaryDirectory() as folder:
+            clip = Path(folder) / "c.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:d=3", str(clip)], check=True)
+            self.assertEqual((4, 64, 36, 3), contest.footage_frames(clip, seconds=2, size=(36, 64)).shape)
+
+
+class TimeOnTheMachine(unittest.TestCase):
+    def test_a_slow_machine_films_smaller_and_says_when_it_cannot(self):
+        sizes = [engine.affordable_size(s / (720 * 1280), 1080, 1920, 24) for s in (4, 8, 13, 40)]
+        self.assertEqual([(720, 1280), (540, 960), (432, 768), None], sizes)
+
+    def test_the_cost_of_a_pixel_comes_from_the_renderers_own_clock(self):
+        self.assertAlmostEqual(2.0 / (2 * engine.PASSES * 100), engine._pixel_seconds("x\nframes 2 2.0s\n", 10, 10))
+
+
 @unittest.skipUnless(shutil.which("clang++"), "needs clang++")
 class Filming(unittest.TestCase):
     def test_real_frames_change_and_follow_the_written_scene(self):
@@ -203,6 +308,23 @@ class Filming(unittest.TestCase):
             raw = Path(temp) / "raw"
             subprocess.run(engine._command(compile_story_world(scene), Path(temp), frames / 24, 96, 160, 4, 24, str(raw), []), check=True, capture_output=True)
             return np.frombuffer(raw.read_bytes(), np.uint8).reshape(-1, 160, 96, 3).astype(float)
+
+    def copies_placed(self, **changes):
+        scene = {**{k: v for k, v in SCENE.items() if k != "sea"}, **{k: v for k, v in copy.deepcopy(OPEN).items() if v is not None}, **changes}
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "o"
+            done = subprocess.run(engine._command(compile_story_world(scene), Path(folder), 1, 96, 160, 1, 24, str(out), [0]), capture_output=True, text=True, timeout=120)
+            self.assertEqual(0, done.returncode, done.stderr)
+            return int(re.search(r"(\d+) of 60 placed", done.stderr)[1]), np.frombuffer(out.read_bytes(), np.uint8)
+
+    def test_a_forest_on_a_snowy_mountain_is_filmed(self):
+        placed, picture = self.copies_placed()
+        self.assertGreater(placed, 40)
+        self.assertGreater(picture.std(), 10)
+
+    def test_copies_never_stand_in_deep_water(self):
+        under = {"land": "plain", "height": 0, "size": 60, "material": "snowy", "slope": [0, 0], "flat_at": [0, -3, 0]}
+        self.assertEqual(0, self.copies_placed(ground=under, sea={"height": .1, "wind": 5})[0])
 
     def test_carried_light_looks_like_light_computed_every_frame(self):
         carried, fresh = self.film(SCENE), self.film(SCENE, relight="1")

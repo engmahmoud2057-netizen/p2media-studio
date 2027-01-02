@@ -26,17 +26,20 @@ jobs:
           python-version: '3.11'
       - name: Install the few things this needs
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
           pip install --quiet pillow playwright numpy
           which google-chrome || playwright install chromium
           clang++ --version | head -1
       - name: Engine tests on this machine
         run: python -m unittest tests.test_story_world_engine
-      - name: Yara writes, looks and corrects
+      - name: Yara writes, looks and corrects; a blind judge compares with real footage
         id: write
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEY_BACKUP: ${{ secrets.GEMINI_API_KEY_BACKUP }}
           GEMINI_API_KEY_BACKUP_2: ${{ secrets.GEMINI_API_KEY_BACKUP_2 }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
         run: python studio/story_world/pilot.py write pilot-out
       - uses: actions/upload-artifact@v4
         if: always()

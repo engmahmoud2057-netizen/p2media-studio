@@ -94,7 +94,7 @@ struct Mesh{
    for(;;){if(!sp)return got;E e=st[--sp];if(e.t>h.t)continue;if(!e.c){n=e.id;break;}
     for(int i=e.id;i<e.id+e.c;i++){const TI&t=X[i];V p=cross(d,t.e2);F det=dot(t.e1,p);if(fabsf(det)<1e-12f)continue;F id=1/det;V s=o-t.a;F u=dot(s,p)*id;if(u<0||u>1)continue;V qq=cross(s,t.e1);F v=dot(d,qq)*id;if(v<0||u+v>1)continue;F tt=dot(t.e2,qq)*id;if(tt>tmin&&tt<h.t){if(cut&&cut(T[i],u,v))continue;h.t=tt;h.u=u;h.v=v;h.tri=&T[i];got=true;if(any)return true;}}}}}
 };
-struct Inst{const Mesh*m; M r; V p; V lo=V(-1e9),hi=V(1e9);void bound(){if(m->B.empty())return;V a=m->B[0].lo,b=m->B[0].hi;lo=V(1e9);hi=V(-1e9);for(int i=0;i<8;i++){V q=r*V(i&1?b.x:a.x,i&2?b.y:a.y,i&4?b.z:a.z)+p;lo=vmin(lo,q);hi=vmax(hi,q);}}};
+struct Inst{const Mesh*m; M r; V p; V lo=V(-1e9),hi=V(1e9);F k=1;/*size*/void bound(){if(m->B.empty())return;V a=m->B[0].lo,b=m->B[0].hi;lo=V(1e9);hi=V(-1e9);for(int i=0;i<8;i++){V q=r*(V(i&1?b.x:a.x,i&2?b.y:a.y,i&4?b.z:a.z)*k)+p;lo=vmin(lo,q);hi=vmax(hi,q);}}};
 
 // ---------- FFT ocean: two cascades, inverted to plain height tiles ----------
 typedef std::complex<F> C;
