@@ -898,6 +898,9 @@ ${podCraft.directive_ar}
         "voice_name": "نفس الصوت المختار بحرية أعلاه",
         "locked_voice": "نفس الصوت المختار بحرية أعلاه",
         "voice_acting_style_en": "Performance note for this chapter",
+        "ambient_sound": "صوت بيئة طبيعي مطابق لمكان الفصل بدون موسيقى (مثل none | room_tone | courtyard_air | desert_breeze | night_crickets | water_stream | quiet_street | tea_cafe_quiet | rain | wind | fireplace | footsteps_walk)",
+        "foley_cue": "مؤثر انتقال/فولي طبيعي لحظي اختياري (none | air_whoosh | breath_swell | paper_flip | tea_pour | footstep_step | door_soft | wood_knock | water_drop | heartbeat_soft | match_light)",
+        "sound_query_en": "اختياري: وصف إنجليزي لصوت طبيعي CC0 خالٍ من الموسيقى",
         "on_screen_title_ar": "عنوان الفصل الأول",
         "on_screen_subtitle_ar": "مطابق للنص المنطوق",
         "voiceover": "نص سردي غني من 95 إلى 150 كلمة لهذا الفصل..."
@@ -984,6 +987,9 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
       "voice_name": "${lockedVoice}",
       "locked_voice": "${lockedVoice}",
       "voice_acting_style_en": "Performance direction matching Act I",
+      "ambient_sound": "صوت بيئة طبيعي مطابق لمكان الفصل بدون موسيقى (أو none/room_tone)",
+      "foley_cue": "مؤثر فولي طبيعي لحظي اختياري (أو none)",
+      "sound_query_en": "",
       "on_screen_title_ar": "عنوان الفصل",
       "on_screen_subtitle_ar": "مطابق للنص المنطوق",
       "voiceover": "نص سردي غني من 95 إلى 150 كلمة يكمل القصة حتى الخاتمة..."
