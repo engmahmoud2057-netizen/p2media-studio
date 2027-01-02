@@ -312,6 +312,95 @@ class StudioAtomicRuntime(unittest.TestCase):
                 self.assertEqual(res_spoof['models_attempted'], ['gemini-3.8-flash'])
                 self.assertIn('Complete response or exact Gemini provider receipt missing.', res_spoof['issues'])
 
+    def _run_qa_with_37_reply(self, reply, *, ok_36=True):
+        """3.8 + 4-hydrogen time out, 3.7 returns `reply` (with a PASS verdict), 3.6 is healthy or down."""
+        calls = []
+        verdict = {'score': 93, 'verdict': 'PASS', 'lip_sync_ok': True, 'pronunciation_ok': True,
+                   'captions_ok': True, 'issues_ar': [], 'summary_ar': 'fixture'}
+        candidates = [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(verdict)}]}}]
+
+        def open_seq(req, timeout=85):
+            model = req.full_url.split('/models/')[1].split(':')[0]
+            calls.append(model)
+            if model == 'gemini-3.7-flash':
+                return Response({'candidates': candidates, **reply})
+            if model == 'gemini-3.6-flash' and ok_36:
+                return Response({'modelVersion': model, 'responseId': 'resp-36-ok', 'candidates': candidates})
+            raise TimeoutError('offline provider outage')
+
+        env = {'GEMINI_API_KEY': 'offline-key', 'STUDIO_QA_RETRY_DELAY_SEC': '0'}
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, env, clear=True), \
+                patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
+                patch.object(renderer.urllib.request, 'build_opener') as opener, \
+                contextlib.redirect_stdout(io.StringIO()):
+            video = Path(root) / 'output.mp4'
+            video.write_bytes(b'fixture-video-receipt')
+            opener.return_value.open.side_effect = open_seq
+            return renderer.audit_rendered_video_qa(video, EP, 40, Path(root), qualified_model='gemini-3.8-flash'), calls
+
+    def test_qa_rejects_unverifiable_gemini_receipt_and_continues_to_next_approved_model(self):
+        unverifiable = {
+            'missing_model_version': {'responseId': 'resp-37'},
+            'other_gemini_model': {'modelVersion': 'gemini-3.5-flash', 'responseId': 'resp-37'},
+            'weak_lite_model': {'modelVersion': 'gemini-3.7-flash-lite', 'responseId': 'resp-37'},
+            'missing_response_id': {'modelVersion': 'gemini-3.7-flash'},
+            'malformed_response_id': {'modelVersion': 'gemini-3.7-flash', 'responseId': 'bad id!'},
+        }
+        for name, reply in unverifiable.items():
+            with self.subTest(name):
+                res, calls = self._run_qa_with_37_reply(reply)
+                self.assertEqual(calls, ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.7-flash', 'gemini-3.6-flash'])
+                self.assertTrue(res['can_export_publish'])
+                # The approval comes ONLY from the verified 3.6 receipt, never from the rejected 3.7 reply.
+                self.assertEqual((res['verifying_model'], res['response_id']), ('gemini-3.6-flash', 'resp-36-ok'))
+                rejected = [e for e in res['provider_errors'] if e['status'] == 'receipt_unverified']
+                self.assertEqual([(e['model'], e['returned_model']) for e in rejected],
+                                 [('gemini-3.7-flash', reply.get('modelVersion'))])
+
+    def test_qa_unverifiable_receipt_never_publishes_when_no_other_model_verifies(self):
+        res, _ = self._run_qa_with_37_reply({'modelVersion': 'gemini-3.5-flash', 'responseId': 'resp-37'}, ok_36=False)
+        self.assertFalse(res['can_export_publish'])
+        self.assertEqual(res['verdict'], 'QA_UNVERIFIED')
+        self.assertIsNone(res['score'])
+        self.assertIn('Complete response or exact Gemini provider receipt missing.', res['issues'])
+
+    def test_qa_foreign_identity_still_aborts_mid_chain(self):
+        res, calls = self._run_qa_with_37_reply({'modelVersion': 'spoofed-model', 'responseId': 'resp-37'})
+        self.assertFalse(res['can_export_publish'])
+        self.assertEqual(calls[-1], 'gemini-3.7-flash')
+        self.assertEqual(res['issues'], ['Complete response or exact Gemini provider receipt missing.'])
+
+    def test_settlement_accepts_only_the_server_recheck_hold_for_unverified_qa(self):
+        cases = (
+            # (client QA report, server status, settlement accepted)
+            ({'verdict': 'QA_UNVERIFIED', 'qa_failure_kind': 'qa_unverified'}, 'qa_recheck_pending', True),
+            ({'verdict': 'QA_UNVERIFIED', 'qa_failure_kind': 'qa_unverified'}, 'qa_blocked_needs_fix', True),
+            ({'verdict': 'QA_UNVERIFIED', 'qa_failure_kind': 'qa_unverified'}, 'rendered_artifact_ready', False),
+            ({'verdict': 'FAIL', 'score': 40}, 'qa_recheck_pending', False),
+            ({'verdict': 'RELIGIOUS_REVIEW_REQUIRED'}, 'qa_recheck_pending', False),
+        )
+        for report, server_status, accepted in cases:
+            with self.subTest(report=report, server=server_status), tempfile.TemporaryDirectory() as root, \
+                    contextlib.ExitStack() as stack:
+                self.setup_run(Path(root), stack)
+                qa = {'can_export_publish': False, 'score': None, 'issues': ['held'], **report}
+                self.render.return_value = (Path(root) / 'fixture.mp4', Path(root) / 'not-present.jpg', 12.0, [], {}, qa)
+
+                def bridge(request, **_):
+                    body = json.loads(request.data)
+                    self.requests.append(body['action'])
+                    if body['action'] == 'claim_studio_episode':
+                        return Response({'ok': True, 'episode': EP, 'studio_claim': PROOF})
+                    return Response({'ok': True, 'status': server_status, 'publish_verified': False})
+                self.opener.side_effect = bridge
+                self.assertEqual(renderer.main(), 1)
+                self.assertEqual(self.requests[:2], ['claim_studio_episode', 'mark_published'])
+                self.assertNotIn('arm_studio_upload', self.requests)
+                self.oauth.assert_not_called()
+                saved = json.loads((Path(root) / 'studio_run_status.json').read_text(encoding='utf-8'))
+                self.assertEqual(saved['status'], server_status if accepted else 'SETTLEMENT_OR_UPLOAD_FAILED')
+                self.assertEqual(saved['upload_state'], 'UPLOAD_NOT_STARTED')
+
     def test_resolve_youtube_publish_schedule_rolls_past_iso_without_rec_cairo(self):
         import datetime as _dt
         now_utc = _dt.datetime(2027, 1, 1, 20, 0, tzinfo=_dt.timezone.utc)

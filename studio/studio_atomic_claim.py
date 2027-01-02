@@ -202,7 +202,11 @@ class StudioClaim:
         self._settlement_attempted = True
         result = self._post('mark_published', qa_report=qa_report, **fields)
         status, published = result.get('status'), result.get('publish_verified')
-        if (expected and (status != expected or published is not False)
+        # The server owns hold classification: it may turn an unverified-QA block into a recheck of the same artifact.
+        accepted = {expected}
+        if expected == 'qa_blocked_needs_fix' and qa_report.get('verdict') == 'QA_UNVERIFIED':
+            accepted.add('qa_recheck_pending')
+        if (expected and (status not in accepted or published is not False)
                 or not expected and not (
                     (status == 'episode_marked_published' and published is True and privacy == 'public' and not scheduled
                       and youtube.get('publicly_verified') is True)

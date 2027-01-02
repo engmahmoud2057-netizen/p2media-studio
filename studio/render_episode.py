@@ -3118,6 +3118,18 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                                 f"[AGT-11] Complete response or exact Gemini provider receipt missing "
                                 f"(expected={model}, got_modelVersion={returned_mv!r}, has_resp_id={bool(response_id)})."
                             )
+                            # The reply is ALWAYS rejected. A missing/other-Gemini identity is one unusable provider answer, so the
+                            # next approved model still reviews (parity with /api/vision-qa); a foreign identity aborts the review.
+                            if not returned_mv or re.match(r"(?:models/)?gemini-", str(returned_mv), flags=re.IGNORECASE):
+                                provider_errors.append({
+                                    "model": model,
+                                    "key_idx": key_idx + 1,
+                                    "attempt": attempt_idx + 1,
+                                    "status": "receipt_unverified",
+                                    "error": "ProviderReceiptUnverified",
+                                    "returned_model": str(returned_mv)[:80] if returned_mv else None,
+                                })
+                                break
                             return {
                                 "agent": f"AGT-11 ليلى ({model} receipt unverified)",
                                 "score": None,
@@ -3298,6 +3310,10 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                         provider_errors.append({"model": sb_model, "attempt": 1, "status": sb_st, "error": type(sb_exc).__name__})
                         print(f"[WARN] AGT-11 SandBase QA ({sb_model}) failed: {type(sb_exc).__name__} ({sb_st})")
 
+    receipt_issues = (
+        ["Complete response or exact Gemini provider receipt missing."]
+        if any(err.get("status") == "receipt_unverified" for err in provider_errors) else []
+    )
     all_transient = bool(provider_errors) and all(
         (err.get("status") in (503, 429, "unavailable")) for err in provider_errors
     )
@@ -3317,7 +3333,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             "run_id": os.environ.get("GITHUB_RUN_ID", "").strip() or None,
             "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", "").strip() or None,
         },
-        "issues": hard_issues + [f"All approved Gemini QA models ({', '.join(attempted_models)}) failed or returned 503/429."],
+        "issues": hard_issues + receipt_issues + [f"All approved Gemini QA models ({', '.join(attempted_models)}) failed or returned 503/429."],
         "summary_ar": "تعذر إتمام الفحص السمعي البصري النهائي بسبب انشغال مزود Gemini — تم حفظ الفيديو لإعادة الفحص فقط بدون إعادة رندر.",
     }
 
