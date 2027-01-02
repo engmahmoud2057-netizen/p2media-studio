@@ -1,0 +1,340 @@
+/**
+ * R005 — Long-form delivery: nothing approved or written is lost between requests, days, rejections or renders.
+ * Reproduces 2027-01-01: an approved 7-chapter idea failed 25 writing attempts inside one shared 104s clock and was
+ * dropped at midnight. Isolated SQLite D1 + fake transport only ($0.00, zero live egress).
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+
+import cronDispatcher, { OMEGA_HEARTBEAT_CRON } from '../cron_dispatcher/src/index.js';
+import { ensureCreatorTables } from '../functions/_creator-core.js';
+import { ensureOmegaTables } from '../functions/_omega-foundation.js';
+import { applyFounderLiveRiskDecision, ensureLiveActivationTables } from '../functions/_omega-live-orchestrator.js';
+import { measuredRequest } from '../functions/_studio-transport.js';
+import { releaseDailyLongformEpisode } from '../functions/_application/media/release-longform-episode-use-case.js';
+import { reviewStudioDraft } from '../functions/_application/media/creative-polish-use-cases.js';
+import { maybeDispatchLateStudioRender } from '../functions/_application/institution/heartbeat-and-lifecycle-recovery-use-cases.js';
+import { reapStaleIdempotencyLocks } from '../functions/_infrastructure/d1/institution-health-and-alerts-repository.js';
+import {
+  applyTargetedRevision,
+  carryOverLongformProgress,
+  dropSpokenSubtitleCopies,
+  nextRevisionBase,
+  shouldYieldLongformStep,
+} from '../functions/_domain/media/longform-progress-policy.js';
+import { REPO_ROOT, installNoLiveEgressGuard } from './helpers/r003_isolated_harness.mjs';
+import { makeChapterText } from './helpers/longform_chapters.mjs';
+
+const CHANNEL = 'tamanina_space';
+const MODEL = 'deepseek/deepseek-v4.1-flash:free';
+const TITLE = 'الهروب اللي غيّر شروط صلح الحديبية';
+const TOPIC = 'قصة أبي بصير وثبات الوفاء بالعهد في صلح الحديبية';
+const dayOffset = (day, n) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+
+const scene = (n) => ({
+  scene_role: `chapter_${n}`, chapter_title_ar: `الفصل ${n}`, visual_source: 'athar_cinema',
+  voice_name: 'Charon', locked_voice: 'Charon', on_screen_title_ar: `الفصل ${n}`,
+  flux_prompt_en: `cinematic 16:9 Arabian desert documentary plate number ${n}, dawn light, no humans, no text`,
+  on_screen_subtitle_ar: makeChapterText(n), voiceover: makeChapterText(n),
+});
+
+const REPLIES = {
+  pitch: () => ({ pitches: [
+    { title_ar: TITLE, topic_ar: TOPIC, hook_ar: 'شرط واحد في المعاهدة كان شكله خسارة… وطلع مفتاح النصر.',
+      why_longform_not_stretched_short_ar: 'قصة متعددة الفصول والمواقف.', recommended_engine: 'engine_athar_cinema',
+      chapter_outline_ar: ['الشرط الصعب', 'قرار العودة', 'الطريق للساحل', 'نقطة التحول', 'موقف قريش', 'إلغاء الشرط', 'الدرس الباقي'] },
+    { title_ar: 'حكاية طريق الهجرة المنسي بين جبال الحجاز', topic_ar: 'التخطيط الدقيق في رحلة الهجرة النبوية',
+      hook_ar: 'ليه الطريق مشي جنوباً بدل الشمال؟', why_longform_not_stretched_short_ar: 'خرائط ومراحل متعددة.',
+      recommended_engine: 'engine_athar_cinema', chapter_outline_ar: ['البداية', 'الغار', 'الدليل', 'الساحل', 'الوصول', 'العبرة'] },
+  ] }),
+  khalid: () => ({ verdict: 'SELECT', winning_index: 0, winning_score: 88, summary_ar: 'قوس سردي متماسك.',
+    required_structural_fixes_ar: [], vetoed_reasons_ar: [],
+    pitch_audits: [{ pitch_index: 0, score: 88, decision: 'SELECT', is_stretched_short: false, is_preachy_or_boring: false }] }),
+  act1: () => ({
+    format: 'long', dialect: 'egyptian', topic_ar: TOPIC, release_decision: 'APPROVE', title_ar: TITLE,
+    hook_ar: 'شرط واحد في المعاهدة كان شكله خسارة… وطلع مفتاح النصر.',
+    description_ar: 'رحلة وثائقية هادئة تروي قصة أبي بصير وثبات الوفاء بالعهد في صلح الحديبية، وكيف تتحول الشدائد بالتخطيط الصادق والتوكل إلى فتح عظيم يغيّر مسار التاريخ. #السيرة_النبوية #صلح_الحديبية #مساحة_طمأنينة',
+    pinned_comment_ar: 'إيه أكتر موقف أثر فيك في القصة؟ وصلِّ على النبي ﷺ 🤍',
+    seo: { youtube_tags: ['صلح الحديبية', 'السيرة النبوية', 'أبو بصير', 'الوفاء بالعهد', 'مساحة طمأنينة', 'وثائقي إسلامي'], youtube_hashtags: ['#السيرة_النبوية', '#صلح_الحديبية', '#مساحة_طمأنينة'] },
+    sharia_review: { passed: true, notes_ar: 'سليمة.' },
+    script: { production_engine: 'engine_athar_cinema', dialect: 'egyptian', voice_name: 'Charon', font_family: 'Amiri',
+      palette: { bg: '#0E1726', accent: '#E2B06B', text: '#F5F2EA' }, thumbnail_hook_ar: 'الشرط اللي انقلب',
+      thumbnail_flux_prompt_en: '16:9 twilight desert mountain pass, no humans, no text',
+      recommended_publish_time_cairo: '21:30', verse_mode: 'REFLECTION_ONLY', surah_ayah_ref: null,
+      music_allowed: false, illustrations_allowed: false, scenes: [1, 2, 3, 4].map(scene) },
+  }),
+  act2: () => ({ scenes: [5, 6, 7].map(scene) }),
+  revision: () => ({ chapters: [{ chapter: 7, voiceover: `${makeChapterText(7)} وهكذا تبقى القصة شاهداً هادئاً على أثر الوفاء.` }] }),
+  hajar: () => ({ decision: 'APPROVE', revision_items: [], notes_ar: 'وثائقي رصين وموثق.' }),
+};
+const STAGES = [
+  ['hajar', 'راجعي JSON الحلقة الحالية فقط'], ['khalid', 'pitch_audits'], ['pitch', 'المجلس المصغّر للتخطيط'],
+  ['act1', 'الموجة الأولى 2A'], ['act2', 'الموجة الثانية والأخيرة (2B)'], ['revision', 'الحلقة المرفوضة'],
+];
+
+async function setup(t, { callMs = 0, replies = {} } = {}) {
+  const sql = new DatabaseSync(':memory:');
+  const DB = {
+    prepare: (query) => ({
+      _p: [],
+      bind(...p) { this._p = p; return this; },
+      async first() { return sql.prepare(query).get(...this._p) ?? null; },
+      async all() { return { results: sql.prepare(query).all(...this._p) }; },
+      async run() { return { success: true, meta: { changes: Number(sql.prepare(query).run(...this._p).changes || 0) } }; },
+    }),
+    async batch(list) { const out = []; for (const s of list) out.push(await s.run()); return out; },
+    async exec(q) { sql.exec(q); return { success: true }; },
+  };
+  const realNow = Date.now.bind(Date);
+  let skew = 0;
+  t.mock.method(Date, 'now', () => realNow() + skew);
+  const calls = [];
+  const prompts = {};
+  const guard = installNoLiveEgressGuard(async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/v1/models')) return Response.json({ data: [{ id: MODEL, context_length: 1048576 }] });
+    if (u.endsWith(`/v1/models/${MODEL}`)) return Response.json({ id: MODEL, name: MODEL, enabled: true, model_card: { prompt_token_price: 0, completion_token_price: 0 } });
+    if (u.includes('/v1/account/history')) return Response.json({ items: [{ id: new URL(u).searchParams.get('request_id'), model: MODEL, status: 'completed', user_cost: 0 }] });
+    if (!u.includes('/v1/chat/completions')) return Response.json({ items: [] });
+    const prompt = JSON.parse(init.body).messages.map((m) => m.content).join('\n');
+    const stage = STAGES.find(([, mark]) => prompt.includes(mark))?.[0];
+    assert.ok(stage, `unknown prompt: ${prompt.slice(0, 200)}`);
+    calls.push(stage);
+    prompts[stage] = prompt;
+    skew += callMs;
+    const reply = (replies[stage] || REPLIES[stage])(calls.filter((c) => c === stage).length);
+    if (reply instanceof Response) return reply;
+    return Response.json({ id: `sb-${calls.length}`, model: MODEL, choices: [{ message: { content: JSON.stringify(reply) } }],
+      usage: { prompt_tokens: 300, completion_tokens: 300, total_tokens: 600, cost: 0, cost_usd: 0 } });
+  });
+  t.after(() => { guard.restore(); sql.close(); });
+
+  sql.exec(fs.readFileSync(path.join(REPO_ROOT, 'migrations/0026_studio_integrity.sql'), 'utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
+  await ensureCreatorTables(DB);
+  await ensureOmegaTables(DB);
+  await ensureLiveActivationTables(DB);
+  sql.exec("UPDATE omega_control_state SET kill_switch_active = 0, omega_enabled = 1 WHERE id = 'global'");
+  sql.exec("INSERT OR REPLACE INTO omega_activation_state (id, operating_mode, p0_blockers_cleared, auto_protection_active, updated_at) VALUES ('global', 'LIVE_ADAPTIVE', 1, 0, datetime('now'))");
+  sql.prepare('UPDATE creator_channels SET auto_pilot_enabled = 1, character_bible_json = ? WHERE id = ?')
+    .run(JSON.stringify({ longform_daily: { enabled: true, chapters_min: 6, chapters_max: 9, target_minutes_min: 5, target_minutes_max: 10 } }), CHANNEL);
+  const env = {
+    DB, P2MEDIA_RUNTIME_ENV: 'production', P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active', P2MEDIA_GEMINI_VISION_ONLY: 'true',
+    P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase', P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429', P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true', P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+    SANDBASE_API_KEY: 'fixture-sb-longform', GEMINI_API_KEY: 'fixture-gem-longform', P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+    P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH: 'true', CF_PAGES_COMMIT_SHA: 'a'.repeat(40),
+  };
+  await applyFounderLiveRiskDecision(DB, env, { commitSha: env.CF_PAGES_COMMIT_SHA, correlationId: 'OMG-GR-LF' });
+  const today = new Date().toISOString().slice(0, 10);
+  const addEpisode = (id, day, { format = 'short', status = 'youtube_upload_scheduled', video = `VID-${id}`, script = {}, title = `شورت ${id}` } = {}) => sql.prepare(
+    `INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, youtube_video_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, '', '', ?, '{}', '{}', ?, ?, ?, ?)`,
+  ).run(id, CHANNEL, format, title, JSON.stringify(script), status, video, `${day}T06:00:00Z`, `${day}T06:00:00Z`);
+  const key = (day) => `studio-longform-release:${CHANNEL}:${day}:daily`;
+  const saved = (day) => {
+    const row = sql.prepare('SELECT status, response_json FROM omega_idempotency_keys WHERE idempotency_key = ?').get(key(day));
+    return row && { status: row.status, ...JSON.parse(row.response_json) };
+  };
+  const clearBackoff = (day) => {
+    const { status, ...state } = saved(day);
+    sql.prepare('UPDATE omega_idempotency_keys SET response_json = ? WHERE idempotency_key = ?').run(JSON.stringify({ ...state, retryAt: 0 }), key(day));
+  };
+  const release = (day) => measuredRequest(env, () => releaseDailyLongformEpisode(env, { channelId: CHANNEL, workdayDate: day }));
+  const scriptOf = (id) => JSON.parse(sql.prepare('SELECT script_json FROM creator_episodes WHERE id = ?').get(id).script_json);
+  return { sql, DB, env, today, calls, prompts, addEpisode, key, saved, clearBackoff, release, scriptOf };
+}
+
+test('Slow providers: each request saves its step and hands over, and no finished call is ever repeated', async (t) => {
+  const h = await setup(t, { callMs: 30000 });
+  h.addEpisode('S1', h.today);
+  h.addEpisode('S2', h.today);
+  const statuses = [];
+  let last;
+  for (let i = 0; i < 5; i += 1) {
+    last = await h.release(h.today);
+    statuses.push(last.status || 'RELEASED');
+    if (!last.continue_now) break;
+  }
+  assert.equal(last.ok, true, JSON.stringify(last));
+  assert.ok(last.episode_id);
+  assert.ok(statuses.slice(0, -1).every((s) => s === 'LONGFORM_STEP_SAVED') && statuses.length > 1, statuses.join());
+  assert.deepEqual(h.calls, ['pitch', 'khalid', 'act1', 'act2', 'hajar']);
+  assert.equal(last.attempts, 1, 'a planned pause is not a failed attempt');
+});
+
+test('Midnight: an approved idea and its written half continue the next day', async (t) => {
+  const h = await setup(t, { replies: { act2: (n) => (n === 1 ? new Response('busy', { status: 503 }) : REPLIES.act2()) } });
+  const yesterday = dayOffset(h.today, -1);
+  for (const [id, day] of [['Y1', yesterday], ['Y2', yesterday], ['S1', h.today], ['S2', h.today]]) h.addEpisode(id, day);
+  const first = await h.release(yesterday);
+  assert.equal(first.status, 'LLM_CALL_FAILED_STAGE_2B');
+  const act2Before = h.calls.filter((c) => c === 'act2').length;
+
+  const next = await h.release(h.today);
+  assert.equal(next.ok, true, JSON.stringify(next));
+  assert.equal(next.title_ar, TITLE);
+  assert.deepEqual(h.calls.slice(h.calls.indexOf('act2') + act2Before), ['act2', 'hajar'], 'idea, critic and first half are not paid for twice');
+  assert.equal(h.scriptOf(next.episode_id).workday_provenance.carried_from, yesterday);
+});
+
+test('Midnight: a saved draft that now collides with today’s Short is dropped, not released', async (t) => {
+  const h = await setup(t, { replies: { hajar: () => new Response('busy', { status: 503 }) } });
+  const yesterday = dayOffset(h.today, -1);
+  h.addEpisode('Y1', yesterday);
+  h.addEpisode('Y2', yesterday);
+  assert.equal((await h.release(yesterday)).status, 'REVIEW_DEFERRED');
+  assert.ok(h.saved(yesterday).draft_checkpoint);
+  h.addEpisode('S1', h.today, { title: TITLE, script: { topic_ar: TOPIC } });
+  h.addEpisode('S2', h.today);
+  const res = await h.release(h.today);
+  assert.equal(res.status, 'ANTI_REPETITION_BLOCKED');
+  assert.ok(!h.saved(h.today).draft_checkpoint);
+});
+
+test('Hajar rejection: the writer fixes the named chapter, other chapters stay word for word, and Hajar reviews again', async (t) => {
+  const reason = 'الفصل السابع محتاج خاتمة أوضح';
+  const h = await setup(t, { replies: { hajar: (n) => (n === 1 ? { decision: 'REVISE', revision_items: [reason], notes_ar: 'تعديل واحد.' } : REPLIES.hajar()) } });
+  h.addEpisode('S1', h.today);
+  h.addEpisode('S2', h.today);
+  const rejected = await h.release(h.today);
+  assert.equal(rejected.status, 'AGT07_REVISION_REQUIRED');
+  assert.equal(h.sql.prepare("SELECT COUNT(*) AS c FROM creator_episodes WHERE format = 'long'").get().c, 0, 'the rejected version never reaches the Studio');
+  assert.equal(h.saved(h.today).draft_checkpoint, null);
+
+  h.clearBackoff(h.today);
+  const fixed = await h.release(h.today);
+  assert.equal(fixed.ok, true, JSON.stringify(fixed));
+  assert.deepEqual(h.calls, ['pitch', 'khalid', 'act1', 'act2', 'hajar', 'revision', 'hajar']);
+  assert.ok(h.prompts.revision.includes(reason), 'the rejection reason reaches the writer verbatim');
+  const script = h.scriptOf(fixed.episode_id);
+  for (let n = 1; n <= 6; n += 1) assert.equal(script.scenes[n - 1].voiceover, makeChapterText(n));
+  assert.match(script.scenes[6].voiceover, /شاهداً هادئاً/);
+  assert.equal(script.workday_provenance.targeted_revisions, 1);
+});
+
+test('Hajar hold is never patched: the held draft and its revision base are both dropped', async (t) => {
+  const h = await setup(t, { replies: { hajar: () => ({ decision: 'HOLD_FOR_PRODUCTION_RELEASE', revision_items: [], notes_ar: 'إيقاف ملزم.' }) } });
+  h.addEpisode('S1', h.today);
+  h.addEpisode('S2', h.today);
+  assert.equal((await h.release(h.today)).status, 'HARD_HOLD');
+  const state = h.saved(h.today);
+  assert.ok(!state.draft_checkpoint && !state.revision_base);
+});
+
+test('Writer is asked for a picture per chapter and not for a second copy of the narration', async (t) => {
+  const h = await setup(t);
+  h.addEpisode('S1', h.today);
+  h.addEpisode('S2', h.today);
+  const res = await h.release(h.today);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  for (const stage of ['act1', 'act2']) {
+    assert.ok(h.prompts[stage].includes('"stock_query_en"') && h.prompts[stage].includes('"flux_prompt_en"'));
+    assert.ok(!h.prompts[stage].includes('"on_screen_subtitle_ar": "مطابق'));
+  }
+  assert.ok(h.scriptOf(res.episode_id).scenes.every((s) => s.voiceover && !('on_screen_subtitle_ar' in s)));
+});
+
+test('Review room: a full long episode reaches Hajar whole, a Short keeps its limit', async (t) => {
+  const h = await setup(t);
+  const ep = (format) => ({ format, title_ar: TITLE, script: { scenes: Array.from({ length: 9 }, (_, i) => ({ ...scene((i % 7) + 1), custom_scene_html: 'x'.repeat(3000) })) } });
+  const long = await reviewStudioDraft(h.env, h.DB, CHANNEL, ep('long'));
+  assert.equal(long.receipt?.decision, 'APPROVE', JSON.stringify(long).slice(0, 300));
+  assert.ok(h.prompts.hajar.includes(JSON.stringify(ep('long'))));
+  assert.equal((await reviewStudioDraft(h.env, h.DB, CHANNEL, ep('short'))).error, 'HARD_HOLD');
+});
+
+test('Render after midnight: a finished long episode waits for its own day’s Shorts, never for tomorrow’s', async (t) => {
+  const h = await setup(t);
+  const yesterday = dayOffset(h.today, -1);
+  h.addEpisode('Y1', yesterday);
+  h.addEpisode('Y2', yesterday);
+  h.addEpisode('LONG', yesterday, { format: 'long', status: 'ypp_approved_ready_to_render', video: '', script: { workday_provenance: { workday_date: yesterday } } });
+  const sent = [];
+  const gh = async (url, init) => {
+    if (String(url).includes('/runs?')) return Response.json({ workflow_runs: [] });
+    sent.push(JSON.parse(init.body).inputs);
+    return new Response(null, { status: 204 });
+  };
+  const run = () => maybeDispatchLateStudioRender({ ...h.env, GITHUB_DISPATCH_TOKEN: 'gh', GEMINI_API_KEY_BACKUP: 'bak' },
+    { channelId: CHANNEL, cairo: { date: h.today, hhmm: '00:20' }, fetchImpl: gh });
+  h.addEpisode('PENDING', h.today, { status: 'qa_recheck_pending', video: '' });
+  assert.equal((await run()).reason, 'WAITING_FOR_DAILY_SHORTS_TO_FINISH', 'a Short still in the queue goes first');
+  h.sql.exec("DELETE FROM creator_episodes WHERE id = 'PENDING'");
+  const res = await run();
+  assert.equal(res.dispatched, true, JSON.stringify(res));
+  assert.deepEqual([res.episode_id, sent[0].format], ['LONG', 'long']);
+});
+
+test('A long render keeps its lock for its whole 90-minute job; a Short still frees it after 45', async (t) => {
+  const h = await setup(t);
+  h.addEpisode('LONG', h.today, { format: 'long', video: '' });
+  h.addEpisode('SHORT', h.today, { video: '' });
+  const at = (min) => new Date(Date.now() - min * 60000).toISOString();
+  const lock = (id, min) => h.sql.prepare(`INSERT OR REPLACE INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+    VALUES (?, 'studio_atomic_claim', ?, 'STUDIO', 'IN_PROGRESS', '{}', ?, ?)`).run(`studio-active:${CHANNEL}:${id}`, CHANNEL, at(min), at(min));
+  lock('LONG', 70);
+  lock('SHORT', 70);
+  assert.deepEqual((await reapStaleIdempotencyLocks(h.DB)).reaped_keys, [`studio-active:${CHANNEL}:SHORT`]);
+  lock('LONG', 95);
+  assert.deepEqual((await reapStaleIdempotencyLocks(h.DB)).reaped_keys, [`studio-active:${CHANNEL}:LONG`]);
+  const workflow = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/creator_os_studio.yml'), 'utf8');
+  assert.match(workflow, /timeout-minutes: \$\{\{ github\.event\.inputs\.format == 'long' && 90 \|\| 45 \}\}/);
+});
+
+test('Scheduler: a lane that saved a step continues at once, within a fixed number of requests', async () => {
+  const run = async (continues) => {
+    let longform = 0;
+    const guard = installNoLiveEgressGuard(async (url, init) => {
+      if (url !== 'https://fixture.local/api/company-ops') return new Response('', { status: 503 });
+      if (JSON.parse(init.body).lane !== 'longform') return Response.json({ ok: true });
+      longform += 1;
+      return Response.json({ ok: true, continue_now: longform <= continues });
+    });
+    try {
+      await cronDispatcher.scheduled({ cron: OMEGA_HEARTBEAT_CRON, scheduledTime: Date.UTC(2027, 0, 2, 10, 30) },
+        { CREATOR_OS_BASE_URL: 'https://fixture.local', STUDIO_BRIDGE_KEY: 'test-bridge' });
+    } finally { guard.restore(); }
+    return longform;
+  };
+  assert.equal(await run(0), 1);
+  assert.equal(await run(2), 3);
+  assert.equal(await run(99), 5);
+});
+
+test('Progress rules: what may continue, pause, be patched or be dropped', () => {
+  const row = (over = {}, state = {}) => ({ idempotency_key: 'studio-longform-release:tamanina_space:2027-01-01:daily', status: 'RETRYABLE_ERROR',
+    updated_at: '2027-01-01T20:00:00Z', response_json: JSON.stringify({ mini_council: { approved: true }, attempts: 25, retryAt: 9e15, ...state }), ...over });
+  const at = { today: '2027-01-02', nowMs: Date.parse('2027-01-02T09:00:00Z') };
+  const kept = carryOverLongformProgress(row(), at);
+  assert.deepEqual(kept, { mini_council: { approved: true }, carried_from: '2027-01-01' }, 'old attempts and backoff do not follow');
+  for (const status of ['COMPLETED', 'COMPLETED_REJECTED', 'OUTCOME_UNVERIFIED']) assert.equal(carryOverLongformProgress(row({ status }), at), null);
+  assert.equal(carryOverLongformProgress(row({}, { code: 'HARD_HOLD' }), at), null);
+  assert.equal(carryOverLongformProgress(row({}, { mini_council: null }), at), null);
+  assert.equal(carryOverLongformProgress(row(), { ...at, today: '2027-01-05' }), null, 'older than three days');
+  assert.equal(carryOverLongformProgress(row({ status: 'IN_PROGRESS', updated_at: '2027-01-02T08:59:00Z' }), at), null, 'still running');
+  assert.equal(carryOverLongformProgress(row({ response_json: '{' }), at), null);
+
+  assert.equal(shouldYieldLongformStep({ remainingMs: 1000, stepsDone: 0 }), false);
+  assert.equal(shouldYieldLongformStep({ remainingMs: 59000, stepsDone: 1 }), true);
+  assert.equal(shouldYieldLongformStep({ remainingMs: 90000, callsLeft: 5, stepsDone: 1 }), true);
+  assert.equal(shouldYieldLongformStep({ stepsDone: 3 }), false);
+
+  const draft = { title_ar: 'أ', script: { scenes: [1, 2, 3, 4, 5].map((n) => ({ voiceover: `نص ${n}` })) } };
+  const base = nextRevisionBase(draft, ['سبب'], 0);
+  assert.equal(base.round, 1);
+  assert.equal(nextRevisionBase(draft, ['سبب'], 2), null, 'two targeted rounds, then a full rewrite');
+  assert.equal(nextRevisionBase(draft, [], 0), null);
+  assert.equal(applyTargetedRevision(base, { chapters: [{ chapter: 2, voiceover: 'نص 2' }, { chapter: 9, voiceover: 'زيادة' }] }).ok, false);
+  const out = applyTargetedRevision(base, { title_ar: '', chapters: [{ chapter: 2, voiceover: 'جديد' }, { chapter: 3, voiceover: '' }] });
+  assert.deepEqual(out.changed, ['2.voiceover']);
+  assert.equal(out.draft.script.scenes[2].voiceover, 'نص 3');
+  assert.equal(draft.script.scenes[1].voiceover, 'نص 2', 'the rejected draft itself is not altered');
+
+  const [copy, own] = dropSpokenSubtitleCopies([{ voiceover: 'أ  ب', on_screen_subtitle_ar: 'أ ب' }, { voiceover: 'أ', on_screen_subtitle_ar: 'ملخص' }]);
+  assert.ok(!('on_screen_subtitle_ar' in copy));
+  assert.equal(own.on_screen_subtitle_ar, 'ملخص');
+});
