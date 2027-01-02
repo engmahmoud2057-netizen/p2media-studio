@@ -1,0 +1,47 @@
+{
+ "scenes": {
+  "sea": {
+   "status": "NOT_WRITTEN",
+   "looks": []
+  },
+  "snow": {
+   "status": "NOT_WRITTEN",
+   "looks": []
+  },
+  "desert": {
+   "status": "NOT_WRITTEN",
+   "looks": []
+  },
+  "forest": {
+   "status": "NOT_WRITTEN",
+   "looks": []
+  },
+  "room": {
+   "status": "NOT_WRITTEN",
+   "looks": []
+  }
+ },
+ "requests": [
+  {
+   "ok": false,
+   "model": null,
+   "error": "AGENT_UNAVAILABLE",
+   "attempts": [
+    {
+     "model": "gemini-3.8-flash",
+     "status": 503
+    },
+    {
+     "model": "gemini-3.8-flash",
+     "status": 429
+    },
+    {
+     "model": "gemini-3.7-flash",
+     "status": 503
+    }
+   ],
+   "usage": null
+  }
+ ],
+ "seconds": 19.2
+}
