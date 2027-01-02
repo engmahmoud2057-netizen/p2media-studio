@@ -3,6 +3,7 @@
  * Reproduces 2027-01-01: an approved 7-chapter idea failed 25 writing attempts inside one shared 104s clock and was
  * dropped at midnight. Isolated SQLite D1 + fake transport only ($0.00, zero live egress).
  */
+import { buildUnifiedVisualVoiceContractDirective } from '../functions/_domain/media/episode-pure-policies.js';
 import { remakeDailyLongform } from '../functions/_application/media/longform-daily-runs.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -336,6 +337,9 @@ test('Sound memory: the writer hears what was used, how long people stayed and w
   assert.match(said, /night_crickets — لسه متقاسش/);
   assert.match(said, /«جرس»: نغمة/);
   assert.equal(recallSoundDesign([]), '');
+  const short = buildUnifiedVisualVoiceContractDirective({ format: 'short', recentStyleRows: [row('ليلة هادية', { sound_layers: [{ name: 'موج بعيد' }] })] }).directive_ar;
+  assert.match(short, /sound_layers/);
+  assert.match(short, /موج بعيد/, 'Shorts remember their sounds too');
 });
 
 test('Review room: a full long episode reaches Hajar whole, a Short keeps its limit', async (t) => {

@@ -681,7 +681,7 @@ export function buildCompetitorAcousticMenu(marwanBrief = null, salmaBriefAr = '
 }
 
 import { buildDynamicEngineMenuDirective } from './studio-engine-catalog.js';
-import { buildSoundDesignDirective } from './sound-design-policy.js';
+import { buildSoundDesignDirective, recallSoundDesign } from './sound-design-policy.js';
 
 /**
  * Single Source of Truth Visual + Cover + Voice Contract shared across Council Release,
@@ -711,6 +711,7 @@ export function buildUnifiedVisualVoiceContractDirective({
     // The pictures and sounds of a long episode are written in its own shot list step.
     ...(format === 'long' ? [] : [
       `  5) ${buildSoundDesignDirective()}`,
+      recallSoundDesign(recentStyleRows, { limit: 3 }),
       '     أصوات جاهزة لو كفاية: `ambient_sound` و`foley_cue` من القوايم اللي في شكل الـ JSON.',
     ]),
     acousticMenu,

@@ -705,7 +705,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       ? String(mtgDec?.today_primary_slot?.topic_ar || '').trim()
       : String(mtgDec?.today_secondary_slot?.topic_ar || '').trim();
     const recentStyleRowsRes = await db.prepare(
-      `SELECT script_json FROM creator_episodes
+      `SELECT title_ar, script_json, qa_report_json, avg_pct_viewed FROM creator_episodes
         WHERE channel_id = ? AND publish_status NOT IN ('cancelled','qa_exhausted_escalated')
           AND json_valid(script_json)
         ORDER BY created_at DESC LIMIT 3`
