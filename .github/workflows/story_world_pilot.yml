@@ -78,3 +78,33 @@ jobs:
             pilot-out/${{ matrix.id }}/*.mp4
             pilot-out/${{ matrix.id }}/timing.json
           retention-days: 7
+
+  # Puts what was written and filmed on a branch of its own, so it can be reviewed with git. "[collect-pilot RUN]" collects an earlier run.
+  collect:
+    needs: [write, film]
+    if: always() && (needs.write.result == 'success' || contains(github.event.head_commit.message, '[collect-pilot '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - id: run
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          RUN=$(printf '%s' "$MESSAGE" | sed -nE 's/.*\[collect-pilot ([0-9]+)\].*/\1/p' | head -1)
+          echo "id=${RUN:-$GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
+      - name: Push the results branch
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd out && git init -q -b results && git add -A
+          git -c user.name=story-world-pilot -c user.email=actions@users.noreply.github.com commit -q -m "[CF-Pages-Skip] results of run ${{ steps.run.outputs.id }}"
+          git push -q --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" results:refs/heads/pilot/story-world-results
