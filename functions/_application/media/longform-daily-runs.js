@@ -9,14 +9,14 @@ import { longformReleaseKey, MAX_LONGFORM_REMAKES_PER_DAY } from '../../_domain/
 const SCOPE = 'studio_longform_release';
 const NOT_YET_FILMED = "'ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready'";
 
-/** Runs of one day, the first one first. */
+/** Runs of one day, the first one first. The keys are named one by one: the live database refuses a pattern this long. */
 export async function longformRunsOfDay(db, channelId, day) {
-  const key = longformReleaseKey(channelId, day);
+  const keys = Array.from({ length: MAX_LONGFORM_REMAKES_PER_DAY + 1 }, (_, remake) => longformReleaseKey(channelId, day, remake));
   const rows = await db.prepare(
     `SELECT idempotency_key, status, response_json, updated_at FROM omega_idempotency_keys
-      WHERE scope = ? AND channel_id = ? AND (idempotency_key = ? OR idempotency_key GLOB ?)
+      WHERE scope = ? AND channel_id = ? AND idempotency_key IN (${keys.map(() => '?').join(', ')})
       ORDER BY idempotency_key`
-  ).bind(SCOPE, channelId, key, `${key}:r[0-9]`).all();
+  ).bind(SCOPE, channelId, ...keys).all();
   return rows?.results || [];
 }
 
@@ -64,25 +64,28 @@ export async function remakeDailyLongform(db, { channelId, day, nowIso = new Dat
 
 /** Where today's long episode stands and what the scheduler last decided about it: the reason of a wait, readable from outside. */
 export async function readLongformRunState(db, { channelId, day }) {
+  const failure = (err) => ({ error: String(err?.message || err).slice(0, 160) });
   const [runs, lane] = await Promise.all([
-    longformRunsOfDay(db, channelId, day),
+    longformRunsOfDay(db, channelId, day).catch(failure),
     db.prepare(
-      `SELECT json_extract(detail_json, '$.status') AS status, created_at FROM omega_audit_log
-        WHERE action = 'PRODUCTION_RELEASE_LANE' AND channel_id = ? AND json_extract(detail_json, '$.lane') = 'longform'
+      `SELECT detail_json, created_at FROM omega_audit_log
+        WHERE action = 'PRODUCTION_RELEASE_LANE' AND channel_id = ? AND instr(detail_json, '"lane":"longform"') > 0
         ORDER BY created_at DESC LIMIT 1`
-    ).bind(channelId).first(),
+    ).bind(channelId).first().catch(failure),
   ]);
-  const last = runs.at(-1);
-  let saved = {};
-  try { saved = JSON.parse(last?.response_json) || {}; } catch { /* a run with nothing saved yet */ }
+  const parse = (text) => { try { return JSON.parse(text) || {}; } catch { return {}; } };
+  const last = runs.error ? null : runs.at(-1);
+  const saved = parse(last?.response_json);
+  const decision = parse(lane?.detail_json);
   return {
-    run: runs.length,
+    run: runs.error ? null : runs.length,
     status: last?.status || null,
     code: saved.code || null,
     attempts: Number(saved.attempts || 0),
     provider_failure: saved.provider_failure || null,
     episode_id: saved.episode_id || null,
     updated_at: last?.updated_at || null,
-    scheduler: lane ? { status: lane.status, at: lane.created_at } : null,
+    scheduler: lane && !lane.error ? { status: decision.status || null, reason: decision.reason || null, at: lane.created_at } : null,
+    read_error: runs.error || lane?.error || null,
   };
 }

@@ -38,6 +38,7 @@ async function runLongformLane(env, state, { channelId, cairo, fetchImpl }) {
   const release = await releaseDailyLongformEpisode(env, { channelId, workdayDate: cairo.date, fetchImpl })
     .catch(failed('LONGFORM_SWEEP_ERROR'));
   return {
+    reason: release?.shorts_gate?.reason || release?.error || null,
     status: release?.status || (release?.episode_id ? 'RELEASED' : null),
     produced: Boolean(release?.episode_id),
     continue_now: release?.continue_now === true,
@@ -82,7 +83,7 @@ export async function runProductionReleaseLane(rawEnv, {
     channelId,
     correlationId: createCorrelationId('OMG-LANE'),
     outcome: 'OK',
-    detail: { lane, status: outcome.status, produced: outcome.produced, studio_dispatch: render?.reason || null },
+    detail: { lane, status: outcome.status, reason: outcome.reason || null, produced: outcome.produced, studio_dispatch: render?.reason || null },
   }).catch(() => {});
   return { ok: true, channel_id: channelId, lane, ...outcome, studio_catchup_dispatch: render };
 }

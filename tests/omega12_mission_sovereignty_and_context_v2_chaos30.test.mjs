@@ -294,3 +294,9 @@ test('Chaos #30.7: Khalid critic uses native Gemini responseSchema, falls back o
   assert.deepEqual(res.banned_motifs, ['زحام القاهرة', 'التنفس', 'ورشة نجارة']);
   assert.ok(res.revision_guidance_ar.length > 260, 'Synthesized revision_guidance_ar must exceed legacy 260-char cap');
 });
+
+test('The team serves the channel goal and is told to carry it to the widest audience, within its limits', () => {
+  const text = buildChannelMissionDirective({ channel_name: 'قناة', core_goal_ar: 'نشر الخير' });
+  assert.ok(text.indexOf('نشر الخير') < text.indexOf('لأكبر عدد من الناس'), 'the channel goal comes first');
+  assert.match(text, /ولا يأتي على حساب الصدق أو الضوابط/);
+});
