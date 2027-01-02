@@ -25,10 +25,11 @@ const PAID_GROK_LEAVE_FOR_FREE_MS = 46000;
 const MAX_PROMPT_TOKENS = 30000;
 const REASONING_RESERVE_TOKENS = 3000;
 
-/** Only the ideas and words a viewer hears. Founder private messages never go to this provider. */
+/** Only the ideas, the words a viewer hears, and the written direction of each scene (its prompts included). Founder private messages never go to this provider. */
 const CAPABILITY_EFFORT = Object.freeze({
   production_workday_episode_release: 'low',
   longform_mini_council_pitch: 'low',
+  studio_scene_authoring: 'low',
 });
 
 const isOn = (value) => String(value ?? '').trim().toLowerCase() === 'true';

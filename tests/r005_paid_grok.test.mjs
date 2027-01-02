@@ -19,6 +19,7 @@ import { callPaidGrok } from '../functions/_infrastructure/providers/grok-gatewa
 import {
   PAID_GROK_MAX_CALL_USD, choosePaidGrokModel, estimatePaidGrokUsd, isPaidGrokEnabled,
 } from '../functions/_domain/provider/paid-grok-policy.js';
+import { onRequestPost as writeScene } from '../functions/api/scene-author.js';
 import { REPO_ROOT, createIsolatedD1, installNoLiveEgressGuard } from './helpers/r003_isolated_harness.mjs';
 
 const WRITER = 'production_workday_episode_release';
@@ -214,4 +215,36 @@ test('Without Grok, with Grok failing, or with too little time, the writer still
     assert.ok(!order.includes('grok'));
     assert.equal(result.provider, 'sandbase_deepseek_paid_emergency');
   }
+});
+
+test('the Studio gets scenes written by Grok through the site, never the key, and a clear refusal otherwise', async () => {
+  const d1 = await setup();
+  const env = prodEnv(d1.db, { STUDIO_BRIDGE_KEY: 'bridge-fixture' });
+  const sent = [];
+  const fetchImpl = async (url, init = {}) => {
+    if (url.endsWith('/language-models')) return Response.json({ models: [GROK_47] });
+    sent.push(JSON.parse(init.body));
+    return grokReply('grok-4.7', { text: '{"scenes":[]}' });
+  };
+  const post = async (body, { auth = 'Bearer bridge-fixture', over = {} } = {}) => {
+    const response = await writeScene({
+      request: new Request('https://site.test/api/scene-author', { method: 'POST', headers: { Authorization: auth }, body: JSON.stringify(body) }),
+      env: { ...env, ...over }, fetchImpl,
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const ask_ = { prompt: 'اكتب مشهد', channel_id: 'tamanina_space' };
+
+  assert.equal((await post(ask_, { auth: 'Bearer wrong' })).status, 401);
+  assert.equal((await post(ask_, { over: { STUDIO_BRIDGE_KEY: '' }, auth: '' })).status, 401, 'no configured secret means closed, not open');
+  assert.equal((await post({ channel_id: 'tamanina_space' })).status, 400);
+  assert.equal((await post({ ...ask_, channel_id: 'zozo_crew' })).body.error, 'GROK_DISABLED');
+  assert.equal(sent.length, 0);
+
+  const good = await post(ask_);
+  assert.deepEqual([good.status, good.body.ok, good.body.text, good.body.model], [200, true, '{"scenes":[]}', 'grok-4.7']);
+  assert.ok(!JSON.stringify(good.body).includes(env.XAI_API_KEY));
+  assert.equal(d1.sql.prepare("SELECT COUNT(*) n FROM omega_emergency_spend_ledger WHERE capability='studio_scene_authoring' AND status='SETTLED'").get().n, 1);
+  assert.equal((await post({ ...ask_, prompt: 'ن'.repeat(90000) })).body.error, 'GROK_CALL_TOO_LARGE');
+  assert.equal(sent.length, 1);
 });
