@@ -83,6 +83,7 @@ export async function readLongformRunState(db, { channelId, day }) {
     code: saved.code || null,
     attempts: Number(saved.attempts || 0),
     provider_failure: saved.provider_failure || null,
+    last_note: Array.isArray(saved.notes) ? saved.notes.at(-1) || null : null,
     episode_id: saved.episode_id || null,
     updated_at: last?.updated_at || null,
     scheduler: lane && !lane.error ? { status: decision.status || null, reason: decision.reason || null, at: lane.created_at } : null,
