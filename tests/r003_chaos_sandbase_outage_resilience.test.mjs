@@ -475,7 +475,7 @@ test('Chaos #5: /astra/ Competitor insights display real Arabic video titles, 32
   assert.ok(html.includes('https://www.youtube.com/watch?v=bSxo1C66qVs'));
   assert.ok(html.includes('الهوك:'));
   assert.ok(html.includes('البصريات:'));
-  assert.ok(html.includes('الاستفادة لطمأنينة:'));
+  assert.ok(html.includes('الاستفادة للقناة:'));
   assert.equal(html.includes('<script>'), false, 'HTML must be strictly XSS-escaped');
   assert.equal(html.includes('javascript:'), false, 'Must NEVER render javascript: links');
 });

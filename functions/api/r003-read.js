@@ -11,8 +11,10 @@
  *   5. `publish_confirmed` is emitted ONLY with a verified matching scoped publish receipt (G04).
  */
 
-import { allowed,version } from '../_astra-command.js';
+import { dashboardAuthorized } from '../_dashboard-session.js';
+import { allowed,version,grants,registrationTarget } from '../_astra-command.js';
 import { astraRead } from '../_astra-read.js';
+import { withRegisteredChannels } from '../_infrastructure/d1/channel-grant-repository.js';
 import { resolveEmergencyDailyCapUsd } from '../_domain/provider/emergency-spend-policy.js';
 import { isAuthorizedRequest, isStrictFounderAuthorized } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
@@ -40,6 +42,12 @@ function jsonResp(body, status = 200) {
 }
 
 function parseAuthorizedScopes(env = {}) {
+  const scopes = configuredScopes(env);
+  for (const id of env?.REGISTERED_CHANNEL_IDS || []) scopes.add(`p2media:${id}`);
+  return scopes;
+}
+
+function configuredScopes(env = {}) {
   const raw = String(env?.P2MEDIA_R003_AUTHORIZED_SCOPES || '').trim();
   if (raw) {
     return new Set(
@@ -82,7 +90,7 @@ async function readKillSwitchSafe(db) {
 }
 
 export async function onRequestGet({ request, env: rawEnv }) {
-  const env = hydrateEnvConfig(rawEnv || {});
+  let env = hydrateEnvConfig(rawEnv || {});
   const db = env?.DB || null;
   const nowIso = new Date().toISOString();
   const url = new URL(request.url);
@@ -104,6 +112,7 @@ export async function onRequestGet({ request, env: rawEnv }) {
     }, 401);
   }
 
+  env = await withRegisteredChannels(env);
   const ctrl = await readKillSwitchSafe(db);
   if (!ctrl.ok) {
     return jsonResp({
@@ -128,6 +137,16 @@ export async function onRequestGet({ request, env: rawEnv }) {
 
   if(view==='astra_channels'){
     if(flags.forced_off||!db)return jsonResp({channels:[]},403);
+    if(url.searchParams.get('registration')==='1'){
+      if(String(env.P2MEDIA_FF_R003_UI_COMMANDS_V2)!=='true'||!businessId||!allowed(env,businessId)||
+         ['global','studio_release','zozo_crew'].includes(businessId)||!await dashboardAuthorized(request,env))return jsonResp({available:[]},403);
+      const source=await version(db,businessId);
+      if(!source||source.paused)return jsonResp({available:[]},403);
+      const rows=await db.prepare('SELECT id FROM creator_channels').all().catch(()=>null);
+      if(!Array.isArray(rows?.results))return jsonResp({available:[]},503);
+      const taken=new Set(rows.results.map(row=>row.id));
+      return jsonResp({available:[...grants(env)].filter(id=>!taken.has(id)&&registrationTarget(env,id))});
+    }
     const rows=await db.prepare('SELECT id,name FROM creator_channels ORDER BY name').all().catch(()=>({results:[]}));
     const list=(rows?.results||[]).filter(c=>allowed(env,c.id));
     return jsonResp({channels:list});

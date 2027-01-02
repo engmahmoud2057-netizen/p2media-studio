@@ -1,0 +1,59 @@
+<!doctype html><html lang="ar" dir="rtl"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Astra · قناتك في لمحة</title>
+<link rel="icon" href="data:,"><style>
+@font-face{font-family:V;src:url(@vazir.woff2);font-weight:100 900}
+@font-face{font-family:M;src:url(@manrope.woff2);font-weight:200 800}
+.sky,.cover{background-image:url(@lake.jpg)}
+@@CSS@@
+</style></head><body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
+<symbol id="star" viewBox="0 0 24 24"><path d="M10 2Q11 10 19 12Q11 13 10 22Q9 13 1 12Q9 10 10 2M19 1V7M16 4H22"/></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M21 12H3m7-7-7 7 7 7"/></symbol>
+<symbol id="graph" viewBox="0 0 24 24"><path d="M4 19v-6m8 6V4m8 15V9"/></symbol>
+<symbol id="note" viewBox="0 0 24 24"><path d="M20 14V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h3v4l6-4h4a2 2 0 0 0 2-2v-2M7 8h9M7 13h6"/></symbol>
+</defs></svg>
+<div class="sky"></div>
+<header><strong dir="ltr"><svg><use href="#star"/></svg>Astra</strong><span class="sample">بيانات تجريبية</span>
+<button class="glass" id="tour"><svg><use href="#star"/></svg>جولة سريعة</button></header>
+<main>
+<div class="hero"><div><div class="label">ملخّص قناتك</div><h1 id="channel"></h1><p>تابع أداء القناة وراجع فكرة الحلقة الجاية.</p></div>
+<button id="orb" disabled aria-label="لوّح لأسترا"><img alt="" src="@pose.png"></button></div>
+<div class="grid">
+<section id="episode"><div class="head"><h2>الحلقة الجاية</h2><span class="status">فكرة قيد المراجعة</span></div>
+<div class="cover"><span>صورة توضيحية</span><h3 id="title"></h3></div>
+<p class="desc">إيه رأيك في العنوان؟ تقدر تقترح تعديل قبل بدء الإنتاج.</p>
+<button class="primary" id="feedback"><svg><use href="#note"/></svg>اكتب ملاحظتك<svg><use href="#arrow"/></svg></button>
+</section>
+<section id="performance"><div class="head"><h2><svg><use href="#graph"/></svg>أداء القناة</h2><small id="date"></small></div>
+<div class="metrics" role="group" aria-label="اختار المؤشر"></div>
+<div class="plot" dir="ltr"><svg id="curve" aria-hidden="true" viewBox="0 0 500 102" preserveAspectRatio="none"></svg>
+<input type="range" id="day" min="0" aria-label="تاريخ القياس">
+<div id="dates"></div></div>
+<output id="reading" for="day"></output>
+<p id="meaning"></p><small class="tip">اختار رقم لعرض معناه، واسحب على الرسم لمشاهدة يوم محدد.</small>
+</section>
+</div>
+<section id="help"><h2>أسئلة سريعة</h2>
+<details><summary>أبدأ منين؟</summary><p>لو وقتك محدود، اقرأ عنوان الحلقة أولًا. لو عندك تعديل، افتح «اكتب ملاحظتك». ولو حابب تفهم الأرقام، اختار أي مؤشر في «أداء القناة».</p></details>
+<details><summary>هل الحلقة اتنشرت؟</summary><p>الحلقة المعروضة مثال لفكرة تحت المراجعة. الصورة للتوضيح فقط. مفيش فيديو منشور أو إجراء نشر من المعاينة دي.</p></details>
+<details><summary>إزاي أوصّل ملاحظتي للفريق؟</summary><p>اكتب رأيك، وبعدها انسخ الرسالة والصقها في محادثتك مع الفريق. إرسال الرسالة بيتم من عندك. النص مش بيتحفظ بعد إغلاق الملف.</p></details>
+<details><summary>هل دي بيانات قناتي الحقيقية؟</summary><p>دي عيّنة لتجربة التصميم من غير تسجيل دخول. مش متصلة بحساب يوتيوب، والأرقام مش بتتحدّث تلقائيًا.</p></details>
+</section>
+<footer dir="ltr">Astra &nbsp; · &nbsp; P2Media</footer>
+</main>
+<dialog id="guide" aria-labelledby="guideTitle"><button class="close" aria-label="إغلاق">×</button>
+<small id="number"></small><h2 id="guideTitle"></h2><p id="explain"></p>
+<div class="row"><button id="go" class="primary"></button><button id="next"></button></div></dialog>
+<dialog id="form" aria-labelledby="formTitle"><button class="close" aria-label="إغلاق">×</button>
+<small>رسالة للفريق</small><h2 id="formTitle">رأيك في الحلقة</h2><p id="subject"></p>
+<label for="memo">إيه اللي تحب تغيّره؟</label><textarea id="memo" rows="4" dir="auto" placeholder="مثال: خلّوا العنوان أقصر وأقرب للناس."></textarea>
+<p class="hint">انسخ الرسالة وابعتها في محادثتك مع الفريق. مفيش إرسال تلقائي، والمسودة بتختفي لو قفلت الملف.</p>
+<button class="primary" id="copy" disabled>نسخ الرسالة</button>
+<p id="result" role="status"></p><textarea id="manual" aria-label="الرسالة للنسخ اليدوي" hidden rows="5" readonly></textarea></dialog>
+<noscript>افتح الملف في متصفح يدعم JavaScript لتجربة الواجهة.</noscript>
+<script>const sample=@@DEMO@@;
+@@UI@@
+</script><script>@@ORBIT@@</script>
+<script type="text/plain" id="licenses">@@LICENSE@@</script></body></html>

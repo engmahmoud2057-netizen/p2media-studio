@@ -51,7 +51,7 @@ export function councilPanel(m, e, icon, { compact = false } = {}) {
   ].filter(Boolean);
 
   const rejected = !compact && Array.isArray(c.rejected) && c.rejected.length
-    ? `<div class="sub-block"><h3>أفكار اترفضت وليه</h3>${c.rejected.map((r) =>
+    ? `<div class="sub-block"><h3>أسباب استبعاد الأفكار</h3>${c.rejected.map((r) =>
         `<p class="meta">• <b>${e(r.topic)}</b>${r.reason ? ' — ' + e(r.reason) : ''}</p>`
       ).join('')}</div>`
     : '';
@@ -62,21 +62,23 @@ export function councilPanel(m, e, icon, { compact = false } = {}) {
 
   return `<section class="council">
     <div class="between">
-      <h2>${icon('sun', 22)}متابعة مجلس الفجر وقرار اليوم</h2>
+      <h2>${icon('sun', 22)}مجلس الفجر</h2>
       <small>${e(c.meeting_date || '')}${c.meeting_time_cairo ? ' · ' + e(c.meeting_time_cairo) + ' القاهرة' : ''}</small>
     </div>
     ${stepper}
     ${c.summary ? `<p class="council-summary">${e(c.summary)}</p>` : ''}
+    ${!compact&& (slotsHtml||chips.length||rejected||dissent)?`<button class="more" data-expand aria-expanded="false">تفاصيل القرار ${icon('down',16)}</button><div class="decision" hidden>`:''}
     ${slotsHtml ? `<div class="slots-grid">${slotsHtml}</div>` : ''}
     ${chips.length ? `<div class="chips" aria-label="الأدلة المستخدمة في القرار">${chips.map((txt) => `<span class="chip">${txt}</span>`).join('')}</div>` : ''}
     ${rejected}${dissent}
+    ${!compact&&(slotsHtml||chips.length||rejected||dissent)?'</div>':''}
   </section>`;
 }
 
 export function competitorsPanel(m, e, icon) {
   const list = Array.isArray(m?.competitors) ? m.competitors : [];
   if (!list.length) {
-    return `<section><div class="between"><h2>${icon('eye', 22)}المنافسون والترند — استفدنا منهم في إيه؟</h2></div>
+    return `<section><div class="between"><h2>${icon('eye', 22)}رصد المنافسين والاتجاهات</h2></div>
       <p class="empty">لا توجد إشارات منافسين أو ترند مسجّلة لهذه القناة حالياً.</p></section>`;
   }
   const cards = list.map((item) => {
@@ -93,12 +95,12 @@ export function competitorsPanel(m, e, icon) {
     ${item.voice ? `<p class="meta"><b>الصوت والإيقاع:</b> ${e(item.voice)}</p>` : ''}
     ${item.visual ? `<p class="meta"><b>البصريات:</b> ${e(item.visual)}</p>` : ''}
     ${item.seo ? `<p class="meta"><b>الـ SEO والكلمات:</b> ${e(item.seo)}</p>` : ''}
-    ${item.angle ? `<p class="why"><b>الاستفادة لطمأنينة:</b> ${e(item.angle)}</p>` : ''}
+    ${item.angle ? `<p class="why"><b>الاستفادة للقناة:</b> ${e(item.angle)}</p>` : ''}
     ${yt ? `<div><a class="ep-link" href="${e(yt)}" target="_blank" rel="noopener noreferrer">مشاهدة الفيديو</a></div>` : ''}
   </div>`;
   }).join('');
   return `<section>
-    <div class="between"><h2>${icon('eye', 22)}المنافسون والترند — استفدنا منهم في إيه؟</h2><small>${list.length} إشارات موثّقة</small></div>
+    <div class="between"><h2>${icon('eye', 22)}رصد المنافسين والاتجاهات</h2><small>${list.length} إشارات موثّقة</small></div>
     <div class="insights-grid">${cards}</div>
   </section>`;
 }
@@ -123,19 +125,19 @@ export function studyNotesPanel(m, e, icon) {
   </button>`).join('');
 
   return `<section>
-    <div class="between"><h2>${icon('learn', 22)}ما درسه الفريق واكتشفه</h2><small>دروس وتجارب قيد القياس</small></div>
+    <div class="between"><h2>${icon('learn', 22)}دفتر التجارب والاكتشافات</h2><small>دروس وتجارب قيد القياس</small></div>
     ${badges.length ? `<div class="chips">${badges.map((b) => `<span class="chip">${b}</span>`).join('')}</div>` : ''}
     ${rows || '<p class="empty">لا توجد دروس مسجّلة بعد لهذه القناة.</p>'}
-    <p class="empty">الدروس والاكتشافات هنا منفصلة بصدق عن التطبيقات المُقاسة بالأثر (0028) حتى لا يُخلط الحفظ بالإثبات السببي.</p>
+    <p class="empty">تسجيل الدرس لا يثبت تأثيره على أداء القناة.</p>
   </section>`;
 }
 
 export function recentEpisodesPanel(m, e, icon) {
   const eps = Array.isArray(m?.episodes) ? m.episodes : [];
-  if (!eps.length) return '';
+  if (!eps.length) return '<section><h2>سجل الحلقات</h2><p class="empty">لا توجد حلقات معروضة لهذه القناة.</p></section>';
   const rows = eps.map((ep) => {
     const yt = safeYtLink(ep.youtube_url);
-    return `<div class="row ep-row">
+    return `<div class="row ep-row"><i class="avatar">${icon('production',20)}</i>
       <span class="text">
         <b>${e(ep.title)}</b>
         <span>${e(ep.format)}${ep.ypp_score != null ? ' · YPP ' + e(ep.ypp_score) : ''}${ep.created_at ? ' · ' + e(String(ep.created_at).slice(0, 10)) : ''}</span>
@@ -147,7 +149,7 @@ export function recentEpisodesPanel(m, e, icon) {
     </div>`;
   }).join('');
   return `<section>
-    <div class="between"><h2>${icon('production', 22)}سجل آخر الحلقات</h2><small>${eps.length} حلقات</small></div>
+    <div class="between"><h2>${icon('production', 22)}سجل الحلقات</h2><small>${eps.length} في السجل</small></div>
     ${rows}
   </section>`;
 }
@@ -155,27 +157,21 @@ export function recentEpisodesPanel(m, e, icon) {
 export function providerHealthPanel(m, e, icon) {
   const h = m?.health;
   if (!h) return '';
-  const spendText = h.emergency_spent_usd != null
-    ? `$${Number(h.emergency_spent_usd).toFixed(3)} / $${Number(h.emergency_cap_usd || 0.2).toFixed(2)}`
+  const spendText = Number.isFinite(h.emergency_spent_usd)
+    ? '$'+h.emergency_spent_usd.toFixed(3)+(Number.isFinite(h.emergency_cap_usd)?' / $'+h.emergency_cap_usd.toFixed(2):'')
     : 'غير مسجّل';
-  return `<section>
-    <div class="between"><h2>${icon('resources', 22)}صحة المحرك والمزوّدين</h2><small>تحديث حي بدون أسرار</small></div>
-    <div class="chips">
-      <span class="chip ${e(h.gemini?.tone || '')}">Gemini: ${e(h.gemini?.label || 'غير معروف')}</span>
-      <span class="chip ${e(h.sandbase?.tone || '')}">SandBase: ${e(h.sandbase?.label || 'غير معروف')}</span>
-      <span class="chip">طوارئ اليوم: <bdi dir="ltr">${e(spendText)}</bdi></span>
-    </div>
+  const provider=(label,data)=>`<div class="provider"><b dir="ltr">${label}</b><span class="tag ${e(data?.tone||'')}">${e(data?.label||'غير معروف')}</span></div>`;
+  return `<section class="providers"><h2>${icon('resources',21)}حالة المزوّدين</h2>
+    ${provider('Gemini',h.gemini)}${provider('SandBase',h.sandbase)}
+    <div class="provider"><small>إنفاق الطوارئ اليوم</small><bdi dir="ltr">${e(spendText)}</bdi></div>
   </section>`;
 }
 
 function renderMeterBar(label, pct, subtext, tone, e) {
-  const hasVal = Number.isFinite(pct);
-  const clamped = hasVal ? Math.max(0, Math.min(100, Math.round(pct))) : 0;
+  const value=Number.isFinite(pct)?Math.max(0,Math.min(100,Math.round(pct))):null;
   return `<div class="intel-meter">
-    <div class="between"><b>${e(label)}</b><strong dir="ltr">${hasVal ? `${clamped}%` : '—'}</strong></div>
-    <div class="meter-track" role="progressbar" aria-valuenow="${clamped}" aria-valuemin="0" aria-valuemax="100" aria-label="${e(label)}">
-      <span class="meter-fill ${e(tone || 'blue')}" style="width:${clamped}%"></span>
-    </div>
+    <div class="between"><b>${e(label)}</b><strong dir="ltr">${value===null?'—':value+'%'}</strong></div>
+    ${value===null?'':`<progress class="${e(tone)}" value="${value}" max="100" aria-label="${e(label)}"></progress>`}
     ${subtext ? `<small>${e(subtext)}</small>` : ''}
   </div>`;
 }
@@ -188,29 +184,22 @@ export function intelligencePanel(m, e, icon, { compact = false } = {}) {
   const layers = intel.layers_summary || {};
   const lessons = Array.isArray(intel.top_lessons) ? intel.top_lessons : [];
 
-  const sensorsSub = `${mt.pure_human_comments ?? 0} تعليق بشري صافي${mt.self_comments_filtered ? ` (عزل ${mt.self_comments_filtered} ذاتي)` : ''}`;
+  const sensorsSub = `${mt.pure_human_comments ?? '—'} تعليق بشري صافي${mt.self_comments_filtered ? ` (عزل ${mt.self_comments_filtered} ذاتي)` : ''}`;
   const viralitySub = mt.avg_stayed_to_watch_pct != null || mt.avg_completion_pct != null
     ? `البقاء ${mt.avg_stayed_to_watch_pct ?? '—'}% (هدف 70%) · الإكمال ${mt.avg_completion_pct ?? '—'}% (هدف 85%)`
     : 'بانتظار قياس Shorts Feed من يوتيوب';
-  const learningSub = `${mt.validated_experiences ?? 0} مثبتة · ${mt.candidate_experiences ?? 0} قيد التجربة · ${mt.active_memories ?? 0} درس ذاكرة`;
+  const learningSub = `${mt.validated_experiences ?? '—'} مثبتة · ${mt.candidate_experiences ?? '—'} قيد التجربة · ${mt.active_memories ?? '—'} درس ذاكرة`;
 
   const metersHtml = `<div class="intel-grid">
-    ${renderMeterBar('نضج الحواس والبيانات', intel.sensors_pct, sensorsSub, intel.sensors_pct >= 75 ? 'green' : 'blue', e)}
-    ${renderMeterBar('الاقتراب من الفيروسية', intel.virality_pct, viralitySub, (intel.virality_pct ?? 0) >= 70 ? 'green' : 'blue', e)}
-    ${renderMeterBar('تحويل التجارب لخبرات مثبتة', intel.learning_pct, learningSub, intel.learning_pct >= 50 ? 'green' : 'blue', e)}
+    ${renderMeterBar('جاهزية البيانات', intel.sensors_pct, sensorsSub, intel.sensors_pct >= 75 ? 'green' : 'blue', e)}
+    ${renderMeterBar('مؤشر الانتشار', intel.virality_pct, viralitySub, (intel.virality_pct ?? 0) >= 70 ? 'green' : 'blue', e)}
+    ${renderMeterBar('تحويل التجارب إلى خبرات', intel.learning_pct, learningSub, intel.learning_pct >= 50 ? 'green' : 'blue', e)}
   </div>`;
 
-  const orHtml = `<div class="or-box">
-    <div class="between">
-      <b>جاهزية بحوث العمليات (Operations Research)</b>
-      <span class="tag ${or.ready ? 'green' : 'blue'}" dir="ltr">${e(or.progress_pct ?? 0)}%</span>
-    </div>
-    <div class="meter-track" role="progressbar" aria-valuenow="${Math.max(0, Math.min(100, Number(or.progress_pct || 0)))}" aria-valuemin="0" aria-valuemax="100" aria-label="جاهزية بحوث العمليات">
-      <span class="meter-fill ${or.ready ? 'green' : 'blue'}" style="width:${Math.max(0, Math.min(100, Number(or.progress_pct || 0)))}%"></span>
-    </div>
-    <p class="meta">${e(or.status_ar || '')}</p>
+  const orHtml = intel.or_readiness?`<div class="or-box">
+    ${renderMeterBar('جاهزية بحوث العمليات',or.progress_pct,or.status_ar,or.ready?'green':'blue',e)}
     ${!compact && or.next_unlock_ar ? `<small>${e(or.next_unlock_ar)}</small>` : ''}
-  </div>`;
+  </div>`:'';
 
   const quotesHtml = !compact && (intel.khalid_quote_ar || intel.salma_quote_ar)
     ? `<div class="slots-grid">
@@ -229,21 +218,17 @@ export function intelligencePanel(m, e, icon, { compact = false } = {}) {
       </div>`
     : '';
 
-  const layerChips = `<div class="chips">
-    <span class="chip green">النضج الإجمالي: <bdi dir="ltr">${e(intel.maturity_pct ?? 0)}%</bdi></span>
-    ${layers.label_ar ? `<span class="chip">${e(layers.label_ar)}</span>` : ''}
-    <span class="chip">توقع النمو (30 يوم): <bdi dir="ltr">+35% – 55%</bdi></span>
-  </div>`;
-
+  const maturity=Number.isFinite(intel.maturity_pct)?Math.min(100,Math.max(0,Math.round(intel.maturity_pct))):null;
   return `<section class="intel-panel">
-    <div class="between">
-      <h2>${icon('star', 22)}تطور الذكاء المؤسسي</h2>
-      ${compact ? `<button data-page="learn">التفاصيل والدروس ${icon('left', 15)}</button>` : `<small>قياس حي من D1 بـ $0.00</small>`}
+    <div class="between"><h2>${icon('star',22)}تطور الذكاء المؤسسي</h2>
+    ${compact?`<button data-page="learn">التفاصيل ${icon('left',15)}</button>`:''}</div>
+    <div class="maturity">
+      <div class="dial"><svg viewBox="0 0 100 100" aria-hidden="true">
+        <circle cx="50" cy="50" r="43"/>${maturity===null?'':`<circle class="fill" cx="50" cy="50" r="43" pathLength="100" stroke-dasharray="${maturity} 100"/>`}</svg><strong dir="ltr">${maturity===null?'—':maturity+'%'}</strong></div>
+      <div><b>النضج الإجمالي</b><p>${e(layers.label_ar||'لا تتوفر تفاصيل الطبقات.')}</p></div>
     </div>
-    ${layerChips}
     ${metersHtml}
     ${orHtml}
-    ${quotesHtml}
-    ${lessonsHtml}
+    ${quotesHtml}${lessonsHtml}
   </section>`;
 }

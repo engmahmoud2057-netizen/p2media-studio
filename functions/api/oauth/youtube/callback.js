@@ -8,6 +8,7 @@ import {
   ensureResourceManagerTables,
 } from '../../../_resource-manager.js';
 import { ensureChannelFactoryTables } from '../../../_channel-factory.js';
+import { grantChannel } from '../../../_infrastructure/d1/channel-grant-repository.js';
 import { syncLiveYouTubeChannelStats } from '../../channels.js';
 import { syncYouTubeReportingJobsAndReports } from '../../../_audience-intelligence.js';
 import {
@@ -32,7 +33,7 @@ function slugifyChannelId(raw, fallbackYtId) {
 function redirectHomeWithParams(requestUrl, env, paramsObj) {
   const base = String(env?.CREATOR_OS_BASE_URL || new URL(requestUrl).origin).replace(/\/+$/, '');
   const qs = new URLSearchParams(paramsObj).toString();
-  return Response.redirect(`${base}/?${qs}`, 302);
+  return Response.redirect(`${base}/astra/?${qs}`, 302);
 }
 
 export async function onRequestGet({ request, env }) {
@@ -151,22 +152,30 @@ export async function onRequestGet({ request, env }) {
   if (existingRow) {
     let bible = {};
     try { bible = JSON.parse(existingRow.character_bible_json || '{}'); } catch (_) {}
-    const ids = [existingRow.youtube_channel_id, bible?.youtube_channel_id].map(id => String(id || '').trim()).filter(Boolean);
-    if (!ids.length || ids.some(id => id !== ytChannelId)) {
+    // 'PENDING' means registered but never linked: the first link needs a founder-started flow.
+    const ids = [existingRow.youtube_channel_id, bible?.youtube_channel_id].map(id => String(id || '').trim())
+      .filter(id => id && id !== 'PENDING');
+    if (!ids.length && state.founder !== true) {
+      return redirectHomeWithParams(request.url, env, { oauth_error: 'founder_session_required' });
+    }
+    if (ids.some(id => id !== ytChannelId)) {
       return redirectHomeWithParams(request.url, env, { oauth_error: 'youtube_channel_mismatch' });
     }
     bible.youtube_channel_id = ytChannelId;
     bible.youtube_handle = ytHandle;
     bible.oauth_verified_at = cairo.iso;
     const saved = await db.prepare(
-      `UPDATE creator_channels SET handle = ?, subscribers = ?, character_bible_json = ?, updated_at = ?
+      `UPDATE creator_channels SET youtube_channel_id = ?, handle = ?, subscribers = ?, character_bible_json = ?, updated_at = ?
        WHERE id = ? AND youtube_channel_id IS ? AND character_bible_json IS ?`,
-    ).bind(ytHandle, ytSubs, JSON.stringify(bible), cairo.iso, targetChannelId,
+    ).bind(ytChannelId, ytHandle, ytSubs, JSON.stringify(bible), cairo.iso, targetChannelId,
       existingRow.youtube_channel_id, existingRow.character_bible_json).run();
     if (saved?.success !== true || Number(saved.meta?.changes) !== 1) {
       return redirectHomeWithParams(request.url, env, { oauth_error: 'youtube_channel_binding_changed' });
     }
   } else {
+    if (state.founder !== true) {
+      return redirectHomeWithParams(request.url, env, { oauth_error: 'founder_session_required' });
+    }
     const newBible = {
       channel_id: targetChannelId,
       youtube_channel_id: ytChannelId,
@@ -183,21 +192,21 @@ export async function onRequestGet({ request, env }) {
     };
     await db.prepare(
       `INSERT INTO creator_channels (
-        id, name, handle, niche_ar, dialect, format_mix, status, ypp_status,
-        subscribers, watch_hours_28d, views_28d, avg_pct_viewed, ctr_percent,
-        character_bible_json, auto_pilot_enabled, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'egyptian', 'shorts_and_long', 'active', 'growing_to_1000', ?, 0, ?, 0, 0, ?, 0, ?, ?)`,
+        id, name, handle, youtube_channel_id, niche_ar, default_dialect, ypp_status,
+        subscribers, views_28d, character_bible_json, auto_pilot_enabled, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 'egyptian', 'growing_to_1000', ?, ?, ?, 0, ?)`,
     ).bind(
       targetChannelId,
       ytTitle,
       ytHandle,
+      ytChannelId,
       String(cfProject?.founder_idea_ar || ytDesc || ytTitle).slice(0, 260),
       ytSubs,
       ytViews,
       JSON.stringify(newBible),
       cairo.iso,
-      cairo.iso,
     ).run();
+    await grantChannel(db, targetChannelId);
   }
 
   await ensureResourceManagerTables(db);

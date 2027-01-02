@@ -49,7 +49,8 @@ export function resolveR003CohortAllowlist(env = {}) {
       .map((s) => s.trim())
       .filter((s) => /^[a-z0-9_-]{2,64}$/i.test(s)),
   )];
-  return Object.freeze(ids);
+  // A founder-registered channel joins an active cohort; it never creates one.
+  return Object.freeze(ids.length ? [...ids, ...(env?.REGISTERED_CHANNEL_IDS || [])] : ids);
 }
 
 /**

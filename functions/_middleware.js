@@ -13,6 +13,10 @@ export async function onRequest(context) {
   }
   const req=context.request;
   const url=new URL(req.url);
+  // The old root dashboard was removed; keep the query string for OAuth results and bookmarks.
+  if(url.pathname==='/'&&['GET','HEAD'].includes(req.method)){
+    return new Response(null,{status:302,headers:{Location:'/astra/'+url.search,'Cache-Control':'no-store'}});
+  }
   let isAstra=req.headers.get('x-astra')==='1';
   if(req.method==='POST' && req.headers.has('x-p2media-dashboard') && !isAstra){
     const ref=req.headers.get('referer')||'';

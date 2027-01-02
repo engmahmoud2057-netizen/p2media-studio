@@ -1,7 +1,7 @@
 export const actions={
  toggle_autopilot:['channels','تغيير التشغيل التلقائي'],
  sync_youtube_stats:['channels','مزامنة يوتيوب'],
- add_channel:['channels','إضافة قناة متوقفة','id','name','handle','youtube_channel_id'],
+ add_channel:['channels','إضافة قناة متوقفة','name','handle','youtube_channel_id','niche_ar','default_dialect'],
  update_character_bible:['channels','تحديث دليل الشخصيات','character_bible'],
  emergency_kill_switch:['omega-control','إيقاف طارئ للشركة كلها'],
  reconcile_control_state:['omega-control','تسوية تشغيل الشركة','founder_approval_ref','omega_enabled'],

@@ -7,6 +7,7 @@ import {
   buildAstraProviderHealth,
   buildAstraIntelligenceOverview,
 } from './_domain/astra/astra-council-projection-policy.js';
+import { latestEditorialNotes } from './_domain/astra/astra-team-notes-policy.js';
 
 // Optional read projection. No bootstrap, no raw prompts, private notes or task artifacts.
 export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd } = {}) {
@@ -129,6 +130,15 @@ export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd } 
   let councilDecisionObj = null;
   try { councilDecisionObj = latestMeeting?.decision_json ? JSON.parse(latestMeeting.decision_json) : null; } catch {}
 
+  const [noteRows, identity] = await Promise.all([
+    rows(`SELECT employee_id, lesson_ar, created_at FROM employee_individual_memory
+      WHERE channel_id=? ORDER BY created_at DESC LIMIT 100`, id),
+    first('SELECT youtube_channel_id FROM creator_channels WHERE id=?', id),
+  ]);
+  const notes = latestEditorialNotes(noteRows || []);
+  // null means the record could not be read, which is not the same as "not linked".
+  const linked = identity ? Boolean(identity.youtube_channel_id) && identity.youtube_channel_id !== 'PENDING' : null;
+
   const council = buildAstraCouncilBrief({
     meetingRow: latestMeeting,
     workdayRow: latestWorkday,
@@ -190,7 +200,8 @@ export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd } 
     name: channel.name,
     episode: latestEpisode?.title_ar || null,
     history: history && history.filter((v, i) => history.findIndex((h) => h.snapshot_date === v.snapshot_date) === i).slice(0, 28),
-    goals: goals && goals.map(withOwner),
+    goals: goals && goals.map((goal) => ({ ...withOwner(goal), note: notes[goal.owner] || null })),
+    linked,
     lessons: lessons && lessons.map(withOwner),
     council,
     competitors,

@@ -25,7 +25,7 @@ class AstraBrowser(unittest.TestCase):
                     if parsed.path == '/api/r003-read':
                         reads.append(req)
                         return route.fulfill(status=403, json={'error': {'code': 'SCOPE_DENIED'}})
-                    file = PUBLIC / (Path(parsed.path).name if not parsed.path.endswith('/') else 'index.html')
+                    file = PUBLIC / ('assets' if '/assets/' in parsed.path else '') / (Path(parsed.path).name if not parsed.path.endswith('/') else 'index.html')
                     if not file.is_file():
                         return route.abort()
                     return route.fulfill(path=str(file))
@@ -41,24 +41,59 @@ class AstraBrowser(unittest.TestCase):
                     self.assertEqual(page.locator('.numbers button').count(),4)
                     self.assertEqual(page.locator('nav button').count(),5)
                     self.assertEqual(page.locator('.columns section').count(),2)
+                    self.assertEqual(page.locator('.journey .signal').count(),3)
+                    self.assertEqual(page.locator('.journey .road li[aria-current=step]').count(),1)
+                    self.assertTrue(page.locator('.journey .blocker').is_visible())
                     boxes = [item.bounding_box() for item in page.locator('.columns section').all()]
                     self.assertTrue(boxes[1]['y'] >= boxes[0]['y']+boxes[0]['height']-1 or
                                     boxes[1]['x']+boxes[1]['width'] <= boxes[0]['x']+1)
                     self.assertGreater(len(page.screenshot()),5000)
+                page.locator('#add').click()
+                page.locator('#address').fill('https://example.org/@test')
+                page.locator('[data-next]').click()
+                self.assertEqual(page.locator('[data-create]').count(), 0)
+                page.locator('#address').fill('youtube.com/@Noor_Studio')
+                self.assertEqual(page.locator('#channelName').input_value(), 'Noor Studio')
+                page.locator('[data-next]').click()
+                page.locator('[data-edit]').click()
+                self.assertEqual(page.locator('#address').input_value(), 'youtube.com/@Noor_Studio')
+                page.locator('[data-next]').click()
+                page.locator('[data-create]').click()
+                page.get_by_text('انتهت المعاينة').wait_for()
+                page.keyboard.press('Escape')
                 page.locator('[data-metric="1"]').click()
                 self.assertEqual(page.locator('[data-metric="1"]').get_attribute('aria-pressed'),'true')
+                page.locator('nav [data-page=stats]').click()
+                self.assertEqual(page.locator('.ledger tbody tr:visible').count(),7)
+                page.locator('[data-history]').click()
+                page.locator('[data-metric="2"]').click()
+                self.assertEqual(page.locator('.ledger tbody tr:visible').count(),28)
                 page.locator('nav [data-page=team]').click()
+                page.locator('[data-filter=running]').click()
+                self.assertEqual(page.locator('[data-item]:visible').count(),1)
+                self.assertIn('يارا',page.locator('[data-item]:visible').inner_text())
+                page.locator('[data-filter=all]').click()
+                page.locator('[data-expand]').click()
+                self.assertTrue(page.locator('.decision').is_visible())
                 self.assertEqual(page.locator('[data-item]').count(),5)
                 page.locator('[data-item=team-0]').click()
                 self.assertIn('DEMO-0',page.locator('dialog').inner_text())
                 page.keyboard.press('Escape')
                 page.locator('nav [data-page=learn]').click()
+                page.locator('[data-filter=applied]').click()
+                self.assertEqual(page.locator('[data-item]:visible').count(),1)
+                self.assertEqual(page.locator('.intel-meter progress').count(),4)
                 page.locator('[data-item=learn-0]').click()
                 self.assertIn('غير مقاس',page.locator('dialog').inner_text())
                 page.keyboard.press('Escape')
+                page.locator('nav [data-page=production]').click()
+                self.assertIn('بانتظار قرار الإنتاج',page.locator('.feature').inner_text())
+                page.go_back()
+                page.wait_for_selector('.intel-panel')
                 page.locator('[data-choose]').click()
                 page.locator('[data-id=zozo_crew]').click()
                 page.get_by_text('التشغيل متوقف').wait_for()
+                self.assertFalse(page.locator('#add').is_visible())
                 self.assertNotIn('نور',page.locator('main').inner_text())
                 self.assertEqual(reads,[])
                 page.goto('https://astra.test/astra/?business_id=tamanina_space')
@@ -79,6 +114,7 @@ class AstraBrowser(unittest.TestCase):
             page = browser.new_page(locale='ar-EG')
             page.set_default_timeout(3500)
             posts = []
+            registrations = []
             scope = ['p2media','alpha']
             revoked = []
             def local(route):
@@ -90,9 +126,12 @@ class AstraBrowser(unittest.TestCase):
                     x=req.post_data_json
                     posts.append(x)
                     return route.fulfill(json={'code':'CONFIRMED','receipt':{
-                        'action':x['action'],'business_id':'alpha','revision':'v1','key':x['idempotency_key']}})
+                        'action':x['action'],'business_id':'alpha','revision':'v1','key':x['idempotency_key'],
+                        **({'channel_id':'noor_studio'} if x['action']=='add_channel' else {})}})
                 if u.path == '/api/r003-read':
                     q=parse_qs(u.query)
+                    if 'registration' in q:
+                        registrations.append(req.url)
                     if q['view']==['astra_channels']:
                         return route.fulfill(json={'channels':[] if revoked else [{'id':'alpha','name':'حساب التجربة'}]})
                     return route.fulfill(json={'contract_version':'2.0.0-draft.1',
@@ -101,7 +140,7 @@ class AstraBrowser(unittest.TestCase):
                         'requested_scope':scope,'snapshot':{'scope':scope,'paused':False},
                         'astra':{'version':1,'name':'حساب التجربة','control':{'revision':'v1'},
                                  'history':[{'subscribers':326}],'lessons':[None],'goals':[]}})
-                return route.fulfill(path=str(PUBLIC / ('index.html' if u.path.endswith('/') else Path(u.path).name)))
+                return route.fulfill(path=str(PUBLIC / ('assets' if '/assets/' in u.path else '') / ('index.html' if u.path.endswith('/') else Path(u.path).name)))
             page.route('**/*',local)
             page.goto('https://astra.test/astra/?business_id=alpha')
             page.get_by_text('326').wait_for()
@@ -114,6 +153,23 @@ class AstraBrowser(unittest.TestCase):
             page.get_by_text('إيصال مؤكّد').wait_for()
             self.assertEqual(len(posts),1)
             self.assertIs(posts[0]['enabled'],False)
+            page.keyboard.press('Escape')
+            page.locator('#add').click()
+            page.locator('#address').fill('youtube.com/@Noor_Studio')
+            page.locator('#niche').fill('علوم مبسطة')
+            page.locator('#dialect').select_option('fusha')
+            page.locator('[data-next]').click()
+            self.assertEqual(len(posts),1)
+            page.locator('[data-create]').click()
+            page.get_by_text('تم تسجيل القناة').wait_for()
+            self.assertEqual(len(posts),2)
+            self.assertNotIn('id',posts[1])
+            self.assertEqual(registrations,[])
+            self.assertEqual(posts[1]['niche_ar'],'علوم مبسطة')
+            self.assertEqual(posts[1]['default_dialect'],'fusha')
+            self.assertEqual(page.locator('dialog a.primary').get_attribute('href'),'/api/oauth/youtube/start?channel_id=noor_studio')
+            self.assertEqual(posts[1]['handle'],'@Noor_Studio')
+            self.assertEqual(posts[1]['business_id'],'alpha')
             page.keyboard.press('Escape')
             revoked.append(True)
             page.evaluate("window.dispatchEvent(new Event('focus'))")

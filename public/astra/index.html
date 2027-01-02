@@ -3,17 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-<title>مساحة العمل · P2Media</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; font-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Astra · P2Media</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="./dashboard.css">
+<link rel="stylesheet" href="./aurora.css"><link rel="stylesheet" href="./workspace.css"><link rel="stylesheet" href="./journey.css">
+<script defer src="./assets/orbit.js"></script>
 <script type="module" src="./ui.js"></script>
 </head>
 <body>
 <div class="sky"></div>
-<header><strong class="brand" dir="ltr"><svg viewBox="0 0 40 40" aria-hidden="true"><path fill="#4156c7" d="M4 34V14C4 0 23 0 30 8L17 21v5c0 7-7 10-13 8Z"/><path fill="#8d85ed" d="M14 24 31 7C44 19 29 34 14 24Z"/><path fill="#292d96" d="M14 24 27 11c2 11-5 15-13 13Z"/></svg>P2Media</strong>
+<header>
+<strong class="brand" dir="ltr"><svg viewBox="0 0 46 46" aria-hidden="true"><defs><linearGradient id="iris" x1="0" y1="1" x2=".8" y2="0"><stop stop-color="#3532c1"/><stop offset=".6" stop-color="#775bff"/><stop offset="1" stop-color="#e0eaff"/></linearGradient></defs><path fill="url(#iris)" d="M24 2C29 16 32 19 45 22Q29 25 24 44Q19 27 3 23Q19 20 24 2"/><ellipse rx="23" ry="7" cx="23" cy="23" transform="rotate(-36 23 23)" fill="none" stroke="url(#iris)" stroke-width="2.6"/></svg>Astra</strong>
 <nav aria-label="التنقل"></nav>
-<div class="actions"><span id="demo" hidden>بيانات تجريبية</span><button id="refresh" aria-label="تحديث البيانات"></button></div></header>
+<div class="actions"><button id="add" hidden><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14M12 5v14"/></svg>إضافة قناة</button><button id="refresh" aria-label="تحديث البيانات"></button></div>
+</header>
+<div class="companion"><button id="orb" disabled aria-label="لوّح لشخصية أسترا"><img src="./assets/pose.png" alt=""></button><i></i><i></i><i></i></div>
+<span id="demo" hidden>بيانات تجريبية</span>
 <main id="main" aria-live="polite"></main>
 <dialog><button id="close" aria-label="إغلاق">×</button><article></article></dialog>
 </body></html>

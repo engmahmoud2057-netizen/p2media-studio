@@ -1,4 +1,5 @@
 import { isStrictFounderAuthorized, jsonResponse } from '../../../_creator-core.js';
+import { sessionNavigationAuthorized } from '../../../_dashboard-session.js';
 
 export const YOUTUBE_MONETARY_SCOPE = 'https://www.googleapis.com/auth/yt-analytics-monetary.readonly';
 
@@ -69,7 +70,7 @@ export function buildOAuthRedirectUri(requestUrl, env) {
   return `${base}/api/oauth/youtube/callback`;
 }
 
-export async function buildYouTubeConnectUrl(env, requestUrl, { channelId = '', projectId = '', includeMonetary = false } = {}) {
+export async function buildYouTubeConnectUrl(env, requestUrl, { channelId = '', projectId = '', includeMonetary = false, founder = false } = {}) {
   const { clientId } = resolveOAuthAppCredentials(env);
   if (!clientId) {
     throw new Error('YOUTUBE_OAUTH_CLIENT_NOT_CONFIGURED');
@@ -81,6 +82,7 @@ export async function buildYouTubeConnectUrl(env, requestUrl, { channelId = '', 
     project_id: cleanProjectId,
     ts: Date.now(),
     nonce: crypto.randomUUID().slice(0, 12),
+    ...(founder ? { founder: true } : {}),
   });
   const redirectUri = buildOAuthRedirectUri(requestUrl, env);
   const requestedScope = includeMonetary ? `${YOUTUBE_OAUTH_SCOPES} ${YOUTUBE_MONETARY_SCOPE}` : YOUTUBE_OAUTH_SCOPES;
@@ -112,7 +114,9 @@ export async function onRequestGet({ request, env }) {
     return jsonResponse(400, { ok: false, error: 'channel_id or project_id is required' });
   }
   try {
-    const built = await buildYouTubeConnectUrl(env, request.url, { channelId, projectId, includeMonetary });
+    // Only a founder-started flow may bind a channel that has no YouTube identity yet.
+    const founder = await isStrictFounderAuthorized(request, env) || await sessionNavigationAuthorized(request, env);
+    const built = await buildYouTubeConnectUrl(env, request.url, { channelId, projectId, includeMonetary, founder });
     return Response.redirect(built.auth_url, 302);
   } catch (err) {
     return jsonResponse(503, { ok: false, error: String(err?.message || err) });
@@ -131,7 +135,7 @@ export async function onRequestPost({ request, env }) {
     return jsonResponse(400, { ok: false, error: 'channel_id or project_id is required' });
   }
   try {
-    const built = await buildYouTubeConnectUrl(env, request.url, { channelId, projectId, includeMonetary });
+    const built = await buildYouTubeConnectUrl(env, request.url, { channelId, projectId, includeMonetary, founder: true });
     return jsonResponse(200, { ok: true, ...built });
   } catch (err) {
     return jsonResponse(503, { ok: false, error: String(err?.message || err) });
