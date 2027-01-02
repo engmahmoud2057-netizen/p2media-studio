@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from typing import Any, Callable
 
 import numpy as np
@@ -14,14 +15,19 @@ import numpy as np
 try:
     from studio.engines.motion_director_engine import MotionSpecError
     from studio.engines.story_world_engine import preview_story_world
+    from studio.motion_scene_author import approved_scene_text
     from studio.story_world.scene import compile_story_world, grammar
     from studio.studio_agent_client import ask_agent_json
 except ImportError:
     from engines.motion_director_engine import MotionSpecError
     from engines.story_world_engine import preview_story_world
+    from motion_scene_author import approved_scene_text
     from story_world.scene import compile_story_world, grammar
     from studio_agent_client import ask_agent_json
 
+ENGINE_ID = "story_world"
+# Seconds of film one episode can have: the Studio machine stops a Short after 45 minutes and a long episode after 90.
+FILM_SECONDS = {"short": 10.0, "long": 24.0}
 MAX_LOOKS = 3
 MAX_REPAIRS = 2
 MOMENTS = (0.03, 0.35, 0.67, 0.97)
@@ -70,10 +76,44 @@ def contact_sheet(frames: np.ndarray) -> bytes:
     return out.getvalue()
 
 
+def wants_story_world(scene: dict[str, Any], script: dict[str, Any] | None = None) -> bool:
+    if scene.get("is_quran_recitation"):
+        return False
+    source = str(scene.get("visual_source") or "").strip().lower()
+    return source == ENGINE_ID or str(scene.get("custom_engine_id") or ("" if source else (script or {}).get("custom_engine_id")) or "").strip().lower() == ENGINE_ID
+
+
+def author_episode_worlds(episode: dict[str, Any], script: dict[str, Any], *, long_form: bool, forbid_living: bool,
+                          write: Callable[..., dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The scenes the team asked this engine for, written and approved by Yara, as far as the Studio's hour allows."""
+    plan: dict[str, Any] = {"scenes": {}, "report": []}
+    if os.environ.get("STORY_WORLD_ENABLED") != "1":
+        return plan
+    stories, left = [], FILM_SECONDS["long" if long_form else "short"]
+    for idx, scene in enumerate(script.get("scenes") or []):
+        if not isinstance(scene, dict) or not wants_story_world(scene, script):
+            continue
+        said = str(scene.get("voiceover") or "")
+        seconds = max(3.5, len(said.split()) / 2.3 + 0.6)
+        if seconds > left:
+            plan["report"].append({"scene": idx, "status": "NO_TIME_LEFT_TO_FILM", "seconds": round(seconds, 1), "left": round(left, 1)})
+            continue
+        left -= seconds
+        stories.append({"id": str(idx), "seconds": round(seconds, 1), "voiceover": said, "brief": str(scene.get("story_world_brief_ar") or ""),
+                        "approved_text": approved_scene_text(scene, episode)})
+    if stories:
+        written = (write or author_story_worlds)(stories, forbid_living=forbid_living, size=(640, 360) if long_form else (360, 640))
+        plan["scenes"] = {int(k): v for k, v in written["scenes"].items()}
+        plan["report"] += [{"scene": int(k), **v} for k, v in written["report"].items()]
+        plan["requests"] = written["requests"]
+    return plan
+
+
 def author_story_worlds(
     stories: list[dict[str, Any]],
     *,
     forbid_living: bool = True,
+    size: tuple[int, int] = (360, 640),
     ask: Callable[..., tuple[dict[str, Any] | None, dict[str, Any]]] = ask_agent_json,
     preview: Callable[..., tuple[np.ndarray, list[str]]] = preview_story_world,
     keep: Callable[[str, str, Any], None] = lambda scene_id, stage, value: None,
@@ -129,7 +169,7 @@ def author_story_worlds(
                 continue
             shown = False
             try:
-                frames, problems = preview(compiled[scene_id], list(MOMENTS), seconds=story["seconds"])
+                frames, problems = preview(compiled[scene_id], list(MOMENTS), seconds=story["seconds"], width=size[0], height=size[1])
                 sheets.append(contact_sheet(frames))
                 keep(scene_id, f"look{look}.jpg", sheets[-1])
                 shown = True

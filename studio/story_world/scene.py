@@ -20,16 +20,19 @@ MATERIALS = {
     "wool": 16, "flame": 17, "old_wood": 22, "wet_planks": 2, "glass": 24, "tin": 26, "sand": 27, "stone": 28, "plaster": 29, "leather": 30, "carpet": 31,
 }
 MAX_PARTS, MAX_LIGHTS, MAX_MOVING, MAX_KEYS, MAX_NUMBERS = 6000, 8, 8, 6, 120_000
+FLOATING = {"dust": 0, "rain": 1, "snow": 2, "embers": 3}
+MAX_REVEALED = 240  # separately appearing pieces in one place
 SHAPES = ("box", "wall", "turned", "ring", "line", "sheet", "rock", "open_book", "piece", "group", "repeat")
 
 GRAMMAR = """A story_world is a place described as data and filmed by a CPU path tracer: real light, shadow, depth of field, haze. Metres. y is up, ground or floor is y=0. Angles are degrees. Colours are [r,g,b] numbers.
 {{"sky":{{"light_from":[x,y,z] (direction TO the sun or moon),"light":RGB (its strength),"top":RGB,"horizon":RGB,"glow":RGB (around the sun),"cloud_lit":RGB,"cloud_shade":RGB,"cloud_cover":0-1,"stars":0-1}},
-"air":{{"fog":0-0.02,"fog_height":m,"mist":0-0.03,"beams":0-0.1,"beam_range":m}},
+"air":{{"fog":0-0.02,"fog_height":m,"mist":0-0.03,"beams":0-0.1,"beam_range":m,"floating":[{{"kind":"dust|rain|snow|embers","amount":0-1,"wind":[x,y,z] m/s}}]}} (real specks in the air: lit by the sun, hidden behind walls),
 "inside":{{"window_light":RGB,"fill":RGB}} (only for a closed room),
 "sea":{{"height":0.05-0.6,"wind":4-14,"toward":[x,z]}} (water surface at y=0),
 "dunes":{{"height":m,"size":m,"flat_radius":m,"flat_at":[x,y,z],"seed":n}} (sand ground; the camera height is then above the sand),"tracks":[[x,z],...] (footprints on the dunes),
 "parts":[PART,...],"lights":[{{"at":[x,y,z],"color":RGB,"size":m,"flicker":0-1}}],
 "moving":[{{"pivot":[x,y,z],"axis":[x,y,z],"motion":"spin|sway|flutter","speed":n,"amount":radians (sway, flutter),"parts":[PART, positions measured from the pivot]}}],
+"reveal":[{{"from":0-1,"to":0-1 (shares of the shot),"parts":[PART,...]}}] - its parts appear one after another between those moments: a line is drawn along its length (a route on a map, a crack, a border), a repeat adds its copies one by one (a growing number, a comparison),
 "camera":{{"handheld":0-1,"keys":[{{"at":0-1 (share of the shot),"from":[x,y,z],"look":[x,y,z],"lens":vertical view angle 18-75,"focus":m,"blur":0-0.05}}, 2 to {max_keys} keys, first at 0, last at 1]}},
 "grade":{{"exposure":n,"saturation":0-1.5,"contrast":1-1.4,"bloom":0-0.15,"vignette":0-0.8,"gain":RGB near 1,"lift":RGB near 0}}}}
 PART is an object whose "shape" names one of the kinds below, for example {{"shape":"box","at":[0,1,0],"half":[0.5,1,0.2],"material":"stone","turn":15}}. Every solid shape needs "material"; it may have "tint":RGB multiplier,"turn" about the vertical,"tilt_x","tilt_z". In a repeat or group the material belongs to the inner parts, for example {{"shape":"repeat","at":[0,0,0],"count":8,"turn_step":45,"part":{{"shape":"box","at":[2,1,0],"half":[0.1,1,0.1],"material":"stone"}}}}:
@@ -151,9 +154,9 @@ class _Compiler:
             return
         if shape == "repeat":
             count, step = int(self.num(d, "count", where, 1, 200)), self.vec(d.get("step"), f"{where}.step", default=[0, 0, 0])
-            turn_step, saved = math.radians(self.num(d, "turn_step", where, -360, 360, 0)), len(self.problems)
+            turn_step, first, saved = math.radians(self.num(d, "turn_step", where, -360, 360, 0)), math.radians(self.num(d, "start_turn", where, -72000, 72000, 0)), len(self.problems)
             for i in range(count):
-                self.inside([a + i * s for a, s in zip(at, step)], turn + i * turn_step, 1, [(where, d.get("part"))])
+                self.inside([a + i * s for a, s in zip(at, step)], turn + first + i * turn_step, 1, [(where, d.get("part"))])
                 if len(self.problems) > saved:
                     break  # one copy is enough to report
             return
@@ -225,15 +228,41 @@ class _Compiler:
         self.frame = saved
 
 
+def _steps(part: Any) -> list[Any]:
+    """One part as the steps in which it appears. Anything malformed passes through whole, so its mistake is reported."""
+    if not isinstance(part, dict):
+        return [part]
+    if part.get("shape") == "repeat" and isinstance(part.get("count"), int) and 1 <= part["count"] <= 200:
+        step, turn, at = part.get("step") or [0, 0, 0], part.get("turn_step") or 0, part.get("at") or [0, 0, 0]
+        try:
+            return [{**part, "count": 1, "at": [a + i * s for a, s in zip(at, step)], "start_turn": i * turn} for i in range(part["count"])]
+        except TypeError:
+            return [part]
+    points = part.get("points")
+    if part.get("shape") == "line" and isinstance(points, list) and len(points) >= 2:
+        try:
+            lengths = [math.dist(a, b) for a, b in zip(points, points[1:])]
+            pieces = []
+            for a, b, length in zip(points, points[1:], lengths):
+                n = max(1, round(40 * length / max(1e-6, sum(lengths))))
+                mixed = [[x + (y - x) * i / n for x, y in zip(a, b)] for i in range(n + 1)]
+                pieces += [{**part, "points": [p, q]} for p, q in zip(mixed, mixed[1:])]
+            return pieces
+        except TypeError:
+            return [part]
+    return [part]
+
+
 def compile_story_world(scene: Any, *, approved_text: str | None = None) -> dict[str, Any]:
     """Returns {"text", "book"}; raises MotionSpecError with every problem when the author must repair it."""
     c = _Compiler(approved_text)
     if not isinstance(scene, dict):
         raise MotionSpecError(["story_world is not an object"])
-    unknown = set(scene) - {"sky", "air", "inside", "sea", "dunes", "tracks", "parts", "lights", "moving", "camera", "grade"}
+    unknown = set(scene) - {"sky", "air", "inside", "sea", "dunes", "tracks", "parts", "lights", "moving", "reveal", "camera", "grade"}
     if unknown:
         c.bad("story_world", f"unknown keys {', '.join(sorted(unknown))}")
     head: list[list[Any]] = []
+    revealed = 0
     sky = c.obj(scene.get("sky"), "sky")
     rgb = lambda d, k, w, high=60.0, default=None: c.vec(d.get(k), f"{w}.{k}", low=0, high=high, default=default)  # noqa: E731
     toward = c.vec(sky.get("light_from"), "sky.light_from")
@@ -249,6 +278,11 @@ def compile_story_world(scene: Any, *, approved_text: str | None = None) -> dict
     air = c.obj(scene.get("air"), "air")
     head.append(["air", c.num(air, "fog", "air", 0, .03, 0), c.num(air, "fog_height", "air", .5, 200, 12), c.num(air, "mist", "air", 0, .05, 0),
                  c.num(air, "beams", "air", 0, .15, 0), c.num(air, "beam_range", "air", 1, 200, 40), .45])
+    for i, f in enumerate(c.items(air.get("floating"), "air.floating", 0, 3)):
+        name, f = f"air.floating[{i}]", c.obj(f, f"air.floating[{i}]")
+        if str(f.get("kind")) not in FLOATING:
+            c.bad(f"{name}.kind", f"is not one of {', '.join(FLOATING)}")
+        head.append(["floating", FLOATING.get(str(f.get("kind")), 0), c.num(f, "amount", name, 0, 1), *c.vec(f.get("wind"), f"{name}.wind", low=-15, high=15, default=[0, 0, 0])])
     grade = c.obj(scene.get("grade"), "grade")
     head.append(["grade", c.num(grade, "exposure", "grade", .05, 8), c.num(grade, "saturation", "grade", 0, 1.6, 1), c.num(grade, "contrast", "grade", 1, 1.5, 1.2),
                  c.num(grade, "bloom", "grade", 0, .2, .08), c.num(grade, "vignette", "grade", 0, 1, .5), *rgb(grade, "gain", "grade", 2, [1, 1, 1]), *rgb(grade, "lift", "grade", .2, [0, 0, 0])])
@@ -288,6 +322,21 @@ def compile_story_world(scene: Any, *, approved_text: str | None = None) -> dict
         c.words.append(["group", *c.vec(move.get("pivot"), f"{name}.pivot"), *axis, motion or 1, c.num(move, "speed", name, -20, 20), c.num(move, "amount", name, 0, 3.2, 0)])
         for j, part in enumerate(c.items(move.get("parts"), f"{name}.parts", 1, 100)):
             c.part(part, f"{name}.parts[{j}]")
+
+    for i, shown in enumerate(c.items(scene.get("reveal"), "reveal", 0, 4)):
+        name, shown = f"reveal[{i}]", c.obj(shown, f"reveal[{i}]")
+        start, end = c.num(shown, "from", name, 0, 1), c.num(shown, "to", name, 0, 1)
+        if end <= start:
+            c.bad(f"{name}.to", "must be later than from")
+        steps = [(f"{name}.parts[{j}]", step) for j, p in enumerate(c.items(shown.get("parts"), f"{name}.parts", 1, 60)) for step in _steps(p)]
+        revealed += len(steps)
+        if revealed > MAX_REVEALED:
+            c.bad(name, f"more than {MAX_REVEALED} separate steps")
+            break
+        for j, (where, step) in enumerate(steps):
+            drawn = isinstance(step, dict) and step.get("shape") == "line"
+            c.words.append(["group", 0, 0, 0, 0, 1, 0, 4, start + (end - start) * j / max(1, len(steps) - 1), 0 if drawn else .12])
+            c.part(step, where)
 
     camera = c.obj(scene.get("camera"), "camera")
     c.words.append(["shake", c.num(camera, "handheld", "camera", 0, 2, .3), 0])

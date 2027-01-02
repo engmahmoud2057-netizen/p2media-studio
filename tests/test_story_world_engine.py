@@ -5,7 +5,9 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -105,6 +107,30 @@ class Locked(unittest.TestCase):
         catalog = (ROOT / "functions/_domain/media/studio-engine-catalog.js").read_text(encoding="utf-8")
         self.assertNotIn("story_world", catalog)
 
+    def plan(self, scenes, enabled="1", **options):
+        written = []
+
+        def write(stories, **kwargs):
+            written.append((stories, kwargs))
+            return {"scenes": {s["id"]: SCENE for s in stories[:1]}, "report": {s["id"]: {"status": "x"} for s in stories}, "requests": []}
+
+        with mock.patch.dict(os.environ, {"STORY_WORLD_ENABLED": enabled}):
+            return author.author_episode_worlds({}, {"scenes": scenes}, forbid_living=True, write=write, **{"long_form": False, **options}), written
+
+    def test_only_scenes_the_team_gave_it_are_written_and_never_a_recitation(self):
+        scenes = [{"visual_source": "stock", "voiceover": TEXT}, {"visual_source": "story_world", "voiceover": TEXT},
+                  {"visual_source": "story_world", "voiceover": TEXT, "is_quran_recitation": True}, {"custom_engine_id": "story_world", "voiceover": TEXT}]
+        plan, written = self.plan(scenes, long_form=True)
+        self.assertEqual([["1", "3"]], [[s["id"] for s in stories] for stories, _ in written])
+        self.assertEqual((640, 360), written[0][1]["size"])
+        self.assertEqual([1], list(plan["scenes"]))
+        self.assertEqual([], self.plan(scenes, enabled="0")[1])
+
+    def test_a_scene_the_machine_has_no_time_for_is_reported_not_started(self):
+        plan, written = self.plan([{"visual_source": "story_world", "voiceover": "كلمة " * 18}] * 2)
+        self.assertEqual(1, len(written[0][0]))
+        self.assertIn("NO_TIME_LEFT_TO_FILM", [r["status"] for r in plan["report"]])
+
 
 class Authoring(unittest.TestCase):
     def run_author(self, replies, faults=()):
@@ -171,6 +197,38 @@ class Filming(unittest.TestCase):
         dark["sky"].update({k: [0, 0, 0] for k in ("light", "top", "horizon", "glow", "cloud_lit", "cloud_shade")})
         _, faults = engine.preview_story_world(compile_story_world(dark), moments, seconds=2, width=96, height=160)
         self.assertIn("almost everything is black", " ".join(faults))
+
+    def film(self, scene, frames=10, relight="4"):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"RELIGHT": relight}):
+            raw = Path(temp) / "raw"
+            subprocess.run(engine._command(compile_story_world(scene), Path(temp), frames / 24, 96, 160, 4, 24, str(raw), []), check=True, capture_output=True)
+            return np.frombuffer(raw.read_bytes(), np.uint8).reshape(-1, 160, 96, 3).astype(float)
+
+    def test_carried_light_looks_like_light_computed_every_frame(self):
+        carried, fresh = self.film(SCENE), self.film(SCENE, relight="1")
+        self.assertLess(np.abs(carried[-1] - fresh[-1]).mean(), 4)
+        steady = [np.abs(np.diff(f, axis=0)).mean() for f in (carried, fresh)]
+        self.assertLess(steady[0], steady[1] * 1.15)
+
+    def test_a_revealed_line_grows_during_the_shot(self):
+        line = {"shape": "line", "material": "flame", "points": [[-4, 5, 2], [4, 5, 2]], "radius": .25}
+        with_line = self.film({**SCENE, "reveal": [{"from": .1, "to": .8, "parts": [line]}]})
+        changed = (np.abs(with_line - self.film(SCENE)).max(axis=3) > 40).sum(axis=(1, 2))
+        self.assertLess(changed[0], 5)
+        self.assertLess(changed[0], changed[5])
+        self.assertLess(changed[5], changed[9])
+
+    def test_falling_snow_is_seen_in_the_open_and_hidden_by_what_stands_in_front(self):
+        snow = {"air": {"floating": [{"kind": "snow", "amount": 1}]}}
+        clear = {**SCENE, "air": {}}
+        self.assertGreater(np.abs(self.film({**clear, **snow}, 2) - self.film(clear, 2)).max(), 20)
+        board = {"shape": "box", "material": "stone", "at": [12, 3, 19.75], "half": [3, 3, .02]}
+        wall = {**clear, "parts": SCENE["parts"] + [board], "camera": {"keys": [{"at": a, "from": [12, 3, 20], "look": [12, 3, 0], "lens": 45} for a in (0, 1)]}}
+        self.assertLess(np.abs(self.film({**wall, **snow}, 2) - self.film(wall, 2)).max(), 1)
+
+    def test_a_picture_with_nothing_in_it_is_a_fault(self):
+        bare = np.full((1, 160, 96, 3), 120, np.uint8)
+        self.assertTrue(engine._measured_faults(bare))
 
 
 if __name__ == "__main__":

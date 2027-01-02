@@ -23,7 +23,7 @@ except ImportError:
     from story_world.scene import compile_story_world
 
 NATIVE = Path(__file__).resolve().parents[1] / "story_world" / "native"
-RENDER_SECONDS_PER_SECOND = 420  # one second of film may cost this much machine time before the scene gives up
+RENDER_SECONDS_PER_SECOND = 150  # one second of film may cost this much machine time before the scene gives up
 
 
 def build_renderer() -> Path:
@@ -86,6 +86,15 @@ def _command(compiled: dict[str, Any], folder: Path, seconds: float, width: int,
     return [str(build_renderer()), str(scene), write_page(compiled["book"], folder), f"{seconds:.4f}", str(width), str(height), str(samples), str(fps), out, *map(str, only)]
 
 
+def _empty_share(light: np.ndarray) -> float:
+    """Share of the picture's small squares in which nothing has an edge. A still, dark or quiet place keeps far more edges than a bare wall."""
+    cell = max(2, min(light.shape) // 18)
+    height, width = (n // cell * cell for n in light.shape)
+    cells = light[:height, :width].reshape(height // cell, cell, width // cell, cell).swapaxes(1, 2).reshape(-1, cell, cell)
+    across, down = np.abs(np.diff(cells, axis=2)).max(axis=(1, 2)), np.abs(np.diff(cells, axis=1)).max(axis=(1, 2))
+    return float((np.maximum(across, down) < 9).mean())
+
+
 def _measured_faults(frames: np.ndarray) -> list[str]:
     faults = []
     for i, frame in enumerate(frames):
@@ -96,6 +105,8 @@ def _measured_faults(frames: np.ndarray) -> list[str]:
             faults.append(f"moment {i + 1}: {(light > 250).mean():.0%} of the picture is burnt to white")
         elif light.std() < 6:
             faults.append(f"moment {i + 1}: the picture is one flat tone; the camera may be inside or against something")
+        elif (empty := _empty_share(light)) > .90:
+            faults.append(f"moment {i + 1}: {empty:.0%} of the picture has nothing to read in it; a bare surface fills it or it is out of focus")
     if len(frames) > 1 and np.abs(frames[0].astype(int) - frames[-1].astype(int)).mean() < 1.5:
         faults.append("nothing changes between the first and last moment")
     return faults

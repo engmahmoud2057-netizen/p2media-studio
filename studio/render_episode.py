@@ -3937,7 +3937,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             select_best_licensed_clip,
         )
         from studio.motion_scene_author import approved_scene_text, author_motion_scenes
-        from studio.visual_intent_director import build_visual_contract, plan_episode_visuals, stock_query_for
+        from studio.story_world.author import author_episode_worlds
+        from studio.visual_intent_director import build_visual_contract, channel_forbids_ai_living_beings, plan_episode_visuals, stock_query_for
     except ImportError:
         from religious_content_guard import assert_tamanina_modesty_prompt_safe, audit_religious_content, fetch_verified_quran_verse
         from cinema_camera_engine import select_organic_fallback_camera_motion
@@ -3955,7 +3956,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             select_best_licensed_clip,
         )
         from motion_scene_author import approved_scene_text, author_motion_scenes
-        from visual_intent_director import build_visual_contract, plan_episode_visuals, stock_query_for
+        from story_world.author import author_episode_worlds
+        from visual_intent_director import build_visual_contract, channel_forbids_ai_living_beings, plan_episode_visuals, stock_query_for
 
     def _norm_mode(raw_m: str) -> str:
         m = str(raw_m or "").strip()
@@ -4150,6 +4152,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         motion_plan = {"scenes": {}, "report": [{"status": "AUTHOR_FAILED", "error": str(motion_err)[:200]}], "requests": 0}
     for entry in motion_plan["report"]:
         print(f"[AGT-05 MOTION DIRECTOR] {json.dumps(entry, ensure_ascii=False)[:400]}")
+    try:
+        world_plan = author_episode_worlds(episode, sc, long_form=vid_w > vid_h, forbid_living=channel_forbids_ai_living_beings(ch_id, sc))
+    except Exception as world_err:
+        world_plan = {"scenes": {}, "report": [{"status": "AUTHOR_FAILED", "error": str(world_err)[:200]}]}
+    for entry in world_plan["report"]:
+        print(f"[AGT-05 STORY WORLD] {json.dumps(entry, ensure_ascii=False)[:400]}")
 
     for idx, s in enumerate(raw_scenes):
         is_quran = bool(s.get("is_quran_recitation"))
@@ -4351,7 +4359,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             if motion_scene:
                 scene_spec["custom_engine_id"] = "motion_director"
                 scene_spec["motion_scene"] = motion_scene
-            elif scene_spec["custom_engine_id"] == "motion_director":
+            elif idx in world_plan["scenes"]:
+                scene_spec["custom_engine_id"] = "story_world"
+                scene_spec["story_world"] = world_plan["scenes"][idx]
+            elif scene_spec["custom_engine_id"] in ("motion_director", "story_world"):
                 scene_spec["custom_engine_id"] = ""
             # Plug-and-Play Scene Engine Registry (studio/engines/ — isolated try/except sandbox for employee/FORGE engines!)
             # Note: video-producing engines (`athar_cinema`, `engine_athar_cinema`, or any future `python_video` plugin)
@@ -4393,8 +4404,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         # Decide this scene's visual source 100% freely from AGT-15/AGT-05's visual_mode + per-scene script (NEVER force hybrid over custom motion graphics!)
         explicit_src = str(s.get("visual_source") or "").strip().lower()
         finished_video = str(scene_spec.get("_prebuilt_plugin_video_path") or "")
-        if explicit_src == "motion_director" and not finished_video:
-            # The motion scene did not make it: use the other picture the employee wrote for this same scene.
+        if explicit_src in ("motion_director", "story_world") and not finished_video:
+            # That scene did not make it: use the other picture the employee wrote for this same scene.
             explicit_src = "flux_ai_scenic" if s.get("flux_prompt_en") else ("stock_footage" if s.get("stock_query_en") else "motion_board")
         want_athar = not finished_video and (
             explicit_src in ("athar_cinema", "engine_athar_cinema", "force_ratio", "map_duel", "symbols", "cinema_plate")
@@ -5612,6 +5623,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     visual_contract = build_visual_contract(rendered_scene_records, raw_scenes, stock_attributions)
     qa_report["visual_contract"] = visual_contract
     qa_report["motion_director"] = motion_plan["report"]
+    qa_report["story_world"] = world_plan["report"]
     qa_report["visual_plan"] = {"status": visual_plan["status"], "receipt": visual_plan["receipt"]}
     render_meta = {
         "visual_contract": visual_contract,
