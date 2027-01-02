@@ -147,6 +147,10 @@ export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd, g
   const ownKey = (keyRows || []).find((row) => {
     try { return JSON.parse(row.assigned_channels_json).includes(id); } catch { return false; }
   });
+  const paidCalls = await rows(`SELECT model, capability, status, cost_source, actual_usd, estimated_usd, created_at
+    FROM omega_emergency_spend_ledger WHERE channel_id=? ORDER BY created_at DESC LIMIT 6`, id);
+  const paidRefusals = await rows(`SELECT outcome, detail_json, created_at FROM omega_audit_log
+    WHERE channel_id=? AND action='STUDIO_PAID_SKIPPED' ORDER BY created_at DESC LIMIT 4`, id);
   const longRun = await readLongformRunState(db, { channelId: id, day: cairoNow().date }).catch(() => null);
   const notes = latestEditorialNotes(noteRows || []);
   const teamPlan = buildTeamPlan(
@@ -188,6 +192,8 @@ export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd, g
     emergencySpend: emergencySpendRow,
     emergencyCapUsd,
     grokKeyPresent,
+    paidCalls: paidCalls || [],
+    paidRefusals: paidRefusals || [],
   });
   const synapseStatusCounts = Object.fromEntries(
     (synapseStatusRows || []).map((r) => [String(r?.status || '').toUpperCase(), Number(r?.cnt || 0)])

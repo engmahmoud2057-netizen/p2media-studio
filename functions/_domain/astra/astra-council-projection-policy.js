@@ -422,7 +422,7 @@ export function buildAstraRecentEpisodes(rows = []) {
 /**
  * Builds the non-sensitive Provider Health & Daily Emergency Budget bar.
  */
-export function buildAstraProviderHealth({ healthRows = [], emergencySpend = null, emergencyCapUsd = DEFAULT_EMERGENCY_DAILY_CAP_USD, grokKeyPresent } = {}) {
+export function buildAstraProviderHealth({ healthRows = [], emergencySpend = null, emergencyCapUsd = DEFAULT_EMERGENCY_DAILY_CAP_USD, grokKeyPresent, paidCalls = [], paidRefusals = [] } = {}) {
   const list = Array.isArray(healthRows) ? healthRows : [];
   if (!list.length && !emergencySpend) return null;
   const byProvider = Object.fromEntries(list.map((r) => [String(r?.provider || ''), r]));
@@ -435,14 +435,24 @@ export function buildAstraProviderHealth({ healthRows = [], emergencySpend = nul
     if (st === 'DEGRADED') return { label: 'ضغط مؤقت', tone: 'warn' };
     return { label: 'توقف مؤقت', tone: 'warn' };
   };
+  // A key that is present says nothing about answers: the last real call does.
+  const lastGrok = paidCalls.find((call) => String(call?.model).startsWith('grok-'));
+  const grokState = () => {
+    if (!grokKeyPresent) return { label: 'المفتاح لسه متضافش', tone: 'warn' };
+    if (!lastGrok) return { label: 'جاهز، لسه متطلبش', tone: 'muted' };
+    return lastGrok.status === 'SETTLED' && !String(lastGrok.cost_source).endsWith('_UNUSABLE')
+      ? { label: 'بيكتب أولًا', tone: 'green' } : { label: 'آخر محاولة منجحتش', tone: 'warn' };
+  };
   const spent = safeNum(emergencySpend?.used_usd);
   const cap = safeNum(emergencyCapUsd) ?? DEFAULT_EMERGENCY_DAILY_CAP_USD;
   return {
     sandbase: mapStatus(sb),
     gemini: mapStatus(gem),
-    ...(typeof grokKeyPresent === 'boolean' ? { grok: grokKeyPresent ? { label: 'بيكتب أولًا', tone: 'green' } : { label: 'المفتاح لسه متضافش', tone: 'warn' } } : {}),
+    ...(typeof grokKeyPresent === 'boolean' ? { grok: grokState() } : {}),
     emergency_spent_usd: spent !== null ? Math.round(spent * 1000) / 1000 : null,
     emergency_cap_usd: cap,
+    paid_calls: paidCalls,
+    paid_refusals: paidRefusals.map((row) => ({ outcome: row.outcome, detail: row.detail_json, created_at: row.created_at })),
   };
 }
 
