@@ -640,14 +640,15 @@ ${evUnifiedContract.directive_ar}
       return markFail('ANTI_REPETITION_BLOCKED', { reasons: rep.reasons });
     }
 
+    const draftedEvTags = Array.isArray(pDraft.seo?.youtube_tags) ? pDraft.seo.youtube_tags.filter(Boolean) : [];
     const seoT = extractAgt08SeoPackage([], {
       channelId,
       channelName: chRow.name || 'مساحة طمأنينة',
       pTamSeo: {
         ...(pDraft.seo || {}),
         youtube_tags: [
-          ...(Array.isArray(pDraft.seo?.youtube_tags) ? pDraft.seo.youtube_tags : []),
-          ...evLiveAutoTags,
+          ...draftedEvTags,
+          ...(draftedEvTags.length < 4 ? evLiveAutoTags : []),
         ],
       },
       descriptionAr: pDraft.description_ar || '',

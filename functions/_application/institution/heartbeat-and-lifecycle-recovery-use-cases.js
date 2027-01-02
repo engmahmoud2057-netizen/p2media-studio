@@ -1302,10 +1302,12 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
   // (a.1b) Essential Daily Intelligence Sweep ($0.00 via dedicated Backup Gemini keys):
   // Guarantees BOTH Marwan's same-day competitor video study AND Salma's own-channel visual self-audit
   // exist in D1 independently of /api/meeting's 100s timeout!
-  // Deferred when an urgent studio_workday_release is about to consume this tick's LLM budget (runs on next tick).
-  let dailyMarwanSalmaIntel = completedWdWaitingStudio ? { status: 'DEFERRED_FOR_STUDIO_RELEASE' } : null;
+  // Only defer when studio release runs INSIDE this same request (never defer when cron_dispatcher already
+  // gave release lanes their own dedicated requests via `releaseLanesDispatched`).
+  const deferIntelForStudio = completedWdWaitingStudio && !releaseLanesDispatched;
+  let dailyMarwanSalmaIntel = deferIntelForStudio ? { status: 'DEFERRED_FOR_STUDIO_RELEASE' } : null;
   const hasBackupGemForIntel = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
-  if (!completedWdWaitingStudio && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' && channelId === 'tamanina_space' && hasBackupGemForIntel && cairo.hhmm >= '00:10') {
+  if (!deferIntelForStudio && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' && channelId === 'tamanina_space' && hasBackupGemForIntel && cairo.hhmm >= '00:10') {
     try {
       const [todayMarwanRow, recentSalmaRow] = await Promise.all([
         db.prepare(
@@ -1323,10 +1325,12 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       ]);
       const marwanNeedsToday = Number(todayMarwanRow?.cnt || 0) < 2;
       if (marwanNeedsToday || !recentSalmaRow?.id) {
-        const intelClaimed = await claimRecovery(db, `daily-intel-marwan-salma:${channelId}:${cairo.date}`, nowMs, {
-          maxAttempts: 8,
-          baseBackoffMs: 600000,
-          maxBackoffMs: 840000,
+        const intelDeployTag = String(env?.CF_PAGES_COMMIT_SHA || '').slice(0, 7);
+        const intelRecoveryKey = [`daily-intel-marwan-salma`, channelId, cairo.date, intelDeployTag].filter(Boolean).join(':');
+        const intelClaimed = await claimRecovery(db, intelRecoveryKey, nowMs, {
+          maxAttempts: 12,
+          baseBackoffMs: 900000,
+          maxBackoffMs: 3600000,
         }).catch(() => false);
         if (intelClaimed) {
           const [mRes, sRes] = await Promise.race([

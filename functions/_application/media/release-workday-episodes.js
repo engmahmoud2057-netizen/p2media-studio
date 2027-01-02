@@ -1158,6 +1158,7 @@ ${shariaRules}
       await reject({status:drift,code:drift,reasons:[finalAyahRef]});
       continue;
     }
+    const draftedShortTags = Array.isArray(pTam.seo?.youtube_tags) ? pTam.seo.youtube_tags.filter(Boolean) : [];
     const seoT = extractAgt08SeoPackage(replacement ? [] : slotTasksForBridge, {
       channelId,
       channelName: chRow.name,
@@ -1166,11 +1167,15 @@ ${shariaRules}
       descriptionAr: pTam.description_ar,
       pTamSeo: {
         ...(pTam.seo || {}),
+        // Never blindly append unvetted raw Google Autocomplete suggestions behind Adam/writer's back
+        // (they already saw them in `seoDirectiveAr`); use as fallback ONLY when writer emitted < 4 tags.
         youtube_tags: [
-          ...(Array.isArray(pTam.seo?.youtube_tags) ? pTam.seo.youtube_tags : []),
-          ...(Array.isArray(liveYtAutocomplete?.live_autocomplete_samples) && liveYtAutocomplete.live_autocomplete_samples.length
-            ? liveYtAutocomplete.live_autocomplete_samples.slice(0, 6)
-            : liveAutocompleteTags.slice(0, 6)),
+          ...draftedShortTags,
+          ...(draftedShortTags.length < 4
+            ? (Array.isArray(liveYtAutocomplete?.live_autocomplete_samples) && liveYtAutocomplete.live_autocomplete_samples.length
+              ? liveYtAutocomplete.live_autocomplete_samples.slice(0, 6)
+              : liveAutocompleteTags.slice(0, 6))
+            : []),
         ],
       },
       finalAyahRef,

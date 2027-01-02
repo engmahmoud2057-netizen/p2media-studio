@@ -1096,8 +1096,8 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
       "voice_name": "${lockedVoice}",
       "locked_voice": "${lockedVoice}",
       "voice_acting_style_en": "Performance direction matching Act I",
-      "ambient_sound": "صوت بيئة طبيعي مطابق لمكان الفصل بدون موسيقى (أو none/room_tone)",
-      "foley_cue": "مؤثر فولي طبيعي لحظي اختياري (أو none)",
+      "ambient_sound": "اختر مفتاحاً واحداً فقط (بدون جمل طويلة): none | room_tone | courtyard_air | desert_breeze | night_crickets | water_stream | quiet_street | tea_cafe_quiet | rain | wind | fireplace | footsteps_walk | dawn_birds",
+      "foley_cue": "اختر مفتاحاً واحداً فقط (بدون جمل طويلة): none | air_whoosh | breath_swell | paper_flip | tea_pour | footstep_step | door_soft | wood_knock | water_drop | heartbeat_soft | cloth_rustle | match_light",
       "sound_query_en": "",
       "on_screen_title_ar": "عنوان الفصل",
       "flux_prompt_en": "الصورة اللي بتخدم معنى الفصل ده بالذات (أو motion_brief_ar لو مشهد موشن)",
@@ -1178,6 +1178,7 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
       const collision = findCollision(draft, selectedTopic, checked.ref);
       if (collision) return await dropIdea(collision);
 
+      const draftedLongTags = Array.isArray(draft.seo?.youtube_tags) ? draft.seo.youtube_tags.filter(Boolean) : [];
       const seoRaw = extractAgt08SeoPackage([], {
         channelId,
         channelName: chRow.name || channelId,
@@ -1186,11 +1187,13 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
         descriptionAr: draft.description_ar,
         pTamSeo: {
           ...(draft.seo || {}),
-          // Only topic-matched, rival-brand-stripped `compTags` (gated by `selectTopicRelevantCompetitorSeo`)
-          // plus live Egypt YouTube Autocomplete supplement AI-authored tags — off-topic rival tags never bleed!
+          // Only topic-matched, rival-brand-stripped `compTags` supplement AI-authored tags;
+          // raw Google Autocomplete is already shown to Adam/writer in the prompt and is used ONLY as sparse fallback (<4 tags)!
           youtube_tags: [
-            ...(Array.isArray(draft.seo?.youtube_tags) ? draft.seo.youtube_tags : []),
-            ...(Array.isArray(liveSeo?.live_autocomplete_samples) ? liveSeo.live_autocomplete_samples.slice(0, 6) : []),
+            ...draftedLongTags,
+            ...(draftedLongTags.length < 4 && Array.isArray(liveSeo?.live_autocomplete_samples)
+              ? liveSeo.live_autocomplete_samples.slice(0, 6)
+              : []),
             ...compTags.slice(0, 6),
           ],
         },
