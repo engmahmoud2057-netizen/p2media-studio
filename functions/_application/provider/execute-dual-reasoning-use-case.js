@@ -68,7 +68,7 @@ import {
   STUDIO_FALLBACK_CAPABILITY_SET,
   computePaidProbeTimeoutMs,
 } from "../../_domain/provider/dual-routing-policies.js";
-import { PAID_GROK_MIN_WINDOW_MS, isPaidGrokEnabled } from "../../_domain/provider/paid-grok-policy.js";
+import { PAID_GROK_MIN_WINDOW_MS, isPaidGrokEnabled, paidGrokLeadWindowMs } from "../../_domain/provider/paid-grok-policy.js";
 import { parseQualifiedGeminiModels } from "../../_infrastructure/providers/provider-runtime-helpers.js";
 import {
   reserveStudioGemini,
@@ -288,6 +288,41 @@ export async function executeDualReasoning(db, env = {}, {
   let rejectedPrimary = null;
   let deepseekEscalationReason = null;
   const activeDsProviderForFirst = resolveDeepSeekProvider(env);
+  const isTerminalPaidRefusal = (code) => ['REVISION_FENCE_LOST', 'EMERGENCY_PAID_SETTLEMENT_PERSISTENCE_FAILED', 'EMERGENCY_CONTROL_STATE_UNVERIFIED'].includes(code);
+  let grokLed = false;
+  /** Founder order 2027-01-02: Grok is the first writer. Any refusal or failure returns null and the free route goes on as before. */
+  async function grokWritesFirst() {
+    if (sharedOps || resumedPrimary || !isDbAvailable(db) || !isPaidGrokEnabled(env, { capability, channelId: cleanChannel })) return null;
+    const live = requestContext();
+    const windowMs = paidGrokLeadWindowMs(live ? 104000 - (Date.now() - live.start) : 90000);
+    if (!windowMs) return null;
+    grokLed = true;
+    const { callPaidGrok } = await import("../../_infrastructure/providers/grok-gateway.js");
+    const grok = await callPaidGrok(db, env, {
+      prompt: cleanPrompt.text, systemPrompt: cleanSystem?.text || '', channelId: cleanChannel, employeeId: canonEmp.id, capability,
+      correlationId: corr, idempotencyKey: `grok:${capability}:${corr}:${traceId}`, maxTokens: Math.min(8192, Math.max(Number(maxTokens) || 0, 4096)),
+      temperature, jsonMode, maxTimeoutMs: windowMs, leaseFence: fetchImpl?.__studioLeaseFence || null,
+      fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
+    }).catch(() => null);
+    if (!grok?.ok) {
+      if (isTerminalPaidRefusal(grok?.error_code)) {
+        return { ok: false, status: grok.error_code, error_code: grok.error_code, trace_id: traceId, correlation_id: corr, llm_calls: grok.settlement_failed ? 1 : 0 };
+      }
+      await writeOmegaAuditLog(db, {
+        actor: canonEmp.id, action: 'STUDIO_PAID_SKIPPED', channelId: cleanChannel, correlationId: corr, outcome: grok?.error_code || 'PAID_CALL_EXCEPTION',
+        detail: { capability, trigger: 'GROK_FIRST' },
+      }).catch(() => null);
+      return null;
+    }
+    if (!await settleReservation()) return settlementFailure();
+    const persisted = await writeDualTrace(db, {
+      executionId: traceId, employeeId: canonEmp.id, channelId: cleanChannel, capability, provider: grok.provider, model: grok.model,
+      responseId: grok.provider_response.response_id, latencyMs: grok.latency_ms, usage: grok.provider_response.usage, failoverTriggered: false,
+      provenanceClass: 'LIVE_OMEGA', fallbackReason: null, operatingMode: ctrl.operating_mode || 'LEGACY', correlationId: corr, llmCalls: 1, executed: true,
+    });
+    if (!persisted) return { ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED', trace_id: traceId, correlation_id: corr };
+    return { ...grok, failover_triggered: false, failover_reason: null, employee_id: canonEmp.id, channel_id: cleanChannel, capability, trace_id: traceId, correlation_id: corr, llm_calls: 1 };
+  }
   async function studioFallback(dsResult) {
     if (STUDIO_FALLBACK_CAPABILITY_SET.has(capability)
         && (cleanChannel === 'tamanina_space' || capability.startsWith('longform_mini_council_'))
@@ -376,13 +411,12 @@ export async function executeDualReasoning(db, env = {}, {
               fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
               leaseFence: activeLeaseFence,
             };
-            const isTerminalRefusal = (code) => ['REVISION_FENCE_LOST', 'EMERGENCY_PAID_SETTLEMENT_PERSISTENCE_FAILED', 'EMERGENCY_CONTROL_STATE_UNVERIFIED'].includes(code);
-            // Founder order 2027-01-02: Grok writes and judges first; the cheaper paid model is next if Grok refuses or fails in time.
+            // Grok gets this turn only when there was no time to let it write first.
             let paid = null;
-            if (paidCapMs >= PAID_GROK_MIN_WINDOW_MS && isPaidGrokEnabled(env, { capability, channelId: cleanChannel })) {
+            if (!grokLed && paidCapMs >= PAID_GROK_MIN_WINDOW_MS && isPaidGrokEnabled(env, { capability, channelId: cleanChannel })) {
               const { callPaidGrok } = await import("../../_infrastructure/providers/grok-gateway.js");
               paid = await callPaidGrok(db, env, { ...paidRequest, idempotencyKey: `grok:${capability}:${corr}`, maxTimeoutMs: paidCapMs });
-              if (!paid.ok && !isTerminalRefusal(paid.error_code)) {
+              if (!paid.ok && !isTerminalPaidRefusal(paid.error_code)) {
                 await notePaidSkip(paid.error_code);
                 paidCapMs = paidWindowMs();
                 if (paidCapMs === 0) {
@@ -391,7 +425,7 @@ export async function executeDualReasoning(db, env = {}, {
                 }
               }
             }
-            if (!paid?.ok && !isTerminalRefusal(paid?.error_code)) {
+            if (!paid?.ok && !isTerminalPaidRefusal(paid?.error_code)) {
               paid = await callEmergencyPaidSandBase(db, env, {
                 ...paidRequest,
                 idempotencyKey: `emg:${capability}:${corr}`,
@@ -400,7 +434,7 @@ export async function executeDualReasoning(db, env = {}, {
                 singleAttempt: hasStudioBackupGemini,
               });
             }
-            if (paid && !paid.ok && isTerminalRefusal(paid.error_code)) {
+            if (paid && !paid.ok && isTerminalPaidRefusal(paid.error_code)) {
               paidTerminalFailure = {
                 ok: false,
                 status: paid.error_code,
@@ -508,6 +542,8 @@ export async function executeDualReasoning(db, env = {}, {
     }
     return null;
   }
+  const written = await grokWritesFirst();
+  if (written) return written;
   const hasDsKeyForFirst = Boolean(
     activeDsProviderForFirst === 'sandbase'
       ? String(env?.SANDBASE_API_KEY || '').trim()

@@ -1,5 +1,5 @@
 /**
- * R005 — Paid Grok: writes and judges episodes after the free route fails, inside the one $1/day ledger.
+ * R005 — Paid Grok: the first writer of an episode, never its judge, inside the one $1/day ledger.
  * Isolated SQLite D1 + fake transport only ($0.00, zero live egress).
  */
 
@@ -90,11 +90,11 @@ test('Grok 5 is used as soon as the account lists it at an approved price, and n
   assert.equal(choosePaidGrokModel(null), null);
 });
 
-test('Grok is limited to episode writing and judging in production, with a key and the switch on', () => {
+test('Grok is limited to episode ideas and writing in production, with a key and the switch on', () => {
   const at = (env, scope = {}) => isPaidGrokEnabled(prodEnv(null, env), { capability: WRITER, channelId: 'tamanina_space', ...scope });
   assert.equal(at({}), true);
   for (const env of [{ XAI_API_KEY: '' }, { P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED: 'false' }, { P2MEDIA_RUNTIME_ENV: 'preview' }, { P2MEDIA_PREVIEW_ISOLATED: 'true' }]) assert.equal(at(env), false);
-  for (const capability of ['private_telegram_conversation', 'telegram_executive_reasoning', 'arena_synapse_eval', 'studio_final_av_qa']) assert.equal(at({}, { capability }), false);
+  for (const capability of ['private_telegram_conversation', 'telegram_executive_reasoning', 'arena_synapse_eval', 'studio_final_av_qa', 'production_workday_episode_review', 'longform_mini_council_khalid_veto']) assert.equal(at({}, { capability }), false);
   assert.equal(at({}, { channelId: 'zozo_crew' }), false);
   assert.ok(estimatePaidGrokUsd('س'.repeat(20000), 8192) <= PAID_GROK_MAX_CALL_USD);
   assert.equal(estimatePaidGrokUsd('س'.repeat(200000), 4096), null);
@@ -197,16 +197,17 @@ async function runWriter(t, { elapsedMs = 9000, grok = (model) => grokReply(mode
   } finally { clock.mock.restore(); guard.restore(); d1.close(); }
 }
 
-test('The Studio accepts a Grok script with its real cost recorded, only after the free route failed', async (t) => {
+test('The Studio accepts a Grok script written first, with its real cost recorded', async (t) => {
   const { result, order, traced } = await runWriter(t, { grok: (model) => grokReply(model, { ticks: 800_000_000 }) });
-  assert.deepEqual([...new Set(order)], ['free', 'grok']);
+  assert.deepEqual(order, ['grok']);
   assert.equal(result.provider, 'xai_grok_paid');
   assert.deepEqual(traced, { provider: 'xai_grok_paid', cost: 0.08 });
 });
 
 test('Without Grok, with Grok failing, or with too little time, the writer still gets the cheaper paid model', async (t) => {
   const failing = await runWriter(t, { grok: () => new Response('', { status: 500 }) });
-  assert.deepEqual([...new Set(failing.order)], ['free', 'grok', 'cheap_paid']);
+  assert.deepEqual([...new Set(failing.order)], ['grok', 'free', 'cheap_paid']);
+  assert.equal(failing.order.filter((step) => step === 'grok').length, 1, 'a failed Grok call is never paid for twice');
   assert.equal(failing.result.provider, 'sandbase_deepseek_paid_emergency');
   for (const options of [{ env: { XAI_API_KEY: '' } }, { elapsedMs: 62000 }]) {
     const { result, order } = await runWriter(t, options);

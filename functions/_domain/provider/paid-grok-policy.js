@@ -3,8 +3,10 @@
  * =====================================================================
  * Single owner of when the Founder's paid Grok account may be used, which model, and how much one call may cost.
  *
- * Grok writes and judges episodes only after the free route failed. It shares the one daily paid ledger and never takes
- * the last part of it, so the cheaper paid route always has money left for the rest of the day.
+ * Grok thinks up and writes episodes first; the free route is its fallback (Founder order 2027-01-02). It never judges:
+ * Hajar and Khalid stay on another model, so no episode is approved by the mind that wrote it. It makes no pictures or
+ * video. It shares the one daily paid ledger and never takes the last part of it, so the cheaper paid route always has
+ * money left for the rest of the day.
  * Prices and model names: https://docs.grok.com/developers/models (read 2027-01-02).
  */
 
@@ -18,15 +20,15 @@ export const PAID_GROK_MAX_CALL_USD = 0.12;
 export const PAID_GROK_DAILY_SHARE = 0.7;
 /** A reasoning model that answers at low effort still needs more time than the plain writer. */
 export const PAID_GROK_MIN_WINDOW_MS = 30000;
+const PAID_GROK_LEAD_MAX_MS = 45000;
+const PAID_GROK_LEAVE_FOR_FREE_MS = 46000;
 const MAX_PROMPT_TOKENS = 30000;
 const REASONING_RESERVE_TOKENS = 3000;
 
-/** Only the work a viewer hears or that decides a release. Founder private messages never go to this provider. */
+/** Only the ideas and words a viewer hears. Founder private messages never go to this provider. */
 const CAPABILITY_EFFORT = Object.freeze({
   production_workday_episode_release: 'low',
-  production_workday_episode_review: 'low',
   longform_mini_council_pitch: 'low',
-  longform_mini_council_khalid_veto: 'low',
 });
 
 const isOn = (value) => String(value ?? '').trim().toLowerCase() === 'true';
@@ -38,6 +40,12 @@ export function isPaidGrokEnabled(env = {}, { capability = '', channelId = '' } 
     && Boolean(String(env?.XAI_API_KEY || '').trim())
     && channelId === 'tamanina_space'
     && Object.hasOwn(CAPABILITY_EFFORT, capability);
+}
+
+/** Time Grok may take as the first writer: it must leave the free route a full turn. 0 means the free route goes first. */
+export function paidGrokLeadWindowMs(remainingMs) {
+  const spare = Math.min(PAID_GROK_LEAD_MAX_MS, Number(remainingMs) - PAID_GROK_LEAVE_FOR_FREE_MS);
+  return spare >= PAID_GROK_MIN_WINDOW_MS ? spare : 0;
 }
 
 export const paidGrokEffort = (capability) => CAPABILITY_EFFORT[capability] || 'low';
