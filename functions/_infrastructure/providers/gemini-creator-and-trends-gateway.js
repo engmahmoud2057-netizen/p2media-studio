@@ -23,6 +23,7 @@ import {
 import { resolveChannelGeminiApiKeyAsync, resolveYouTubeOAuthCredentialsAsync } from "../d1/creator-core-repository.js";
 import {
   extractCompetitorSeoMetadata,
+  extractNormalizedArabicTokens,
   filterTopicalCompetitorHashtags,
   filterTopicalCompetitorTags,
   isCompetitorVideoEligibleForChannel,
@@ -520,14 +521,16 @@ export async function researchLiveTagsAndHashtags(env, {
   const competitorChannelTitles = [];
   const outlierVideos = [];
   const resolvedChannelId = String(channel?.id || 'tamanina_space').trim() || 'tamanina_space';
-  const searchQ = String(seedQueries[0] || topicAr || '').trim();
+  const cleanTopicPhrase = String(topicAr || titleAr || '').replace(/[^\u0600-\u06FFa-zA-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const searchQ = (cleanTopicPhrase.split(/\s+/).slice(0, 5).join(' ') || String(seedQueries[0] || '').trim()).trim();
+  const searchTopicTokens = new Set(extractNormalizedArabicTokens(searchQ));
   const normalizedCacheSlug = searchQ
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 48);
   const cacheKey = (db && normalizedCacheSlug)
-    ? `seo-topic-comp:${resolvedChannelId}:${format}:${cairoNow().date}:${normalizedCacheSlug}`
+    ? `seo-topic-comp:v2:${resolvedChannelId}:${format}:${cairoNow().date}:${normalizedCacheSlug}`
     : '';
   let servedFromCache = false;
   if (cacheKey && enableOAuthCompetitorMining) {
@@ -581,7 +584,7 @@ export async function researchLiveTagsAndHashtags(env, {
       try {
         const durParam = format === 'long' ? '&videoDuration=medium' : (format === 'short' ? '&videoDuration=short' : '');
         const keySuffix = ytAuth.apiKey ? `&key=${encodeURIComponent(ytAuth.apiKey)}` : '';
-        const sUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&order=viewCount&relevanceLanguage=ar${durParam}&maxResults=6&q=${encodeURIComponent(searchQ)}${keySuffix}`;
+        const sUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&order=relevance&relevanceLanguage=ar${durParam}&maxResults=6&q=${encodeURIComponent(searchQ)}${keySuffix}`;
         const sr = await fetch(sUrl, { headers: ytAuth.headers, signal: AbortSignal.timeout(6000) });
         if (sr.ok) {
           const sd = await sr.json();
@@ -600,6 +603,15 @@ export async function researchLiveTagsAndHashtags(env, {
                   default_audio_language: v.snippet?.defaultAudioLanguage || '',
                 }, { channelId: resolvedChannelId });
                 if (!candidateCheck.eligible) continue;
+                // Topic-coherence shield: prevent off-topic viral news/politics clips (e.g. Trump news)
+                // from entering channel SEO tags/hashtags when YouTube broad-matches a generic word.
+                if (searchTopicTokens.size >= 2) {
+                  const vidText = `${v.snippet?.title || ''} ${v.snippet?.description || ''}`;
+                  const vidTokens = new Set(extractNormalizedArabicTokens(vidText));
+                  const overlap = [...searchTopicTokens].filter((tok) => vidTokens.has(tok)).length;
+                  const minRequired = searchTopicTokens.size >= 3 ? 2 : 1;
+                  if (overlap < minRequired) continue;
+                }
                 const chTitle = String(v.snippet?.channelTitle || '').trim();
                 if (chTitle) competitorChannelTitles.push(chTitle);
                 outlierVideos.push({

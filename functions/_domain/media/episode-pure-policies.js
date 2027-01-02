@@ -92,6 +92,8 @@ function _extractArabicTopicTokens(text) {
   )];
 }
 
+const CRITICAL_WORKDAY_GATE_ROLES = new Set(['AGT-01', 'AGT-07', 'AGT-11']);
+
 export function filterTasksForSlotTopic(tasks = [], { slot = '', slotTopicAr = '', siblingTopicAr = '' } = {}) {
   const list = Array.isArray(tasks) ? tasks : [];
   const normSlot = String(slot || '').trim();
@@ -105,11 +107,23 @@ export function filterTasksForSlotTopic(tasks = [], { slot = '', slotTopicAr = '
       t?.data?.slot || t?.slot || t?.data?.artifact?.slot_id || t?.artifact?.slot_id
       || t?.data?.artifact?.structured?.slot_id || t?.artifact?.structured?.slot_id
     );
-    if (rawExplicit && rawExplicit !== 'global' && normSlot) return rawExplicit === normSlot;
+    if (rawExplicit && rawExplicit !== 'global' && normSlot && rawExplicit !== normSlot) return false;
     if (rawExplicit === 'global') return true;
     if (!slotTopicAr || !siblingExclusive.length) return true;
+    const role = String(t?.data?.owner_role_id || t?.data?.artifact?.employee_id || t?.owner_role_id || '').trim();
+    if (CRITICAL_WORKDAY_GATE_ROLES.has(role) || t?.data?.review || t?.review) return true;
+    const structured = t?.data?.artifact?.structured || t?.artifact?.structured || null;
     const txt = String(t?.data?.artifact?.text_ar || t?.artifact?.text_ar || '');
-    const headerSlice = txt.slice(0, 600);
+    const taskAr = String(t?.data?.task_ar || t?.task_ar || '');
+    const reasonAr = String(t?.data?.reason_ar || t?.reason_ar || '');
+    const structuredBlob = structured
+      ? [
+          structured.approved_title_ar || '',
+          ...(Array.isArray(structured.youtube_tags) ? structured.youtube_tags : []),
+          ...(Array.isArray(structured.youtube_hashtags) ? structured.youtube_hashtags : []),
+        ].join(' ')
+      : '';
+    const headerSlice = `${taskAr} ${reasonAr} ${structuredBlob} ${txt.slice(0, 600)}`;
     const taskTokens = new Set(_extractArabicTopicTokens(headerSlice));
     const hitsSlot = (slotExclusive.length ? slotExclusive : slotTokens).some((tok) => taskTokens.has(tok));
     const hitsSibling = siblingExclusive.some((tok) => taskTokens.has(tok));
@@ -118,10 +132,32 @@ export function filterTasksForSlotTopic(tasks = [], { slot = '', slotTopicAr = '
   });
 }
 
-export function extractApprovedAgt08Title(completedTasks = [], mtgSlot = null) {
-  const explicitSlotTitle = String(mtgSlot?.approved_title_ar || '').trim();
-  if (explicitSlotTitle.length >= 6 && explicitSlotTitle.length <= 72) return explicitSlotTitle;
+export function extractApprovedAgt08Title(completedTasks = [], mtgSlot = null, {
+  slot = '',
+  siblingTopicAr = '',
+  recentTitles = [],
+} = {}) {
+  const normTitle = (s) => String(s || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+  const blockedRecent = new Set((Array.isArray(recentTitles) ? recentTitles : []).map(normTitle).filter(Boolean));
   const slotTopicTokens = _extractArabicTopicTokens(mtgSlot?.topic_ar || '');
+  const slotTopicSet = new Set(slotTopicTokens);
+  const siblingExclusive = _extractArabicTopicTokens(siblingTopicAr).filter((tok) => !slotTopicSet.has(tok));
+  const normReqSlot = normalizeWorkdaySlotId(slot);
+
+  const isTitleSafeForSlot = (candidate, hasExplicitSlot) => {
+    const clean = String(candidate || '').trim();
+    if (clean.length < 6 || clean.length > 72) return false;
+    if (blockedRecent.has(normTitle(clean))) return false;
+    const titleTokens = new Set(_extractArabicTopicTokens(clean));
+    const hitsOwn = slotTopicTokens.length > 0 && slotTopicTokens.some((tok) => titleTokens.has(tok));
+    const hitsSiblingOnly = siblingExclusive.length > 0 && siblingExclusive.some((tok) => titleTokens.has(tok)) && !hitsOwn;
+    if (hitsSiblingOnly) return false;
+    if (!hasExplicitSlot && slotTopicTokens.length >= 2 && !hitsOwn) return false;
+    return true;
+  };
+
+  const explicitSlotTitle = String(mtgSlot?.approved_title_ar || '').trim();
+  if (isTitleSafeForSlot(explicitSlotTitle, true)) return explicitSlotTitle;
   const agt08Tasks = (Array.isArray(completedTasks) ? completedTasks : [])
     .filter((t) => {
       const role = t?.data?.owner_role_id || t?.data?.artifact?.employee_id || t?.owner_role_id || '';
@@ -131,26 +167,17 @@ export function extractApprovedAgt08Title(completedTasks = [], mtgSlot = null) {
   for (const t of agt08Tasks) {
     const structured = t?.data?.artifact?.structured || t?.artifact?.structured || null;
     const explicitTaskSlot = normalizeWorkdaySlotId(t?.data?.slot || t?.slot || t?.data?.artifact?.slot_id || structured?.slot_id);
+    if (explicitTaskSlot && explicitTaskSlot !== 'global' && normReqSlot && explicitTaskSlot !== normReqSlot) continue;
     const typedTitle = String(structured?.approved_title_ar || '').trim();
     if (typedTitle.length >= 6 && typedTitle.length <= 72) {
-      if (!explicitTaskSlot && slotTopicTokens.length >= 2) {
-        const titleTokens = new Set(_extractArabicTopicTokens(typedTitle));
-        if (!slotTopicTokens.some((tok) => titleTokens.has(tok))) continue;
-      }
+      if (!isTitleSafeForSlot(typedTitle, Boolean(explicitTaskSlot))) continue;
       return typedTitle;
     }
     const txt = String(t?.data?.artifact?.text_ar || t?.artifact?.text_ar || '');
     const m = txt.match(/\*{0,2}(?:العنوان النهائي|العنوان المعتمد|العنوان المقترح)\s*[:：]\*{0,2}\s*[«"']?([^\n»"']{6,72})[»"']?/);
     if (m && m[1]) {
       const cleaned = m[1].replace(/^\*+|\*+$/g, '').trim();
-      if (cleaned.length >= 6 && cleaned.length <= 72) {
-        // Prevent a primary-slot AGT-08 title from bleeding into a distinct secondary slot
-        // when the task has no explicit slot tag and shares zero topic tokens with mtgSlot.topic_ar.
-        if (!explicitTaskSlot && slotTopicTokens.length >= 2) {
-          const titleTokens = new Set(_extractArabicTopicTokens(cleaned));
-          const hasOverlap = slotTopicTokens.some((tok) => titleTokens.has(tok));
-          if (!hasOverlap) continue;
-        }
+      if (isTitleSafeForSlot(cleaned, Boolean(explicitTaskSlot))) {
         return cleaned;
       }
     }

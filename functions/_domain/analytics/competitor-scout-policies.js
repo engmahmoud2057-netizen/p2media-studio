@@ -41,7 +41,7 @@ export function selectDailyScoutQueries(dateStr = cairoNow().date, trendQueries 
 }
 
 
-const INCOMPATIBLE_CREED_OR_OFFNICHE_RE = /\b(?:ramayana|mahabharata|shiva|vishnu|krishna|hanuman|ganesh|bhakti|mantra|puja|astrology|horoscope|zodiac|tarot|bhaox)\b|(?:حظك\s+اليوم|توقعات\s+الأبراج|قراءة\s+الفنجان|تاروت|سحر\s+وشعوذة)/iu;
+const INCOMPATIBLE_CREED_OR_OFFNICHE_RE = /\b(?:ramayana|mahabharata|shiva|vishnu|krishna|hanuman|ganesh|bhakti|mantra|puja|astrology|horoscope|zodiac|tarot|bhaox)\b|(?:حظك\s+اليوم|(?:قراءة|توقعات|حظوظ|تفسير)?\s*الأبراج|برجك\s+اليوم|قراءة\s+الفنجان|تاروت|سحر\s+وشعوذة)/iu;
 const NON_ARABIC_FOREIGN_SCRIPT_RE = /[\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u0B80-\u0BFF\u0C00-\u0C7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0400-\u04FF]/u;
 
 /**
@@ -207,6 +207,8 @@ function sanitizeSeoChip(raw, maxLen = 42) {
     .replace(/https?:\/\/\S+/gi, '')
     .replace(/[\x00-\x1f<>]/g, ' ')
     .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[,،؛:.•\-–—]+|[,،؛:.•\-–—]+$/g, '')
     .trim();
   if (!clean || clean.length < 2 || clean.length > maxLen || containsCredentialPattern(clean) || SEO_SECRET_TOKEN_RE.test(clean)) return '';
   return clean;

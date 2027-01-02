@@ -617,9 +617,24 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       : [];
     const isStaleKhalidDualSlotConfusionNote = (n) => /لا يمثل الحلتين الجديدتين|القرار إلزامي من الناقد خالد|توجيه إلزامي من الناقد خالد/i.test(String(n || ''));
     const isRawReviewJsonBlob = (n) => /^\s*\{\s*"decision"\s*:/i.test(String(n || ''));
+    const formatCompactNote = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s || isRawReviewJsonBlob(s)) return '';
+      if (/^\s*\{\s*"agent"\s*:/i.test(s)) {
+        const parsed = extractJsonSafe(s);
+        if (parsed && Array.isArray(parsed.checks)) {
+          const failed = parsed.checks.filter((c) => c && c.passed === false);
+          if (failed.length) {
+            return `ملاحظات هاجر (YPP ${parsed.score ?? ''}/100): ${failed.map((c) => `${c.code}: ${c.detail_ar || c.label_ar}`).join(' | ')}`;
+          }
+          return '';
+        }
+      }
+      return s;
+    };
     const sanitizeRevisionNotes = (list) => (Array.isArray(list) ? list : [])
-      .map((n) => String(n || '').trim())
-      .filter((n) => n && !isRawReviewJsonBlob(n))
+      .map(formatCompactNote)
+      .filter(Boolean)
       .slice(-4);
     const priorReviewNotesClean = replacement
       ? sanitizeRevisionNotes(state?.notes).filter((n) => !isStaleKhalidDualSlotConfusionNote(n))
@@ -698,31 +713,14 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     const siblingTopicForSlot = slot === 'secondary'
       ? String(mtgDec?.today_primary_slot?.topic_ar || '').trim()
       : String(mtgDec?.today_secondary_slot?.topic_ar || '').trim();
-    const agt08ApprovedTitle = replacement ? '' : extractApprovedAgt08Title(slotTasksForBridge, handoff.topic_resolution.topic_overridden_by_workday ? null : mtgSlot);
-    const agt05ArtSpec = replacement ? null : extractAgt05DesignSpec(slotTasksForBridge, {
-      slot,
-      slotTopicAr: effTopic,
-      siblingTopicAr: siblingTopicForSlot,
-    });
-    const agt08BridgePreview = replacement ? null : extractAgt08SeoPackage(slotTasksForBridge, {
-      channelId,
-      channelName: chRow.name,
-      topicAr: effTopic,
-      slot,
-      siblingTopicAr: siblingTopicForSlot,
-    });
-    const titleLockDirectiveAr = agt08ApprovedTitle
-      ? `\nالعنوان المعتمد نهائياً من AGT-08 (آدم — مُقفَل وممنوع تغييره أو استبداله بسبب الفصل/الطقس): «${agt08ApprovedTitle}»`
-      : '';
     const recentStyleRowsRes = await db.prepare(
       `SELECT script_json FROM creator_episodes
         WHERE channel_id = ? AND publish_status NOT IN ('cancelled','qa_exhausted_escalated')
           AND json_valid(script_json)
         ORDER BY created_at DESC LIMIT 3`
     ).bind(channelId).all().catch(() => ({ results: [] }));
-    // Bidirectional deadlock-free cross-heartbeat sibling visibility:
-    // - A COMMITTED sibling (`COMPLETED` / `episode_id`) is ALWAYS authoritative for the remaining slot (`primary` OR `secondary`).
-    // - An UNCOMMITTED checkpoint sibling is authoritative ONLY when `slot === 'secondary'` (`primary` wins ties -> zero symmetric livelock!).
+    // Bidirectional deadlock-free cross-heartbeat sibling visibility — loaded BEFORE title/SEO/art bridges
+    // so a mislabeled workday task can NEVER lock `primary` onto an already-committed `secondary` title!
     const siblingSlotName = slot === 'primary' ? 'secondary' : 'primary';
     let siblingLiveTitleAr = '';
     let siblingLiveTopicAr = '';
@@ -770,6 +768,32 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
         siblingIsAuthoritative = Boolean(siblingLiveTitleAr || siblingLiveTopicAr || siblingEpisodeSnapshot);
       }
     }
+    const effectiveSiblingTopicForBridge = [siblingTopicForSlot, siblingLiveTopicAr, siblingLiveTitleAr].filter(Boolean).join(' ');
+    const blockedTitlesForLock = [...recentTitles, siblingLiveTitleAr].filter(Boolean);
+    const agt08SlotContext = {
+      ...(handoff.topic_resolution.topic_overridden_by_workday ? {} : (mtgSlot || {})),
+      topic_ar: effTopic || mtgSlot?.topic_ar || '',
+    };
+    const agt08ApprovedTitle = replacement ? '' : extractApprovedAgt08Title(slotTasksForBridge, agt08SlotContext, {
+      slot,
+      siblingTopicAr: effectiveSiblingTopicForBridge,
+      recentTitles: blockedTitlesForLock,
+    });
+    const agt05ArtSpec = replacement ? null : extractAgt05DesignSpec(slotTasksForBridge, {
+      slot,
+      slotTopicAr: effTopic,
+      siblingTopicAr: effectiveSiblingTopicForBridge,
+    });
+    const agt08BridgePreview = replacement ? null : extractAgt08SeoPackage(slotTasksForBridge, {
+      channelId,
+      channelName: chRow.name,
+      topicAr: effTopic,
+      slot,
+      siblingTopicAr: effectiveSiblingTopicForBridge,
+    });
+    const titleLockDirectiveAr = agt08ApprovedTitle
+      ? `\nالعنوان المعتمد نهائياً من AGT-08 (آدم — مُقفَل وممنوع تغييره أو استبداله بسبب الفصل/الطقس): «${agt08ApprovedTitle}»`
+      : '';
     const mergedRecentStyleRows = [
       ...(siblingLiveScriptJson ? [{ script_json: siblingLiveScriptJson }] : []),
       ...(recentStyleRowsRes?.results || []),
@@ -1151,7 +1175,7 @@ ${shariaRules}
       },
       finalAyahRef,
       slot,
-      siblingTopicAr: siblingTopicForSlot,
+      siblingTopicAr: effectiveSiblingTopicForBridge,
     });
 
     const resolvedTitle = resolveLockedEpisodeTitle({

@@ -759,7 +759,14 @@ export function compileWorkdayStudioHandoff({
   const isSiblingOnlyUnscopedTask = (t) => {
     if (!hasDistinctSiblingTopic) return false;
     if (CRITICAL_GATE_ROLES.has(t.role) || t.review) return false;
-    const combined = `${t.task_ar || ''}\n${t.text_ar || ''}`;
+    const structuredBlob = t.structured
+      ? [
+          t.structured.approved_title_ar || '',
+          ...(Array.isArray(t.structured.youtube_tags) ? t.structured.youtube_tags : []),
+          ...(Array.isArray(t.structured.youtube_hashtags) ? t.structured.youtube_hashtags : []),
+        ].join(' ')
+      : '';
+    const combined = `${t.task_ar || ''}\n${structuredBlob}\n${t.text_ar || ''}`;
     const sibScore = topicTokenOverlap(siblingTopicAr, combined);
     const ownScore = morningTopicAr ? topicTokenOverlap(morningTopicAr, combined) : 0;
     if (sibScore >= 0.5 && ownScore < 0.34) return true;
@@ -775,7 +782,9 @@ export function compileWorkdayStudioHandoff({
     .filter((t) => {
       const parsed = extractJsonObjectSafe(t.text_ar);
       const taskSlot = t.slot || parsed?.slot || null;
-      if (taskSlot) return taskSlot === slot;
+      if (taskSlot && taskSlot !== 'global' && taskSlot !== slot) return false;
+      // Even when a planner mislabeled a non-gate specialist task with `slot: "primary"`
+      // while its actual content/title/tags belong 100% to `secondary`, filter it out!
       return !isSiblingOnlyUnscopedTask(t);
     });
 
