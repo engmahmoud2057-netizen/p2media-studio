@@ -224,7 +224,7 @@ export async function checkDailyShortsCompletedGate(db, channelId = 'tamanina_sp
       `studio-workday-release:${channelId}:${wdDate}:secondary`,
     ).all().catch(() => ({ results: [] })),
     db.prepare(
-      `SELECT COUNT(*) AS cnt FROM creator_episodes
+      `SELECT COUNT(*) AS cnt, SUM(publish_status IN ('rendering', 'qa_recheck_pending')) AS in_studio FROM creator_episodes
         WHERE channel_id = ?
           ${shortFmtSql}
           AND publish_status IN (
@@ -273,11 +273,12 @@ export async function checkDailyShortsCompletedGate(db, channelId = 'tamanina_sp
   if (hasActiveStudioLock) {
     return { ready: false, reason: 'ACTIVE_STUDIO_LOCK_FOR_SHORTS', ...summary };
   }
+  // The day's two Shorts are up. A spare one, or one held for a fix, is not a reason to keep the long episode waiting.
+  if (uploadedShortsToday >= 2 && !Number(pendingShortsRow?.in_studio || 0)) {
+    return { ready: true, reason: 'DAILY_SHORTS_BOTH_UPLOADED', ...summary };
+  }
   if (pendingShorts > 0) {
     return { ready: false, reason: 'SHORTS_STILL_IN_RENDER_OR_QA_QUEUE', ...summary };
-  }
-  if (uploadedShortsToday >= 2) {
-    return { ready: true, reason: 'DAILY_SHORTS_BOTH_UPLOADED', ...summary };
   }
   if (primaryTerminal && secondaryTerminal && uploadedShortsToday >= 1) {
     return { ready: true, reason: 'DAILY_SHORTS_TERMINAL_WITH_UPLOADED_OUTPUT', ...summary };
