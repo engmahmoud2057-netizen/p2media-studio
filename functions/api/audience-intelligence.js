@@ -5,6 +5,7 @@
  */
 import { isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
+import { loadJudgedLessons } from '../_infrastructure/d1/tested-lesson-repository.js';
 import {
   collectOfficialShortsIntelligence,
   computeImpressionWeightedCtr,
@@ -29,7 +30,7 @@ export async function onRequest({ request, env: rawEnv }) {
   const url = new URL(request.url);
   if (request.method === 'GET') {
     const channelId = url.searchParams.get('channel_id') || 'zozo_crew';
-    const [jobsRes, dlRes, reachRes, shortsRes, csvRes, findings, portfolio] = await Promise.all([
+    const [jobsRes, dlRes, reachRes, shortsRes, csvRes, findings, portfolio, testedLessons] = await Promise.all([
       db.prepare('SELECT * FROM yt_reporting_jobs WHERE channel_id = ? ORDER BY report_type_id ASC').bind(channelId).all().catch(() => ({ results: [] })),
       db.prepare('SELECT * FROM yt_reporting_downloads WHERE channel_id = ? ORDER BY downloaded_at DESC LIMIT 20').bind(channelId).all().catch(() => ({ results: [] })),
       db.prepare(`SELECT report_date, video_id, traffic_source_type, device_type, video_thumbnail_impressions, video_thumbnail_impressions_ctr, report_type_id
@@ -38,6 +39,7 @@ export async function onRequest({ request, env: rawEnv }) {
       db.prepare('SELECT * FROM yt_studio_csv_imports WHERE channel_id = ? ORDER BY imported_at DESC LIMIT 15').bind(channelId).all().catch(() => ({ results: [] })),
       loadLatestSalmaFeedbackForAgents(db, { channelId }),
       getOrUpdatePortfolioStrategy(db, { channelId }),
+      loadJudgedLessons(db, channelId).catch(() => null),
     ]);
 
     const reachRows = reachRes.results || [];
@@ -62,6 +64,7 @@ export async function onRequest({ request, env: rawEnv }) {
       studio_csv_imports: csvRes.results || [],
       salma_agent_feedback: findings,
       portfolio_allocation: portfolio,
+      tested_lessons: testedLessons,
     });
   }
 

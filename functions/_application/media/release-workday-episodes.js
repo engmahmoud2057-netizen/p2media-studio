@@ -6,6 +6,8 @@
 import { finishDraft } from '../../_short-closing.js';
 import { parseChannelMissionContract, buildChannelMissionDirective } from '../../_domain/channel/mission-contract-policies.js';
 import { detectSameDaySiblingWorldCollision } from '../../_domain/context/scoped-context-projector.js';
+import { buildLessonBrief, resolveTestedLesson } from '../../_domain/learning/tested-lesson-policy.js';
+import { loadJudgedLessons } from '../../_infrastructure/d1/tested-lesson-repository.js';
 import { releasePolicy } from '../../_studio-reserve.js';
 import { approvedReceiptCostSql, isApprovedReceiptCost } from '../../_domain/provider/paid-receipt-policy.js';
 import { verifyFirstDraftLessonCompliance } from '../../_omega-learning-verifier.js';
@@ -331,12 +333,13 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       new Promise((resolve) => setTimeout(resolve, 8000)),
     ]);
   }
-  const [salmaFb, indivMems, recentRowsRes, freshOpCtx, banditBriefAr] = await Promise.all([
+  const [salmaFb, indivMems, recentRowsRes, freshOpCtx, banditBriefAr, judgedLessons] = await Promise.all([
     loadLatestSalmaFeedbackForAgents(db, { channelId, agentIds: ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-12', 'AGT-15'] }).catch(() => []),
     loadIndividualEmployeeMemories(db, { channelId, limit: 8, excludeStudioRevisions: true, diversifyByEmployee: true }).catch(() => []),
     db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10').bind(channelId).all().catch(() => ({ results: [] })),
     buildVerifiedOperationalContextForDecisions(db, env, { channelId }).catch(() => null),
     loadActiveBanditSummaryForPrompt(db, { channelId }).catch(() => ''),
+    loadJudgedLessons(db, channelId).catch((err) => { console.error('TESTED_LESSONS_UNREADABLE', err?.message); return null; }),
   ]);
   const recentTitles = (recentRowsRes?.results || []).map((r) => r.title_ar).filter(Boolean);
   const freshMetricsBriefAr = freshOpCtx
@@ -344,9 +347,10 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     : '';
 
   // R003 Handoff Bridge: compile per-slot inside the release loop (never `.slice(0, 6)` or `.slice(0, 320)`!).
-  const salmaBriefAr = salmaFb.length
+  const lessonBriefAr = judgedLessons ? buildLessonBrief(judgedLessons, { choose: true }) : '';
+  const salmaBriefAr = (salmaFb.length
     ? `\nتوصيات سلمى (AGT-03) من بيانات الجمهور:\n${salmaFb.slice(0, 8).map((f) => `- [${f.target_agent_id}]: ${f.actionable_recommendation_ar}`).join('\n')}${banditBriefAr || ''}`
-    : (banditBriefAr || '');
+    : (banditBriefAr || '')) + lessonBriefAr;
   const appliedSpecialistMems = indivMems.filter((m) => !m.evidence_source?.startsWith('studio-revision:')).slice(0, 8);
   const appliedSpecialistMemIds = appliedSpecialistMems.map((m) => m.id).filter(Boolean);
   const memBriefAr = appliedSpecialistMems.length
@@ -964,7 +968,7 @@ ${shariaRules}
     "hero_scene_index": 0,
     "highlight_keywords_ar": ["كلمة_1", "كلمة_2"],
     "craft_principles_applied": ["مبدأ كتاب أو نمط نجاح مطبّق في هذه الحلقة"],
-    "competitor_secret_id": "",
+    ${judgedLessons ? '"tested_lesson": {"id": "رقم الدرس لو من القايمة", "lesson_ar": "الدرس الواحد اللي الحلقة بتجرّبه", "from": "مروان | سلمى | الفريق"},' : ''}
     "viral_rationale_ar": "سبب اختيار الهوك والتصميم العصري والخط بناءً على الكتب والسوق",
     "motion_mode": "creative_cinematic_motion_graphics | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | islamic_geometric_patterns",
     "directing_style_ar": "وصف أسلوب الإخراج",
@@ -1432,6 +1436,9 @@ ${shariaRules}
         },
       };
     }
+    const testedLesson = judgedLessons ? resolveTestedLesson(pTam.script.tested_lesson, judgedLessons) : null;
+    if (testedLesson) finalEpData.script.tested_lesson = testedLesson;
+    else delete finalEpData.script.tested_lesson;
     const publishStatusT = yppT.can_auto_publish ? 'ypp_approved_ready_to_render' : 'needs_ypp_fix';
     const createdIso = cairoNow().iso;
     const claimSummary = {
@@ -1621,19 +1628,6 @@ ${shariaRules}
         correlationId: wdRow.correlation_id || createCorrelationId('OMG-REL-RPT'),
       }).catch(() => null);
     }
-    // OMEGA 12: Automatically persist post-workday release learning into SYNAPSE v2 (continuous accumulation)
-    try {
-      const { recordAutonomousLearning } = await import('../../_omega-synapse-layer.js');
-      await recordAutonomousLearning(db, {
-        channelId,
-        employeeId: 'AGT-10',
-        problemContextAr: `تحرير حلقات وردية العمل (${wdJson.workday_id || wdDate}) للقناة ${channelId}`,
-        lessonAr: `اجتاز التحرير الذاتي للوردية (${releasedIds.join(', ')}) بوابات الجودة والشرع وYPP بنجاح عبر releaseEpisodesFromCompletedWorkday.`,
-        evidenceIds: [wdJson.workday_id || `WD-${wdDate}`, ...releasedIds],
-        confidence: 0.82,
-        limitationsAr: 'تعلّم تشغيلي تراكمي لتأكيد جاهزية المسار بعد اكتمال مهام الوردية.',
-      });
-    } catch { /* non-fatal */ }
   }
   return {
     ok: anyReady,
