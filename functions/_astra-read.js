@@ -11,7 +11,7 @@ import {
 import { buildTeamPlan, latestEditorialNotes } from './_domain/astra/astra-team-notes-policy.js';
 
 // Optional read projection. No bootstrap, no raw prompts, private notes or task artifacts.
-export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd } = {}) {
+export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd, grokKeyPresent } = {}) {
   const id = channel.id;
   const rows = async (sql, ...args) => {
     try {
@@ -185,6 +185,7 @@ export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd } 
     healthRows: healthRows || [],
     emergencySpend: emergencySpendRow,
     emergencyCapUsd,
+    grokKeyPresent,
   });
   const synapseStatusCounts = Object.fromEntries(
     (synapseStatusRows || []).map((r) => [String(r?.status || '').toUpperCase(), Number(r?.cnt || 0)])

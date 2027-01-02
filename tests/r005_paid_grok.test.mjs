@@ -3,6 +3,7 @@
  * Isolated SQLite D1 + fake transport only ($0.00, zero live egress).
  */
 
+import { buildAstraProviderHealth } from '../functions/_domain/astra/astra-council-projection-policy.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -320,4 +321,11 @@ test('One rule decides which saved receipts are approved, in code and in SQL', a
     }
     assert.equal(isApprovedReceiptCost(null), false);
   } finally { d1.close(); }
+});
+
+test('The site says plainly whether Grok has a key, and never shows the key', () => {
+  const health = (grokKeyPresent) => buildAstraProviderHealth({ healthRows: [{ provider: 'gemini', status: 'HEALTHY' }], grokKeyPresent });
+  assert.equal(health(true).grok.tone, 'green');
+  assert.equal(health(false).grok.label, 'المفتاح لسه متضافش');
+  assert.ok(!('grok' in health()));
 });
