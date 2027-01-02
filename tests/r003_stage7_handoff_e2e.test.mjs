@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 import { cairoNow, detectCrossChannelContamination } from '../functions/_creator-core.js';
+import { ensureAudienceIntelligenceTables } from '../functions/_audience-intelligence.js';
 import { ensureOmegaTables } from '../functions/_omega-foundation.js';
 import { applyFounderLiveRiskDecision, ensureLiveActivationTables } from '../functions/_omega-live-orchestrator.js';
 import { releaseEpisodesFromCompletedWorkday } from '../functions/api/episodes.js';
@@ -374,6 +375,7 @@ test('Stage 7 Mandatory Pair 1 (Real Entrypoint): 14-task D1 fixture with scoped
 test('Stage 7 Mandatory Pair 2 (Real Entrypoint): Distinct approved revision resolves earlier #14 rejection, captures serialized writer HTTP payload proving Salma #2 post-320 warning, Kareem #9 edited topic, references, no stale morning topic win, and exact exposure manifest match', async (t) => {
   const { sql, env, cairo, sha } = await seedLiveProductionDb();
   try {
+    await ensureAudienceIntelligenceTables(env.DB);
     // 1) Earlier held workday revision (WD-REV1) exists in history
     seedWorkdayWith14Tasks(sql, { cairo, sha, wdId: 'WD-STAGE7-REV1', wdCorr: 'CORR-REV1' });
 
@@ -420,6 +422,7 @@ test('Stage 7 Mandatory Pair 2 (Real Entrypoint): Distinct approved revision res
           topic: 'ثانيتين سكوت قبل الغضب يغيّروا اليوم',
           hook: 'جرّبت تسكت ثانيتين بس قبل ما ترد وإنت متعصب؟',
         });
+        ep.script.tested_lesson = { id: '', lesson_ar: 'ابدأ بسؤال مباشر عن موقف شخصي', from: 'سلمى' };
         return Response.json({
           responseId: `writer-r2-${capturedWriterBodies.length}`,
           candidates: [{ content: { parts: [{ text: JSON.stringify(ep) }] } }],
@@ -455,6 +458,11 @@ test('Stage 7 Mandatory Pair 2 (Real Entrypoint): Distinct approved revision res
     assert.match(dispatchedPromptText, /#2 AGT-03/, 'Source reference #2 MUST be present');
     assert.match(dispatchedPromptText, /#9 AGT-01/, 'Source reference #9 MUST be present');
     assert.match(dispatchedPromptText, /#13 AGT-05/, 'Source reference #13 MUST be present');
+
+    assert.match(dispatchedPromptText, /اقترحوا درساً جديداً واحداً/);
+    const { tested_lesson: lesson } = JSON.parse(sql.prepare('SELECT script_json FROM creator_episodes WHERE id = ?').get(primaryRes.episode_id).script_json);
+    assert.match(lesson.id, /^LES-/);
+    assert.equal(lesson.lesson_ar, 'ابدأ بسؤال مباشر عن موقف شخصي');
 
     // Exposure manifest stored with the committed episode MUST match the dispatched payload
     const savedEp = sql.prepare(`SELECT script_json FROM creator_episodes WHERE id = ?`).get(primaryRes.episode_id);

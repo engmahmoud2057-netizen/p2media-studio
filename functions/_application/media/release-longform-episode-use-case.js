@@ -72,7 +72,8 @@ import {
   scanFutureRadarSignals,
 } from '../../_omega-creative-evolution.js';
 import { assignEpisodeToOperationalExperiment } from '../../_omega-artificial-scientist.js';
-import { recordAutonomousLearning } from '../../_omega-synapse-layer.js';
+import { buildLessonBrief } from '../../_domain/learning/tested-lesson-policy.js';
+import { loadJudgedLessons } from '../../_infrastructure/d1/tested-lesson-repository.js';
 import { loadActiveBanditSummaryForPrompt, loadLatestSalmaFeedbackForAgents } from '../../_audience-intelligence.js';
 import { verifyFirstDraftLessonCompliance } from '../../_omega-learning-verifier.js';
 import {
@@ -693,7 +694,10 @@ export async function releaseDailyLongformEpisode(rawEnv, {
         agentIds: ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-08', 'AGT-12', 'AGT-15', 'AGT-16'],
       }).catch(() => []),
       loadIndividualEmployeeMemories(db, { channelId, limit: 8, excludeStudioRevisions: true, diversifyByEmployee: true }).catch(() => []),
-      loadActiveBanditSummaryForPrompt(db, { channelId }).catch(() => ''),
+      Promise.all([
+        loadActiveBanditSummaryForPrompt(db, { channelId }).catch(() => ''),
+        loadJudgedLessons(db, channelId).then(buildLessonBrief).catch(() => ''),
+      ]).then((parts) => parts.join('')),
       buildVerifiedOperationalContextForDecisions(db, env, { channelId, includeLiveTrends: false }).catch(() => null),
       retrieveInstitutionalKnowledge(db, {
         channelId,
@@ -1534,16 +1538,6 @@ ${(miniCouncil.required_structural_fixes_ar || []).length ? `• تعديلات 
             correlationId: corr,
           }).catch(() => null)
         : Promise.resolve(null),
-      // L05 SYNAPSE v2 continuous autonomous learning loop
-      recordAutonomousLearning(db, {
-        channelId,
-        employeeId: 'AGT-01',
-        problemContextAr: `تحرير الحلقة الطويلة اليومية (${wdDate}) لقناة ${channelId}`,
-        lessonAr: `اجتازت الحلقة الطويلة (${epId} — ${finalEp.script.scenes.length} فصول، ${totalWords} كلمة) المجلس المصغّر بفيتو خالد (${miniCouncil.winning_score}/100) ومراجعة هاجر وبوابات YPP بالطبقات الكاملة.`,
-        evidenceIds: [epId, ...(miniCouncil.longform_signal_ids || []).slice(0, 2)],
-        confidence: 0.82,
-        limitationsAr: 'تعلّم تشغيلي تراكمي لتحرير الحلقات الطويلة قبل رصد نتائج المشاهدة الرسمية على يوتيوب.',
-      }).catch(() => null),
       // L01 Foundation Event Bus & Evidence Ledger
       publishOmegaEvent(db, {
         eventType: 'OMEGA_LONGFORM_EPISODE_RELEASED',
