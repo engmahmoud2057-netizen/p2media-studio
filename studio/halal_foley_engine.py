@@ -31,11 +31,6 @@ import wave
 from pathlib import Path
 from typing import Any
 
-try:
-    from studio.sound_recipe import perform_layers
-except ImportError:
-    from sound_recipe import perform_layers
-
 SUPPORTED_HALAL_AMBIENT_SOUNDS = frozenset({
     "none",
     "room_tone",
@@ -1347,6 +1342,11 @@ def mix_halal_soundscape_under_voice_wav(
     # 3) The sounds Fares wrote himself, performed as written. Air and water step back under speech and come forward in its pauses.
     written = {"heard": [], "refused": []}
     if sound_layers:
+        # Loaded here like the rest of this engine's numeric code: many tools import this file without ever mixing a sound.
+        try:
+            from studio.sound_recipe import perform_layers
+        except ImportError:
+            from sound_recipe import perform_layers
         written = perform_layers(sound_layers, n_frames / float(sr), sample_rate=sr, seed=seed, forbidden=contains_forbidden_music_token, is_clean=is_audio_free_of_musical_tones)
         speaking = np.abs(v_stereo).max(axis=1) > 0.01
         if written["heard"] and speaking.any():
