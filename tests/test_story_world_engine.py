@@ -115,14 +115,14 @@ class Locked(unittest.TestCase):
             return {"scenes": {s["id"]: SCENE for s in stories[:1]}, "report": {s["id"]: {"status": "x"} for s in stories}, "requests": []}
 
         with mock.patch.dict(os.environ, {"STORY_WORLD_ENABLED": enabled}):
-            return author.author_episode_worlds({}, {"scenes": scenes}, forbid_living=True, write=write, **{"long_form": False, **options}), written
+            return author.author_episode_worlds({}, {"scenes": scenes}, channel_id="tamanina_space", forbid_living=True, write=write, **{"long_form": False, **options}), written
 
     def test_only_scenes_the_team_gave_it_are_written_and_never_a_recitation(self):
         scenes = [{"visual_source": "stock", "voiceover": TEXT}, {"visual_source": "story_world", "voiceover": TEXT},
                   {"visual_source": "story_world", "voiceover": TEXT, "is_quran_recitation": True}, {"custom_engine_id": "story_world", "voiceover": TEXT}]
         plan, written = self.plan(scenes, long_form=True)
         self.assertEqual([["1", "3"]], [[s["id"] for s in stories] for stories, _ in written])
-        self.assertEqual((640, 360), written[0][1]["size"])
+        self.assertEqual(((640, 360), "tamanina_space"), (written[0][1]["size"], written[0][1]["written_for"]))
         self.assertEqual([1], list(plan["scenes"]))
         self.assertEqual([], self.plan(scenes, enabled="0")[1])
 

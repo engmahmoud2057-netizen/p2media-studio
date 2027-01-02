@@ -4162,7 +4162,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     for entry in motion_plan["report"]:
         print(f"[AGT-05 MOTION DIRECTOR] {json.dumps(entry, ensure_ascii=False)[:400]}")
     try:
-        world_plan = author_episode_worlds(episode, sc, long_form=vid_w > vid_h, forbid_living=channel_forbids_ai_living_beings(ch_id, sc))
+        world_plan = author_episode_worlds(episode, sc, channel_id=ch_id, long_form=vid_w > vid_h, forbid_living=channel_forbids_ai_living_beings(ch_id, sc))
     except Exception as world_err:
         world_plan = {"scenes": {}, "report": [{"status": "AUTHOR_FAILED", "error": str(world_err)[:200]}]}
     for entry in world_plan["report"]:

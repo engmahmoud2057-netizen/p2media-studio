@@ -83,7 +83,7 @@ def wants_story_world(scene: dict[str, Any], script: dict[str, Any] | None = Non
     return source == ENGINE_ID or str(scene.get("custom_engine_id") or ("" if source else (script or {}).get("custom_engine_id")) or "").strip().lower() == ENGINE_ID
 
 
-def author_episode_worlds(episode: dict[str, Any], script: dict[str, Any], *, long_form: bool, forbid_living: bool,
+def author_episode_worlds(episode: dict[str, Any], script: dict[str, Any], *, channel_id: str, long_form: bool, forbid_living: bool,
                           write: Callable[..., dict[str, Any]] | None = None) -> dict[str, Any]:
     """The scenes the team asked this engine for, written and approved by Yara, as far as the Studio's hour allows."""
     plan: dict[str, Any] = {"scenes": {}, "report": []}
@@ -102,7 +102,7 @@ def author_episode_worlds(episode: dict[str, Any], script: dict[str, Any], *, lo
         stories.append({"id": str(idx), "seconds": round(seconds, 1), "voiceover": said, "brief": str(scene.get("story_world_brief_ar") or ""),
                         "approved_text": approved_scene_text(scene, episode)})
     if stories:
-        written = (write or author_story_worlds)(stories, forbid_living=forbid_living, size=(640, 360) if long_form else (360, 640))
+        written = (write or author_story_worlds)(stories, forbid_living=forbid_living, written_for=channel_id, size=(640, 360) if long_form else (360, 640))
         plan["scenes"] = {int(k): v for k, v in written["scenes"].items()}
         plan["report"] += [{"scene": int(k), **v} for k, v in written["report"].items()]
         plan["requests"] = written["requests"]
@@ -114,6 +114,7 @@ def author_story_worlds(
     *,
     forbid_living: bool = True,
     size: tuple[int, int] = (360, 640),
+    written_for: str = "",
     ask: Callable[..., tuple[dict[str, Any] | None, dict[str, Any]]] = ask_agent_json,
     preview: Callable[..., tuple[np.ndarray, list[str]]] = preview_story_world,
     keep: Callable[[str, str, Any], None] = lambda scene_id, stage, value: None,
@@ -123,7 +124,7 @@ def author_story_worlds(
     rule = NO_LIVING if forbid_living else ""
 
     def call(prompt: str, **kwargs: Any) -> dict[str, dict[str, Any]]:
-        reply, receipt = ask(prompt, timeout=420, max_attempts=3, **kwargs)
+        reply, receipt = ask(prompt, timeout=420, max_attempts=3, written_for=written_for, **kwargs)
         result["requests"].append({k: receipt.get(k) for k in ("ok", "model", "error", "attempts", "usage")})
         return {str(r.get("id")): r for r in (reply or {}).get("scenes") or [] if isinstance(r, dict)}
 
