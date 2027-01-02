@@ -28,6 +28,7 @@ import {
   KHALID_CRITIC_RESPONSE_SCHEMA,
   trimLeafTextCleanly,
 } from "../../_domain/context/scoped-context-projector.js";
+import { containsCredentialPattern } from "../../_domain/security/credential-policy.js";
 import { rankCandidatesHybridSemantic } from "../../_infrastructure/providers/neural-embeddings-gateway.js";
 
 async function getYouTubeAuthHeadersOrKey(db, env, channelId, fetchImpl) {
@@ -224,6 +225,37 @@ export async function watchAndDissectBreakoutVideo(env, video, comments = [], { 
       }
     }
   }
+
+  // Tier 3 ($0.00 OpenRouter Frontier :free Safety Net): When all Gemini keys hit temporary 429/400,
+  // still dissect title + 100x outlier ratio + tags/hashtags + real viewer comments so the Council never flies blind!
+  const orKey = String(env?.OPENROUTER_API_KEY || '').trim();
+  if (orKey && !containsCredentialPattern(prompt)) {
+    try {
+      const { callOpenRouterEmergency } = await import('../../_infrastructure/providers/openrouter-emergency-gateway.js');
+      const orRes = await callOpenRouterEmergency(null, env, {
+        prompt: `${prompt}\n(ملاحظة: التحليل هنا مبني على تشريح العنوان ومعامل الانفجار والوسوم وتعليقات الجمهور الحقيقية).`,
+        channelId: missionContract?.channel_id || 'tamanina_space',
+        employeeId: 'AGT-02',
+        capability: 'marwan_competitor_dissect_fallback',
+        maxTokens: 1536,
+        temperature: 0.35,
+        jsonMode: true,
+        skipGeminiReserve: true,
+        fetchImpl,
+      });
+      const parsed = extractJsonSafe(orRes?.text);
+      const angle = parsed?.original_channel_angle_ar || parsed?.original_tamanina_angle_ar || '';
+      if (parsed?.why_it_succeeded_summary_ar && angle) {
+        return {
+          ...parsed,
+          original_channel_angle_ar: angle,
+          original_tamanina_angle_ar: angle,
+          viewing_mode: 'METADATA_AND_COMMENTS_OPENROUTER_FALLBACK',
+          model_used: orRes.model,
+        };
+      }
+    } catch { /* fail open */ }
+  }
   return null;
 }
 
@@ -278,8 +310,9 @@ export async function runDailyCompetitorVideoScout(db, env, {
     const queries = selectDailyScoutQueries(date, trendQueries, { missionContract });
     const publishedAfter = new Date(Date.now() - 21 * 86400 * 1000).toISOString();
     const foundVideoIds = new Set();
+    const executedQueries = [...queries];
 
-    // 1) Dynamic YouTube search across 3 fresh mission-aligned queries (300 units total / 10,000 free daily)
+    // 1) Dynamic YouTube search across 3 fresh mission-aligned 2–3 word queries (300 units total / 10,000 free daily)
     for (const q of queries) {
       const sData = await ytGet(
         `search?part=snippet&type=video&videoDuration=short&order=viewCount&regionCode=${encodeURIComponent(scoutRegion)}&relevanceLanguage=${encodeURIComponent(scoutLang)}&maxResults=12&publishedAfter=${encodeURIComponent(publishedAfter)}&q=${encodeURIComponent(q)}`,
@@ -293,13 +326,67 @@ export async function runDailyCompetitorVideoScout(db, env, {
       }
     }
 
+    // 1b) Self-Healing Pass 2 (AI Mission Query Synthesis + Broadened 45d Window ONLY if Pass 1 returned 0 videos!):
+    // Prevents `NO_CANDIDATES_FOUND` dead-ends while keeping 0 extra network calls whenever Pass 1 succeeds.
+    if (foundVideoIds.size === 0) {
+      const isAr = String(scoutLang).toLowerCase().startsWith('ar');
+      let rescueQueries = [];
+      // Optional fast $0.00 AI query synthesis by Marwan (AGT-02) from channel's free-form core_goal_ar
+      const orKey = String(env?.OPENROUTER_API_KEY || '').trim();
+      if (orKey && missionContract?.core_goal_ar && !containsCredentialPattern(missionContract.core_goal_ar)) {
+        try {
+          const { callOpenRouterEmergency } = await import('../../_infrastructure/providers/openrouter-emergency-gateway.js');
+          const aiQ = await callOpenRouterEmergency(db, env, {
+            prompt: isAr
+              ? `أنت مروان (AGT-02) خبير بحث يوتيوب. هدف القناة: «${missionContract.core_goal_ar}». الاستعلامات التالية لم تُرجع نتائج: ${JSON.stringify(queries)}. اقترح 3 عبارات بحث يوتيوب عامة وقصيرة جداً (كلمتان فقط لكل عبارة بدون هاشتاجات) تجلب فيديوهات Shorts عربية رائجة تخدم هذا الهدف. أرجع JSON فقط: {"queries":["عبارة 1","عبارة 2","عبارة 3"]}`
+              : `You are Marwan (AGT-02) YouTube growth scout. Channel goal: "${missionContract.core_goal_ar}". Failed queries: ${JSON.stringify(queries)}. Propose 3 very short 2-word YouTube search phrases (no hashtags) that surface viral Shorts aligned with this goal. Return JSON only: {"queries":["q1","q2","q3"]}`,
+            channelId,
+            employeeId: 'AGT-02',
+            capability: 'marwan_scout_query_rescue',
+            maxTokens: 512,
+            temperature: 0.3,
+            jsonMode: true,
+            skipGeminiReserve: true,
+            fetchImpl,
+          });
+          const parsedQ = extractJsonSafe(aiQ?.text);
+          if (Array.isArray(parsedQ?.queries)) {
+            rescueQueries = parsedQ.queries
+              .map((x) => String(x || '').replace(/#\S+/g, '').trim().slice(0, 32))
+              .filter((x) => x.length >= 4 && !executedQueries.includes(x))
+              .slice(0, 3);
+          }
+        } catch { /* fall back to deterministic broad 2-word seeds */ }
+      }
+      if (!rescueQueries.length) {
+        const broadFallbacks = isAr
+          ? ['قصص مؤثرة', 'مواقف إنسانية', 'قصص السيرة']
+          : ['science facts', 'physics mystery', 'real story'];
+        rescueQueries = broadFallbacks.filter((x) => !executedQueries.includes(x)).slice(0, 2);
+      }
+      const widenedAfter = new Date(Date.now() - 45 * 86400 * 1000).toISOString();
+      for (const rq of rescueQueries) {
+        executedQueries.push(rq);
+        const sData = await ytGet(
+          `search?part=snippet&type=video&videoDuration=short&order=viewCount&regionCode=${encodeURIComponent(scoutRegion)}&relevanceLanguage=${encodeURIComponent(scoutLang)}&maxResults=12&publishedAfter=${encodeURIComponent(widenedAfter)}&q=${encodeURIComponent(rq)}`,
+          auth,
+          fetchImpl,
+        );
+        for (const item of (sData?.items || [])) {
+          const vid = item?.id?.videoId;
+          const cid = item?.snippet?.channelId;
+          if (vid && (!ownYtChannelId || cid !== ownYtChannelId)) foundVideoIds.add(vid);
+        }
+      }
+    }
+
     // 2) Live Region MostPopular pulse (1 unit — solves Google Trends RSS 429!)
     const egPop = await ytGet(`videos?part=snippet,statistics&chart=mostPopular&regionCode=${encodeURIComponent(scoutRegion)}&maxResults=8`, auth, fetchImpl);
     const egyptPopularTitles = (egPop?.items || []).map((it) => String(it?.snippet?.title || '').trim()).filter(Boolean).slice(0, 8);
 
     const idsList = [...foundVideoIds].slice(0, 25);
     if (!idsList.length) {
-      const emptySummary = { status: 'NO_CANDIDATES_FOUND', queries, egypt_popular_titles: egyptPopularTitles, samples_analyzed: 0, secrets_persisted: 0 };
+      const emptySummary = { status: 'NO_CANDIDATES_FOUND', queries: executedQueries, egypt_popular_titles: egyptPopularTitles, samples_analyzed: 0, secrets_persisted: 0 };
       await db.prepare(`UPDATE omega_idempotency_keys SET status='FAILED_RETRYABLE', response_json=?, updated_at=? WHERE idempotency_key=? AND correlation_id=?`)
         .bind(JSON.stringify(emptySummary), new Date().toISOString(), idemKey, corr).run().catch(() => {});
       return { ok: false, ...emptySummary };
@@ -1040,12 +1127,16 @@ export async function runCouncilCriticPass(env, {
   khalidRetroBriefAr = '',
   fetchImpl = fetch,
 } = {}) {
-  // Strictly use dedicated backup Gemini projects so primary GEMINI_API_KEY stays 100% reserved for TTS & Studio Vision QA.
+  // Strictly keep primary GEMINI_API_KEY 100% reserved for TTS & Studio Vision QA;
+  // use dedicated Backup Gemini projects first, then $0.00 OpenRouter Frontier :free / SandBase Free failover
+  // so Khalid's semantic meaning gate NEVER silently skips during backup Gemini 429/400 windows!
   const keys = [...new Set([
     String(env?.GEMINI_API_KEY_BACKUP || '').trim(),
     String(env?.GEMINI_API_KEY_BACKUP_2 || '').trim(),
   ].filter(Boolean))];
-  if (!keys.length || !proposedDecision?.today_primary_slot) {
+  const orKey = String(env?.OPENROUTER_API_KEY || '').trim();
+  const sbKey = String(env?.SANDBASE_API_KEY || '').trim();
+  if ((!keys.length && !orKey && !sbKey) || !proposedDecision?.today_primary_slot) {
     return { approved: true, skipped: true, reason: 'CRITIC_UNAVAILABLE' };
   }
   const historyCtx = await buildScalableHistoryForCritic(db, {
@@ -1092,9 +1183,9 @@ export async function runCouncilCriticPass(env, {
 
   const khalidCraft = getEmployeeCraftBrief('AGT-14', { maxChars: 700 });
   const prompt = [
-    khalidCraft?.brief_ar || 'أنت خالد (AGT-14) الناقد اللاذع وكاشف التكرار والوعظ المباشر.',
-    'افحص بعقلك قرار مجلس الفجر التالي مقارنة بأحدث حلقات القناة وبأرشيف القناة بالكامل:',
-    `أحدث حلقات القناة (مرتّبة من الأحدث للأقدم — تأكّد ألا يُكرّر المجلس نفس العالم أو الشخصية أو القالب اللفظي بتعديل كلمتين!): ${historyCtx.newest_15.join(' | ') || 'لا يوجد'}`,
+    khalidCraft?.brief_ar || 'أنت خالد (AGT-14) الناقد اللاذع وكاشف التكرار الدلالي والوعظ المباشر.',
+    'افحص بعقلك وفهمك العميق للمعنى (وليس بمطابقة الحروف!) قرار مجلس الفجر التالي مقارنة بأحدث حلقات القناة وبأرشيف القناة بالكامل:',
+    `أحدث حلقات القناة (مرتّبة من الأحدث للأقدم — امنع تكرار نفس الفكرة الجوهرية أو الآلية الدرامية أو العلاقة الإنسانية بصياغة بديلة!): ${historyCtx.newest_15.join(' | ') || 'لا يوجد'}`,
     matchesLine,
     semanticMatchesLine,
     motifsLine,
@@ -1103,15 +1194,54 @@ export async function runCouncilCriticPass(env, {
     khalidRetroBriefAr ? `تشريحك السمعي-البصري السابق لآخر حلقاتنا المنشورة:\n${trimLeafTextCleanly(khalidRetroBriefAr, 520)}` : '',
     `مقترح الخانة الأولى (primary): ${JSON.stringify(proposedDecision.today_primary_slot)}`,
     `مقترح الخانة الثانية (secondary): ${JSON.stringify(proposedDecision.today_secondary_slot)}`,
-    'أحكم بصراحة قاسية على 3 معايير: (1) ممنوع تشابه الخانتين primary وsecondary في نفس المحور أو المفهوم المحوري في نفس اليوم (مثل حلقتين عن التأخر أو الانتظار)؛ (2) ممنوع تكرار عالم/شخصية أو عنوان سابق من أرشيف القناة؛ (3) ممنوع الهوك البطيء أو الوعظ المباشر بلا صدمة فضول/تناقض في أول ثانيتين. لو وقع أي خلل اضبط approved=false وحدّد لكل خانة توجيهاً مستقلاً في primary_guidance_ar وsecondary_guidance_ar مع قائمة الممنوعات banned_motifs.',
-    'أرجع JSON فقط مطابقاً للعقد: {"approved":true|false,"primary_verdict":"KEEP|REVISE","secondary_verdict":"KEEP|REVISE","critique_ar":"تعليل مختصر وحاد","primary_guidance_ar":"توجيه مستقل للخانة الأولى فقط أو فارغ عند KEEP","secondary_guidance_ar":"توجيه مستقل للخانة الثانية فقط أو فارغ عند KEEP","banned_motifs":["موتيف_ممنوع_1"],"revision_guidance_ar":"ملخص موحد"}',
+    'أحكم بصراحة قاسية بالفهم الدلالي للمعنى على 4 معايير: (1) ممنوع تشابه الخانتين primary وsecondary في نفس المعنى أو المحور النفسي في نفس اليوم؛ (2) ممنوع إعادة تدوير نفس المعنى أو القالب الدرامي لحلقات قريبة بألفاظ مختلفة (مثلاً: مصالحة صامتة بين أخوين بعد حلقة عن الصمت يصلح ما كسره الكلام، أو هدوء أول دقائق الصباح بعد حلقة أول 10 دقائق في يومك)؛ (3) اكشف التناقض الذاتي لو زعم حقل why_chosen_ar الابتعاد عن تيمة معينة بينما العنوان أو الهوك يكرر نفس التيمة بالمعنى؛ (4) ممنوع الهوك البطيء أو الوعظ المباشر بلا مفارقة/فضول في أول ثانيتين. لو كانت خانة واحدة ممتازة وجديدة فعلاً والأخرى مكررة المعنى، اجعل السليمة KEEP والمكررة فقط REVISE مع توجيه دلالي حاسم لاستبدالها بعالم وميكانيزم درامي جديد تماماً.',
+    'أرجع JSON فقط مطابقاً للعقد: {"approved":true|false,"primary_verdict":"KEEP|REVISE","secondary_verdict":"KEEP|REVISE","critique_ar":"تعليل دلالي مختصر وحاد","primary_guidance_ar":"توجيه مستقل للخانة الأولى فقط أو فارغ عند KEEP","secondary_guidance_ar":"توجيه مستقل للخانة الثانية فقط أو فارغ عند KEEP","banned_motifs":["المعنى_أو_القالب_المستهلك_1"],"revision_guidance_ar":"ملخص موحد"}',
   ].filter(Boolean).join('\n');
 
+  const finalizeCriticParsed = (parsed, { modelUsed, providerUsed = 'google_gemini_backup_free', schemaEnforced = false } = {}) => {
+    if (typeof parsed?.approved !== 'boolean') return null;
+    const rawPV = String(parsed.primary_verdict || (parsed.approved ? 'KEEP' : 'REVISE')).toUpperCase();
+    const rawSV = String(parsed.secondary_verdict || (parsed.approved ? 'KEEP' : 'REVISE')).toUpperCase();
+    const primaryVerdict = rawPV === 'REVISE' ? 'REVISE' : 'KEEP';
+    const secondaryVerdict = rawSV === 'REVISE' ? 'REVISE' : 'KEEP';
+    const primaryGuidanceAr = trimLeafTextCleanly(parsed.primary_guidance_ar || '', 420);
+    const secondaryGuidanceAr = trimLeafTextCleanly(parsed.secondary_guidance_ar || '', 420);
+    const bannedMotifs = Array.isArray(parsed.banned_motifs)
+      ? parsed.banned_motifs.map((m) => trimLeafTextCleanly(m, 60)).filter(Boolean).slice(0, 10)
+      : [];
+    const combinedGuidance = [
+      primaryGuidanceAr ? `الخانة الأولى: ${primaryGuidanceAr}` : '',
+      secondaryGuidanceAr ? `الخانة الثانية: ${secondaryGuidanceAr}` : '',
+    ].filter(Boolean).join(' | ');
+    const finalRevisionGuidance = trimLeafTextCleanly(
+      combinedGuidance || parsed.revision_guidance_ar || (!parsed.approved ? parsed.critique_ar : '') || '',
+      780,
+    );
+    return {
+      approved: parsed.approved,
+      primary_verdict: primaryVerdict,
+      secondary_verdict: secondaryVerdict,
+      critique_ar: trimLeafTextCleanly(parsed.critique_ar || '', 480),
+      primary_guidance_ar: primaryGuidanceAr,
+      secondary_guidance_ar: secondaryGuidanceAr,
+      banned_motifs: bannedMotifs,
+      revision_guidance_ar: finalRevisionGuidance,
+      schema_enforced: schemaEnforced,
+      archive_scanned: historyCtx.total_archive_scanned,
+      historical_matches_found: historyCtx.historical_matches.length,
+      semantic_suspects_found: hybridSemanticSuspects.length,
+      model_used: modelUsed,
+      provider_used: providerUsed,
+      skipped: false,
+    };
+  };
+
+  // Lane 1: Fast Backup Gemini projects (gemini-3.6-flash without thinkingConfig first, preserving ~2.5s fast path!)
   for (const key of keys) {
-    for (const model of ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-4-hydrogen']) {
+    for (const model of ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-4-hydrogen']) {
       for (const useResponseSchema of [true, false]) {
         try {
-          const useThinking = model !== 'gemini-3.6-flash';
+          const useThinking = model === 'gemini-4-hydrogen';
           const genCfg = {
             temperature: 0.2,
             responseMimeType: 'application/json',
@@ -1123,7 +1253,7 @@ export async function runCouncilCriticPass(env, {
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-              signal: AbortSignal.timeout(model === 'gemini-3.6-flash' ? 10000 : 16000),
+              signal: AbortSignal.timeout(model === 'gemini-3.6-flash' ? 10000 : 13000),
               body: JSON.stringify({
                 contents: [{ role: 'user', parts: [{ text: prompt }] }],
                 generationConfig: genCfg,
@@ -1136,38 +1266,12 @@ export async function runCouncilCriticPass(env, {
           }
           const data = await resp.json().catch(() => null);
           const txt = (data?.candidates?.[0]?.content?.parts || []).filter((p) => !p?.thought && p?.text).map((p) => p.text).join('');
-          const parsed = extractJsonSafe(txt);
-          if (typeof parsed?.approved === 'boolean') {
-            const primaryGuidanceAr = trimLeafTextCleanly(parsed.primary_guidance_ar || '', 420);
-            const secondaryGuidanceAr = trimLeafTextCleanly(parsed.secondary_guidance_ar || '', 420);
-            const bannedMotifs = Array.isArray(parsed.banned_motifs)
-              ? parsed.banned_motifs.map((m) => trimLeafTextCleanly(m, 60)).filter(Boolean).slice(0, 10)
-              : [];
-            const combinedGuidance = [
-              primaryGuidanceAr ? `الخانة الأولى: ${primaryGuidanceAr}` : '',
-              secondaryGuidanceAr ? `الخانة الثانية: ${secondaryGuidanceAr}` : '',
-            ].filter(Boolean).join(' | ');
-            const finalRevisionGuidance = trimLeafTextCleanly(
-              combinedGuidance || parsed.revision_guidance_ar || '',
-              780,
-            );
-            return {
-              approved: parsed.approved,
-              primary_verdict: String(parsed.primary_verdict || 'KEEP').toUpperCase(),
-              secondary_verdict: String(parsed.secondary_verdict || 'KEEP').toUpperCase(),
-              critique_ar: trimLeafTextCleanly(parsed.critique_ar || '', 480),
-              primary_guidance_ar: primaryGuidanceAr,
-              secondary_guidance_ar: secondaryGuidanceAr,
-              banned_motifs: bannedMotifs,
-              revision_guidance_ar: finalRevisionGuidance,
-              schema_enforced: useResponseSchema,
-              archive_scanned: historyCtx.total_archive_scanned,
-              historical_matches_found: historyCtx.historical_matches.length,
-              semantic_suspects_found: hybridSemanticSuspects.length,
-              model_used: model,
-              skipped: false,
-            };
-          }
+          const built = finalizeCriticParsed(extractJsonSafe(txt), {
+            modelUsed: model,
+            providerUsed: 'google_gemini_backup_free',
+            schemaEnforced: useResponseSchema,
+          });
+          if (built) return built;
           break;
         } catch {
           break;
@@ -1175,6 +1279,65 @@ export async function runCouncilCriticPass(env, {
       }
     }
   }
+
+  // Lane 2 ($0.00 Independent Failover): OpenRouter Frontier :free when Backup Gemini keys hit 429/400!
+  if (orKey && !containsCredentialPattern(prompt)) {
+    try {
+      const { callOpenRouterEmergency } = await import('../../_infrastructure/providers/openrouter-emergency-gateway.js');
+      const orRes = await callOpenRouterEmergency(db, env, {
+        prompt,
+        channelId,
+        employeeId: 'AGT-14',
+        capability: 'morning_council_semantic_critic',
+        maxTokens: 2048,
+        temperature: 0.2,
+        jsonMode: true,
+        skipGeminiReserve: true,
+        validateTextFn: (txt) => typeof extractJsonSafe(txt)?.approved === 'boolean',
+        fetchImpl,
+      });
+      if (orRes?.ok && orRes.text) {
+        const built = finalizeCriticParsed(extractJsonSafe(orRes.text), {
+          modelUsed: orRes.model,
+          providerUsed: 'openrouter_deepseek_free',
+          schemaEnforced: false,
+        });
+        if (built) return built;
+      }
+    } catch { /* fall through to Lane 3 */ }
+  }
+
+  // Lane 3 ($0.00 SandBase Free Fallback): Direct bounded 12s check on deepseek-v4.1-flash:free
+  if (sbKey && !containsCredentialPattern(prompt)) {
+    try {
+      const sbResp = await fetchImpl('https://api.sandbase.ai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sbKey}`,
+        },
+        signal: AbortSignal.timeout(12000),
+        body: JSON.stringify({
+          model: 'deepseek/deepseek-v4.1-flash:free',
+          temperature: 0.2,
+          max_tokens: 1800,
+          response_format: { type: 'json_object' },
+          messages: [{ role: 'user', content: prompt }],
+        }),
+      });
+      if (sbResp?.ok) {
+        const sbData = await sbResp.json().catch(() => null);
+        const sbTxt = sbData?.choices?.[0]?.message?.content || '';
+        const built = finalizeCriticParsed(extractJsonSafe(sbTxt), {
+          modelUsed: sbData?.model || 'deepseek/deepseek-v4.1-flash:free',
+          providerUsed: 'sandbase_deepseek_free',
+          schemaEnforced: false,
+        });
+        if (built) return built;
+      }
+    } catch { /* fail open safely */ }
+  }
+
   return { approved: true, skipped: true, reason: 'CRITIC_TIMEOUT_FAIL_OPEN' };
 }
 

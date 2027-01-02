@@ -504,6 +504,34 @@ export function shouldSkipDegradedSandBaseFreeForTelegram({
 }
 
 /**
+ * Pure domain fast-failover decision for Studio Release/Review (`production_workday_episode_release`,
+ * `production_workday_episode_review`, `longform_mini_council_*`) when SandBase Free is actively DEGRADED
+ * with 503/timeout errors in `omega_provider_health`. Prevents burning 35–45s of `studioCall`'s 95s deadline
+ * on a known-broken free pool before `studioFallback` (Paid / Backup Gemini / OpenRouter :free) can run.
+ */
+export function shouldFastSkipDegradedSandBaseForStudio({
+  isStudioTierFirst = false,
+  hasStudioReserveBackup = false,
+  remMs = null,
+  dsHealth = null,
+  nowMs = Date.now(),
+  degradedWindowMs = 15 * 60 * 1000,
+} = {}) {
+  if (!isStudioTierFirst || !hasStudioReserveBackup) return { skip: false, reason: null };
+  if (remMs !== null && Number.isFinite(Number(remMs)) && Number(remMs) < 46000) {
+    return { skip: true, reason: 'SANDBASE_SKIPPED_RESERVE_BUDGET' };
+  }
+  const status = String(dsHealth?.status || '').trim().toUpperCase();
+  const lastErr = String(dsHealth?.last_error || '').trim();
+  const updatedMs = parseCairoOrIsoTimestampMs(dsHealth?.updated_at);
+  const isRecent = !dsHealth?.updated_at || !Number.isFinite(updatedMs) || ((nowMs - updatedMs) <= degradedWindowMs && (nowMs - updatedMs) >= -60000);
+  if (status === 'DEGRADED' && isRecent && /(?:503|504|timeout|abort|request_error)/i.test(lastErr)) {
+    return { skip: true, reason: 'SANDBASE_HTTP_503' };
+  }
+  return { skip: false, reason: null };
+}
+
+/**
  * Pure domain policy for Paid SandBase Emergency on interactive Telegram turns.
  * Uses `thinkingLevel='none'` + tighter probe cap + >=28s Gemini Backup reserve when SandBase
  * just timed out/degraded or Worker headroom is tight, avoiding Paid reasoning stalls.

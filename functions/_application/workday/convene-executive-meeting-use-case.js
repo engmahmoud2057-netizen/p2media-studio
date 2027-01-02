@@ -395,11 +395,18 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         || receipt.response_id === env.GEMINI_API_KEY_BACKUP_2) return blocked('COUNCIL_PUBLIC_RECEIPT_UNVERIFIED');
     let proposed = parsePublicCouncilDecision(result,channelId);
     if (!proposed) return blocked('COUNCIL_PUBLIC_DECISION_INCOMPLETE');
+    const hasFastOpenRouterCritic = Boolean(String(env?.OPENROUTER_API_KEY || '').trim());
+    const hasKhalidCriticProvider = Boolean(
+      hasBackupGemini
+      || hasFastOpenRouterCritic
+      || String(env?.SANDBASE_API_KEY || '').trim()
+    );
     let khalidCriticReview = null;
     const remBeforeCriticMs = requestContext() ? (104000 - (Date.now() - requestContext().start)) : 60000;
-    // Run Khalid (AGT-14) Critic on ALL scheduled Councils (pre-warmed sensors + fast gemini-3.6-flash takes ~2.5s!)
-    // whenever >=34s remain in the request budget so repetitive or twin-axis ideas are caught BEFORE saving!
-    if (scheduled && !recoveryReceiptId && env?.P2MEDIA_RUNTIME_ENV === 'production' && hasBackupGemini && (antiRepetitionContext.recentTitles?.length > 0) && remBeforeCriticMs >= 34000) {
+    const criticBudgetOk = remBeforeCriticMs >= 34000 || (hasFastOpenRouterCritic && remBeforeCriticMs >= 18000);
+    // Run Khalid (AGT-14) Semantic Meaning Critic on scheduled & founder-followup Councils
+    // (34s budget for Backup Gemini, or >=18s when fast ~3s OpenRouter Frontier :free is configured) so semantic/trope repetition is caught BEFORE saving!
+    if ((scheduled || founderFollowup) && !recoveryReceiptId && env?.P2MEDIA_RUNTIME_ENV === 'production' && hasKhalidCriticProvider && (antiRepetitionContext.recentTitles?.length > 0) && criticBudgetOk) {
       khalidCriticReview = await runCouncilCriticPass(env, {
         db,
         channelId,
@@ -408,11 +415,21 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         marwanBriefAr: antiRepetitionContext.marwanCompetitorBrief,
         salmaSelfAuditAr: antiRepetitionContext.salmaSelfAuditBrief,
         khalidRetroBriefAr: antiRepetitionContext.khalidRetroBrief,
-      }).catch(() => ({ approved: true, skipped: true }));
+      }).catch(() => ({ approved: true, skipped: true, reason: 'CRITIC_EXCEPTION_FAIL_OPEN' }));
       const remAfterCriticMs = requestContext() ? (104000 - (Date.now() - requestContext().start)) : 60000;
       if (khalidCriticReview && khalidCriticReview.approved === false && khalidCriticReview.revision_guidance_ar) {
         khalidCriticReview.revised_applied = false;
-        if (remAfterCriticMs >= 10000) {
+        if (remAfterCriticMs >= 9000) {
+          const keepPrimaryOnly = khalidCriticReview.primary_verdict === 'KEEP' && khalidCriticReview.secondary_verdict === 'REVISE';
+          const keepSecondaryOnly = khalidCriticReview.secondary_verdict === 'KEEP' && khalidCriticReview.primary_verdict === 'REVISE';
+          const slotLockHint = keepPrimaryOnly
+            ? ` (ثبّت الخانة الأولى today_primary_slot كما هي «${proposed.today_primary_slot?.topic_ar || ''}» واستبدل الخانة الثانية today_secondary_slot فقط بمفهوم وعالم ومفارقة مختلفة تماماً بالمعنى!)`
+            : keepSecondaryOnly
+              ? ` (ثبّت الخانة الثانية today_secondary_slot كما هي «${proposed.today_secondary_slot?.topic_ar || ''}» واستبدل الخانة الأولى today_primary_slot فقط بمفهوم وعالم ومفارقة مختلفة تماماً بالمعنى!)`
+              : '';
+          const bannedHint = Array.isArray(khalidCriticReview.banned_motifs) && khalidCriticReview.banned_motifs.length
+            ? ` | القوالب والمعاني المستهلكة الممنوع الاقتراب منها بالمعنى: ${khalidCriticReview.banned_motifs.join('، ')}`
+            : '';
           const revResult = await executePublicCouncilDecision(db, env, {
             councilDate: cairo.date,
             ...source.counts,
@@ -420,16 +437,30 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
             founderFollowup,
             resumeScheduledCouncil: true,
             khalidRevisionRound: 1,
-            preferFastBackup: Boolean(result?.failover_triggered) || remAfterCriticMs < 32000,
+            preferFastBackup: Boolean(result?.failover_triggered) || remAfterCriticMs < 38000,
             antiRepetitionContext: {
               ...antiRepetitionContext,
-              khalidCriticFeedback: `${khalidCriticReview.critique_ar} | التوجيه: ${khalidCriticReview.revision_guidance_ar}`,
+              khalidCriticFeedback: `${khalidCriticReview.critique_ar} | التوجيه: ${khalidCriticReview.revision_guidance_ar}${slotLockHint}${bannedHint}`,
             },
           }).catch(() => null);
           const revProposed = revResult?.ok ? parsePublicCouncilDecision(revResult, channelId) : null;
           if (revProposed && revResult?.provider_response?.response_id) {
-            // Adopt Khalid's revised editorial proposal while keeping canonical primary Council provenance trace_id synced
-            proposed = revProposed;
+            // Surgical Slot-Level KEEP Lock: never lose a Khalid-approved fresh slot while replacing a vetoed sibling slot!
+            if (keepPrimaryOnly && proposed.today_primary_slot?.topic_ar
+                && revProposed.today_secondary_slot?.topic_ar !== proposed.today_primary_slot.topic_ar) {
+              proposed = {
+                ...revProposed,
+                today_primary_slot: proposed.today_primary_slot,
+              };
+            } else if (keepSecondaryOnly && proposed.today_secondary_slot?.topic_ar
+                && revProposed.today_primary_slot?.topic_ar !== proposed.today_secondary_slot.topic_ar) {
+              proposed = {
+                ...revProposed,
+                today_secondary_slot: proposed.today_secondary_slot,
+              };
+            } else {
+              proposed = revProposed;
+            }
             khalidCriticReview.revised_applied = true;
             khalidCriticReview.unapplied_critic_veto = false;
             khalidCriticReview.revision_trace_id = revResult.trace_id || null;
@@ -467,6 +498,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         salma_self_audit_signal_ids: antiRepetitionContext.salmaSelfAuditSignalIds || [],
         khalid_retro_signal_ids: antiRepetitionContext.khalidRetroSignalIds || [],
         ...(khalidCriticReview && !khalidCriticReview.skipped ? { khalid_critic_review: khalidCriticReview } : {}),
+        ...(khalidCriticReview?.skipped ? { khalid_critic_diagnostic: { skipped: true, reason: khalidCriticReview.reason || 'SKIPPED' } } : {}),
         memories: (inputs?.rows || []).filter(m=>signals.titles?.includes(m.published_title))
           .map(m=>({id:m.id,title_ar:m.title_ar,injected:m.published_title})),
         warnings: await draftWarnings(db,channelId,cairo.date,decision).catch(()=>null) };

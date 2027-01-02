@@ -20,13 +20,25 @@ export const DEFAULT_TAMANINA_OPEN_HASANAT_PILLARS = Object.freeze([
   'حكاية إنسانية حقيقية مصرية فيها عبرة وأجر #shorts',
 ]);
 
+export const DEFAULT_TAMANINA_SCOUT_SEED_QUERIES = Object.freeze([
+  'قصص السيرة النبوية',
+  'جبر الخواطر مواقف',
+  'بر الوالدين قصص',
+  'إعجاز علمي مذهل',
+  'سنن نبوية مهجورة',
+  'راحة القلب والسكينة',
+  'قصص الصحابة مؤثرة',
+  'علم النفس والعلاقات',
+  'مواقف إنسانية مصر',
+]);
+
 export const DEFAULT_ENGLISH_GENERAL_SCOUT_POOL = Object.freeze([
-  'mind blowing science fact explained in 30 seconds #shorts',
-  'counterintuitive physics phenomenon visual explanation #shorts',
-  'surprising real story lesson learned #shorts',
-  'everyday mystery explained simply #shorts',
-  'hidden detail nobody notices explained #shorts',
-  'how this actually works visual breakdown #shorts',
+  'mind blowing science fact',
+  'counterintuitive physics explained',
+  'surprising real story lesson',
+  'everyday mystery explained',
+  'hidden detail nobody notices',
+  'how this actually works',
 ]);
 
 function safeParseJson(raw) {
@@ -118,7 +130,9 @@ export function parseChannelMissionContract(channelRow = {}) {
 
   const scoutSeeds = Array.isArray(rawMission.scout_seed_queries) && rawMission.scout_seed_queries.length
     ? rawMission.scout_seed_queries.map((q) => cleanText(q, 80)).filter(Boolean)
-    : [];
+    : (isTamanina && !(Array.isArray(rawMission.open_exploration_pillars) && rawMission.open_exploration_pillars.length)
+      ? [...DEFAULT_TAMANINA_SCOUT_SEED_QUERIES]
+      : []);
 
   const forbiddenNarrowTraps = Array.isArray(rawMission.forbidden_narrow_traps) && rawMission.forbidden_narrow_traps.length
     ? rawMission.forbidden_narrow_traps.map((t) => cleanText(t, 120)).filter(Boolean)
@@ -152,6 +166,39 @@ export function parseChannelMissionContract(channelRow = {}) {
   });
 }
 
+const ARABIC_QUERY_FILLER_WORDS = new Set([
+  'مواقف', 'من', 'في', 'عن', 'على', 'مع', 'بأسلوب', 'باسلوب', 'قصصي', 'عصري',
+  'التعامل', 'اليومي', 'فيها', 'عبرة', 'وأجر', 'واجر', 'سبحان', 'الله', 'تصفية',
+  'حكاية', 'مذهل', 'خفيف', 'عظيم', 'ملهم',
+]);
+const ENGLISH_QUERY_FILLER_WORDS = new Set([
+  'explained', 'visually', 'visual', 'explanation', 'breakdown', 'simply',
+  'in', '30', 'seconds', 'for', 'with', 'the', 'and', 'of', 'to', 'a', 'an',
+]);
+
+/**
+ * Compresses verbose human mission pillars (e.g. 8–10 word descriptions) into crisp
+ * 2–4 word YouTube Search API queries (`videoDuration=short` already restricts duration,
+ * so forcing 9-word phrases + `#shorts` causes YouTube `search.list` to return 0 items!).
+ */
+export function compactPhraseToYouTubeSearchQuery(rawPhrase = '', { isArabic = true } = {}) {
+  const stripped = String(rawPhrase || '')
+    .replace(/#shorts\b/gi, ' ')
+    .replace(/[«»"'()[\]{}|،,;:+/\\!?؟…—–-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!stripped) return '';
+  const words = stripped.split(' ').filter(Boolean);
+  if (words.length <= 3 && stripped.length <= 36) return stripped;
+  const fillers = isArabic ? ARABIC_QUERY_FILLER_WORDS : ENGLISH_QUERY_FILLER_WORDS;
+  const focal = words.filter((w) => {
+    const clean = w.toLowerCase().replace(/^ال/, '');
+    return w.length >= 2 && !fillers.has(w.toLowerCase()) && !fillers.has(clean);
+  });
+  const chosen = (focal.length >= 2 ? focal : words).slice(0, 3);
+  return cleanText(chosen.join(' '), 38);
+}
+
 /**
  * Derive 3 fresh daily YouTube Shorts competitor search queries aligned with the channel's Mission Contract.
  * Zero I/O, deterministic day rotation, strictly scoped to channel language & goal (never leaks Arabic/Rizq
@@ -170,33 +217,39 @@ export function buildMissionScoutQueries({
 
   const derivedFromGoal = [];
   if (mc) {
-    for (const q of (mc.scout_seed_queries || [])) derivedFromGoal.push(q.includes('#shorts') ? q : `${q} #shorts`);
-    for (const p of (mc.open_exploration_pillars || [])) derivedFromGoal.push(p.includes('#shorts') ? p : `${p} #shorts`);
+    for (const q of (mc.scout_seed_queries || [])) {
+      const cq = compactPhraseToYouTubeSearchQuery(q, { isArabic });
+      if (cq.length >= 4) derivedFromGoal.push(cq);
+    }
+    for (const p of (mc.open_exploration_pillars || [])) {
+      const cp = compactPhraseToYouTubeSearchQuery(p, { isArabic });
+      if (cp.length >= 4) derivedFromGoal.push(cp);
+    }
     if (!derivedFromGoal.length && mc.core_goal_ar) {
-      const compactGoal = cleanText(mc.core_goal_ar.replace(/[«»"'()]/g, ' '), 46);
+      const compactGoal = compactPhraseToYouTubeSearchQuery(mc.core_goal_ar, { isArabic });
       if (compactGoal.length >= 4) {
-        derivedFromGoal.push(`${compactGoal} #shorts`);
+        derivedFromGoal.push(compactGoal);
         if (isArabic) {
-          derivedFromGoal.push(`أفضل قصة ${compactGoal} #shorts`);
-          derivedFromGoal.push(`حقيقة مذهلة ${compactGoal} #shorts`);
+          derivedFromGoal.push(`قصص ${compactGoal}`.slice(0, 38).trim());
+          derivedFromGoal.push(`حكايات ${compactGoal}`.slice(0, 38).trim());
         } else {
-          derivedFromGoal.push(`${compactGoal} explained #shorts`);
-          derivedFromGoal.push(`surprising ${compactGoal} #shorts`);
+          derivedFromGoal.push(`${compactGoal} facts`.slice(0, 38).trim());
+          derivedFromGoal.push(`${compactGoal} story`.slice(0, 38).trim());
         }
       }
     }
   }
 
+  const rawFallback = Array.isArray(fallbackPool) && fallbackPool.length
+    ? fallbackPool
+    : (isArabic ? DEFAULT_TAMANINA_SCOUT_SEED_QUERIES : DEFAULT_ENGLISH_GENERAL_SCOUT_POOL);
+  const compactFallbacks = rawFallback
+    .map((q) => compactPhraseToYouTubeSearchQuery(q, { isArabic }))
+    .filter((q) => q.length >= 4);
+
   const pool = derivedFromGoal.length >= 3
     ? [...new Set(derivedFromGoal)]
-    : [
-        ...new Set([
-          ...derivedFromGoal,
-          ...(Array.isArray(fallbackPool) && fallbackPool.length
-            ? fallbackPool
-            : (isArabic ? DEFAULT_TAMANINA_OPEN_HASANAT_PILLARS : DEFAULT_ENGLISH_GENERAL_SCOUT_POOL)),
-        ]),
-      ];
+    : [...new Set([...derivedFromGoal, ...compactFallbacks])];
 
   const picks = [];
   for (let i = 0; i < Math.min(3, pool.length); i += 1) {
@@ -204,10 +257,10 @@ export function buildMissionScoutQueries({
   }
 
   const cleanTrend = (Array.isArray(trendQueries) ? trendQueries : [])
-    .map((q) => cleanText(q, 42))
+    .map((q) => compactPhraseToYouTubeSearchQuery(q, { isArabic }))
     .find((q) => q.length >= 4 && (isArabic ? /[\u0600-\u06FF]/.test(q) : /[A-Za-z]{3,}/.test(q)));
   if (cleanTrend && picks.length >= 3) {
-    picks[2] = cleanTrend.includes('#shorts') ? cleanTrend : `${cleanTrend} #shorts`;
+    picks[2] = cleanTrend;
   }
   return [...new Set(picks)].slice(0, 3);
 }

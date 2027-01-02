@@ -61,6 +61,7 @@ import {
   resolveTelegramFreeGeminiApiKey,
   isFounderAuthorizedSandBaseFallback,
   resolveDeepSeekProvider,
+  shouldFastSkipDegradedSandBaseForStudio,
   utcDateKey,
   sharedPublicOperationsToken,
   sharedSandBaseOpsEnabled,
@@ -400,6 +401,7 @@ export async function executeDualReasoning(db, env = {}, {
       // 3) Independent $0.00 OpenRouter :free as Tier-3 safety net if Gemini Backup is unavailable.
       const paidFirst = await tryPaidStudio();
       if (paidFirst) return paidFirst;
+      const hasStudioOpenRouter = Boolean(String(env?.OPENROUTER_API_KEY || '').trim());
       if (hasStudioBackupGemini) {
         const gemBackup = await callBackupGeminiEmergency(db, env, {
           prompt: cleanPrompt.text,
@@ -409,6 +411,8 @@ export async function executeDualReasoning(db, env = {}, {
           capability,
           maxTokens: studioMaxTok,
           jsonMode,
+          // Reserve >=22s for $0.00 OpenRouter Frontier :free so a hung Backup Gemini model after k1/k2 429s never starves Tier-3!
+          reserveBudgetFloorMs: hasStudioOpenRouter ? 22000 : 0,
           fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
         }).catch(() => null);
         if (gemBackup?.ok && gemBackup.text) {
@@ -424,7 +428,6 @@ export async function executeDualReasoning(db, env = {}, {
           return { ...gemBackup, failover_triggered: true, failover_reason: `EMERGENCY_BACKUP_GEMINI_AFTER:${reason}`, trace_id: traceId, correlation_id: corr, llm_calls: attempts() + 1 };
         }
       }
-      const hasStudioOpenRouter = Boolean(String(env?.OPENROUTER_API_KEY || '').trim());
       if (hasStudioOpenRouter) {
         const orBackup = await callOpenRouterEmergency(db, env, {
           prompt: cleanPrompt.text,
@@ -493,16 +496,23 @@ export async function executeDualReasoning(db, env = {}, {
     const liveCtxFirst = requestContext();
     const remStudioFirstMs = liveCtxFirst ? (104000 - (Date.now() - liveCtxFirst.start)) : 90000;
     const skipSlowFreeForStudioReserve = Boolean(isStudioTierFirst && hasStudioReserveBackup && liveCtxFirst && remStudioFirstMs < 46000);
-    if (skipSlowFreeForStudioReserve) {
+    const studioSkipDecision = shouldFastSkipDegradedSandBaseForStudio({
+      isStudioTierFirst,
+      hasStudioReserveBackup,
+      remMs: liveCtxFirst ? remStudioFirstMs : null,
+      dsHealth: dsHealthFirst,
+    });
+    const shouldSkipStudioFree = skipSlowFreeForStudioReserve || studioSkipDecision.skip;
+    if (shouldSkipStudioFree) {
       if (!await settleReservation()) return settlementFailure();
       const fastStudioFb = await studioFallback({
         provider: 'sandbase_deepseek_free',
         status: 503,
-        error_code: 'SANDBASE_SKIPPED_RESERVE_BUDGET',
+        error_code: skipSlowFreeForStudioReserve ? 'SANDBASE_SKIPPED_RESERVE_BUDGET' : (studioSkipDecision.reason || 'SANDBASE_HTTP_503'),
       });
       if (fastStudioFb) return fastStudioFb;
     }
-    if (!dsHealthFirst.cooldown_active && !skipSlowFreeForStudioReserve) {
+    if (!dsHealthFirst.cooldown_active && !shouldSkipStudioFree) {
       deepseekPrimaryAttempted = true;
       const dsFirst = await callDeepSeekProvider(env, cleanPrompt.text, {
         provider: activeDsProviderForFirst,

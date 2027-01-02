@@ -38,6 +38,7 @@ export async function callBackupGeminiEmergency(db, env, {
   maxTokens = 4096,
   temperature = 0.35,
   jsonMode = false,
+  reserveBudgetFloorMs = 0,
   transformTextFn = null,
   validateTextFn = null,
   fetchImpl = null,
@@ -84,7 +85,9 @@ export async function callBackupGeminiEmergency(db, env, {
   const attemptNotes = [];
 
   const strictStrongOnly = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
-  const budgetCeilingMs = strictStrongOnly ? 101500 : 78000;
+  const rawCeilingMs = strictStrongOnly ? 101500 : 78000;
+  const reserveFloor = Math.max(0, Math.min(35000, Number(reserveBudgetFloorMs) || 0));
+  const budgetCeilingMs = Math.max(20000, rawCeilingMs - reserveFloor);
   const initialBudgetLeftMs = liveCtx ? (budgetCeilingMs - (Date.now() - liveCtx.start)) : 50000;
   const strategy = planBackupGeminiEmergencyAttempts({
     capability,
@@ -134,6 +137,7 @@ export async function callBackupGeminiEmergency(db, env, {
       contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
       generationConfig: {
         temperature,
+        ...(Number(maxTokens) > 4096 ? { maxOutputTokens: Math.min(8192, Math.floor(Number(maxTokens))) } : {}),
         ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
         ...(withThinking && !model.startsWith('gemini-2.5') ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
       },
