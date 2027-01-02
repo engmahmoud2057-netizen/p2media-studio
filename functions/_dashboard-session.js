@@ -23,6 +23,16 @@ export async function dashboardAuthorized(request, env) {
       .bind(await hash(id + env.DASHBOARD_PASSWORD)).first());
   } catch { return false; }
 }
+// A top-level navigation (the "connect YouTube" link) carries the session cookie but no custom header.
+export async function sessionNavigationAuthorized(request, env) {
+  const id = sessionId(request);
+  if (!id || !env?.DASHBOARD_PASSWORD || !env.DB || new URL(request.url).origin !== origin
+      || !['same-origin', null].includes(request.headers.get('sec-fetch-site'))) return false;
+  try {
+    return Boolean(await env.DB.prepare('SELECT 1 FROM dashboard_sessions WHERE digest=? AND expires>unixepoch()')
+      .bind(await hash(id + env.DASHBOARD_PASSWORD)).first());
+  } catch { return false; }
+}
 export async function changeSession(request, env, login) {
   const previous = sessionId(request);
   if (previous) await env.DB.prepare('DELETE FROM dashboard_sessions WHERE digest=?')

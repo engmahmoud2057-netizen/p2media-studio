@@ -15,7 +15,9 @@ export function channelAddress(value){
   return null;
 }
 
-export function registration({openBox,dialog,e,icon,slots,preview,save}){
+const DIALECTS={egyptian:'المصرية',fusha:'الفصحى',gulf:'الخليجية',levantine:'الشامية',english:'الإنجليزية'};
+
+export function registration({openBox,dialog,e,icon,preview,save}){
   const find=sel=>dialog.querySelector(sel);
   const heading=(step,title)=>`<div class="register"><div class="yt"><svg viewBox="0 0 32 23" width="31" aria-hidden="true"><rect width="32" height="23" rx="7" fill="#f12640"/><path d="M13 6.5v10l8-5z" fill="#fff"/></svg></div>
   <small>الخطوة ${step} من 2${preview?' · معاينة فقط':''}</small><h2>${title}</h2>`;
@@ -23,7 +25,8 @@ export function registration({openBox,dialog,e,icon,slots,preview,save}){
     openBox(heading(1,'إضافة قناة يوتيوب')+`
       <label>رابط القناة أو معرّفها<input type="text" required id="address" dir="ltr" autocomplete="off" spellcheck="false" placeholder="youtube.com/@channel" value="${e(draft.url)}"></label>
       <label>اسم العرض<input required maxlength="80" dir="auto" id="channelName" placeholder="اسم القناة في أسترا" value="${e(draft.name)}"></label>
-      ${slots.length>1?`<label>المساحة المصرّح بها<select required id="slot"><option value="">اختر مساحة</option>${slots.map(x=>`<option ${x===draft.id?'selected':''}>${e(x)}</option>`).join('')}</select></label>`:''}
+      <label>عن ماذا تتحدث القناة؟<input maxlength="200" dir="auto" id="niche" placeholder="مثال: علوم مبسطة للشباب" value="${e(draft.niche)}"></label>
+      <label>لهجة التعليق الصوتي<select id="dialect">${Object.entries(DIALECTS).map(([key,label])=>`<option value="${key}" ${key===draft.dialect?'selected':''}>${label}</option>`).join('')}</select></label>
       <details><summary>معرّف إضافي اختياري</summary><label>اسم المستخدم أو رمز القناة<input id="extra" dir="ltr" placeholder="@channel / UC…" value="${e(draft.extra)}"></label></details>
       <p class="hint">${icon('pause',17)}ستبدأ القناة متوقفة. ربط حساب يوتيوب خطوة منفصلة.</p>
       <button class="primary" data-next>مراجعة البيانات ${icon('arrow',18)}</button></div>`);
@@ -43,16 +46,15 @@ export function registration({openBox,dialog,e,icon,slots,preview,save}){
       if(!primary)address.setCustomValidity('اكتب رابط قناة يوتيوب أو @اسم_المستخدم أو معرّف UC.');
       if(!address.reportValidity())return;
       if(!name.value.trim())name.setCustomValidity('اكتب اسم العرض.');
-      if(!name.reportValidity()||find('#slot')&&!find('#slot').reportValidity())return;
+      if(!name.reportValidity())return;
       if(extra.value.trim()&&(!other||!!primary.handle===!!other.handle)){
         find('details').open=true;
         extra.setCustomValidity(primary.handle?'أدخل معرّف القناة الذي يبدأ بـ UC.':'أدخل اسم المستخدم الذي يبدأ بـ @.');
         extra.reportValidity();return;
       }
-      const id=find('#slot')?.value||slots[0];
-      if(!slots.includes(id))return;
-      const values={id,name:name.value.trim(),...primary,...other};
-      review(values,{url:address.value,name:name.value,id,extra:extra.value,suggested});
+      const niche=find('#niche').value.trim(),dialect=find('#dialect').value;
+      const values={name:name.value.trim(),...primary,...other,default_dialect:dialect,...(niche?{niche_ar:niche}:{})};
+      review(values,{url:address.value,name:name.value,extra:extra.value,suggested,niche,dialect});
     };
   }
   function review(data,draft){
@@ -60,8 +62,8 @@ export function registration({openBox,dialog,e,icon,slots,preview,save}){
     openBox(heading(2,'راجع القناة الجديدة')+
       row('اسم العرض',data.name)+(data.handle?row('اسم المستخدم',data.handle):'')+
       row('معرّف يوتيوب',data.youtube_channel_id||'بانتظار إدخال معرّف UC')+
-      (preview?'':row('المساحة',data.id))+row('التشغيل التلقائي','متوقف')+
-      `<p class="hint">${icon('alert',18)}${preview?'لن تُحفظ أي بيانات في هذه المعاينة.':'التسجيل داخل أسترا فقط. لن يتم ربط الحساب أو النشر.'}</p>
+      (data.niche_ar?row('موضوع القناة',data.niche_ar):'')+row('اللهجة',DIALECTS[data.default_dialect])+row('التشغيل التلقائي','متوقف')+
+      `<p class="hint">${icon('alert',18)}${preview?'لن تُحفظ أي بيانات في هذه المعاينة.':'تُضاف القناة متوقفة. بعدها تربط حساب يوتيوب.'}</p>
       <button class="primary" data-create>${preview?'إنهاء المعاينة':'تأكيد إضافة القناة'}${icon('check',18)}</button><button data-edit>تعديل البيانات</button></div>`);
     find('[data-edit]').onclick=()=>edit(draft);
     find('[data-create]').onclick=()=>{

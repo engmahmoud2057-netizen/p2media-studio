@@ -1,6 +1,7 @@
 import { dashboardAuthorized } from './_dashboard-session.js';
 import { resolveR003FeatureFlags } from './_r003-feature-flags.js';
 import { finishDraft } from './_short-closing.js';
+import { CHANNEL_ID_PATTERN, RESERVED_CHANNEL_IDS, grantChannel, withRegisteredChannels } from './_infrastructure/d1/channel-grant-repository.js';
 
 export const groups={
  channels:['toggle_autopilot','sync_youtube_stats','add_channel','update_character_bible'],
@@ -11,8 +12,9 @@ export const groups={
 const json=(status,code,receipt)=>Response.json({code,receipt},{status,headers:{'Cache-Control':'no-store'}});
 export function grants(env){
  const list=env.P2MEDIA_R003_AUTHORIZED_SCOPES;
- return new Set(list?list.split(',').map(x=>x.trim()).filter(x=>/^p2media:[\w-]{2,64}$/.test(x)).map(x=>x.slice(8)):
- (env.P2MEDIA_R003_COHORT_BUSINESSES||'tamanina_space,zozo_crew,p2tech_yt').split(',').map(x=>x.trim()));
+ const configured=list?list.split(',').map(x=>x.trim()).filter(x=>/^p2media:[\w-]{2,64}$/.test(x)).map(x=>x.slice(8)):
+ (env.P2MEDIA_R003_COHORT_BUSINESSES||'tamanina_space,zozo_crew,p2tech_yt').split(',').map(x=>x.trim());
+ return new Set([...configured,...(env.REGISTERED_CHANNEL_IDS||[])]);
 }
 export function allowed(env,id){
  const flags=resolveR003FeatureFlags(env,{businessId:id});
@@ -21,8 +23,17 @@ export function allowed(env,id){
 // Keep the authorization check identical on discovery and on submission.
 // Reject names the underlying channel writer would normalize to a different scope.
 export function registrationTarget(env,id){
- return typeof id==='string'&&/^[a-z0-9][a-z0-9_]{0,30}[a-z0-9]$/.test(id)
+ return typeof id==='string'&&CHANNEL_ID_PATTERN.test(id)
    &&!['global','studio_release'].includes(id)&&!!env.P2MEDIA_R003_AUTHORIZED_SCOPES&&allowed(env,id);
+}
+const DIALECTS=['egyptian','fusha','gulf','levantine','english'];
+// A founder registering a new channel never picks the id: it is derived here from the handle.
+export function newChannelId(handle,key,taken){
+ let base=String(handle||'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').slice(0,24).replace(/_+$/,'');
+ if(base.length<3||RESERVED_CHANNEL_IDS.includes(base))base='ch_'+String(key).replace(/-/g,'').slice(0,8);
+ let id=base;
+ for(let n=2;taken.has(id);n++)id=base+'_'+n;
+ return id;
 }
 export async function version(db,id){
  const c=await db.prepare('SELECT id,updated_at,auto_pilot_enabled,character_bible_json FROM creator_channels WHERE id=?').bind(id).first();
@@ -73,6 +84,7 @@ export function verified(a,r){
 export async function command(request,env,next){
  if(request.method!=='POST'||request.headers.get('x-astra')!=='1')return json(403,'INVALID_TRANSPORT');
  if(!await dashboardAuthorized(request,env))return json(401,'SESSION');
+ env=await withRegisteredChannels(env);
  const url=new URL(request.url), ref=new URL(request.headers.get('referer')||url);
  if(url.searchParams.has('demo')||ref.searchParams.has('demo')||String(env.P2MEDIA_FF_R003_UI_COMMANDS_V2)!=='true')return json(403,'OFF');
  const x=await request.json().catch(()=>null);
@@ -89,13 +101,23 @@ export async function command(request,env,next){
    if(!ep||ep.id!==x.episode_id)return json(409,'EPISODE');
    b.episode_id=ep.id;
  }
- if((v.paused||id==='zozo_crew')&&!['sync_youtube_stats','toggle_autopilot','audit_ypp','emergency_kill_switch'].includes(a))return json(403,'PAUSED');
+ // Registering a channel only writes a new paused record, so a paused current channel does not block it.
+ const registering=a==='add_channel'&&x.id===undefined;
+ if((v.paused&&!registering||id==='zozo_crew')&&!['sync_youtube_stats','toggle_autopilot','audit_ypp','emergency_kill_switch'].includes(a))return json(403,'PAUSED');
  const bad=()=>json(422,'INPUT');
  if(a==='toggle_autopilot'){
    if(typeof x.enabled!=='boolean'||x.enabled!==v.paused||id==='zozo_crew'&&x.enabled)return bad();
    b.enabled=x.enabled;
  }
- if(a==='add_channel'){
+ if(registering){
+   const name=typeof x.name==='string'?x.name.trim():'',handle=typeof x.handle==='string'?x.handle.trim():'';
+   const youtubeId=typeof x.youtube_channel_id==='string'?x.youtube_channel_id.trim():'';
+   if(!name||!(handle||youtubeId)||x.default_dialect!==undefined&&!DIALECTS.includes(x.default_dialect))return bad();
+   const rows=(await db.prepare('SELECT id,handle,youtube_channel_id FROM creator_channels').all()).results||[];
+   if(rows.some(c=>handle&&String(c.handle||'').toLowerCase()===handle.toLowerCase()||youtubeId&&c.youtube_channel_id===youtubeId))return json(409,'EXISTS');
+   Object.assign(b,{id:newChannelId(handle,x.idempotency_key,new Set([...rows.map(c=>c.id),...grants(env)])),name,handle:handle||undefined,
+     youtube_channel_id:youtubeId||undefined,niche_ar:typeof x.niche_ar==='string'&&x.niche_ar.trim()?x.niche_ar.trim():undefined,default_dialect:x.default_dialect});
+ }else if(a==='add_channel'){
    if(!registrationTarget(env,x.id))return json(403,'TARGET');
    if(await db.prepare('SELECT id FROM creator_channels WHERE id=?').bind(x.id).first())return json(409,'EXISTS');
    if(typeof x.name!=='string'||!x.name.trim())return bad();
@@ -143,7 +165,7 @@ export async function command(request,env,next){
  }
  const now=new Date().toISOString();
  const lane=a==='emergency_kill_switch'?'global-kill':global?'global-control':id;
- const operation=[lane,a,v.revision,...(a==='add_channel'?[x.id]:[])].join(':');
+ const operation=[lane,a,v.revision,...(a==='add_channel'?[b.id]:[])].join(':');
  const lock=await db.prepare(`INSERT OR IGNORE INTO omega_idempotency_keys
  (idempotency_key,scope,channel_id,correlation_id,status,created_at,updated_at)
  SELECT ?,'astra_command',?,?,'IN_PROGRESS',?,? WHERE NOT EXISTS
@@ -165,7 +187,10 @@ export async function command(request,env,next){
      }
      const response=await next(new Request(request.url,{method:'POST',headers,body:JSON.stringify(b)}));
      const r=await response.json();
-     if(response.ok&&verified(a,r))receipt={result:r.status||r.id||r.meeting_id||a,score:r.ypp_report?.score};
+     if(response.ok&&verified(a,r)){
+       if(registering)await grantChannel(db,b.id);
+       receipt={result:r.status||r.id||r.meeting_id||a,score:r.ypp_report?.score,channel_id:registering?b.id:undefined};
+     }
      else if([401,403,409,422].includes(response.status))status=response.status;
    }
  }catch{}

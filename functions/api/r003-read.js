@@ -14,6 +14,7 @@
 import { dashboardAuthorized } from '../_dashboard-session.js';
 import { allowed,version,grants,registrationTarget } from '../_astra-command.js';
 import { astraRead } from '../_astra-read.js';
+import { withRegisteredChannels } from '../_infrastructure/d1/channel-grant-repository.js';
 import { resolveEmergencyDailyCapUsd } from '../_domain/provider/emergency-spend-policy.js';
 import { isAuthorizedRequest, isStrictFounderAuthorized } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
@@ -41,6 +42,12 @@ function jsonResp(body, status = 200) {
 }
 
 function parseAuthorizedScopes(env = {}) {
+  const scopes = configuredScopes(env);
+  for (const id of env?.REGISTERED_CHANNEL_IDS || []) scopes.add(`p2media:${id}`);
+  return scopes;
+}
+
+function configuredScopes(env = {}) {
   const raw = String(env?.P2MEDIA_R003_AUTHORIZED_SCOPES || '').trim();
   if (raw) {
     return new Set(
@@ -83,7 +90,7 @@ async function readKillSwitchSafe(db) {
 }
 
 export async function onRequestGet({ request, env: rawEnv }) {
-  const env = hydrateEnvConfig(rawEnv || {});
+  let env = hydrateEnvConfig(rawEnv || {});
   const db = env?.DB || null;
   const nowIso = new Date().toISOString();
   const url = new URL(request.url);
@@ -105,6 +112,7 @@ export async function onRequestGet({ request, env: rawEnv }) {
     }, 401);
   }
 
+  env = await withRegisteredChannels(env);
   const ctrl = await readKillSwitchSafe(db);
   if (!ctrl.ok) {
     return jsonResp({

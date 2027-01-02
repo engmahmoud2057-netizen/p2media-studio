@@ -19,6 +19,7 @@ const icons={
 const icon=(name,size=20)=>`<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
 import {readLive,request} from './model.js';
 import {registration} from './registration.js';
+import {journeyPanel,setupPanel,connectHref,oauthResult} from './journey.js';
 import {reader} from './race-guard.js';
 import {actions,sender} from './commands.js';
 import {form,reviewCommand,evidence,controls} from './renderers.js';
@@ -100,12 +101,12 @@ function list(m,k){
     const name=e(x.name||'غير محدد');
     const label=team?(statuses[x.status]||'غير مؤكدة'):applied(x)?'طُبّق':x.event_type==='CITED'?'استشهاد':'غير مؤكّد';
     return `<button class="row" data-group="${category(x,team)}" data-item="${k}-${i}"><i class="avatar">${team?e(String(x.name||'؟')[0]):icon('star')}</i>
-    <span class="text">${team?'<b>'+name+'</b>':''}<span>${e((team?x.goal:x.title)||'التفاصيل غير متاحة')}</span>${team?'':'<small>'+name+'</small>'}</span>
+    <span class="text">${team?'<b>'+name+'</b>':''}<span>${e((team?x.goal:x.title)||'التفاصيل غير متاحة')}</span>${team?(x.note?(x.note.kind==='fix'?'<small class="note">يحتاج تحسين: ':'<small>آخر درس: ')+e(x.note.text)+'</small>':''):'<small>'+name+'</small>'}</span>
     <small class="tag ${['مكتملة','طُبّق'].includes(label)?'green':label==='قيد التنفيذ'?'blue':''}">${label}</small>${icon('left',15)}</button>`;
   }).join('');
   const completed=team?items?.filter(x=>x.status==='COMPLETED').length:0;
   const track=page==='team'&&items?.length?`<div class="progress-note"><progress value="${completed}" max="${items.length}" aria-label="نسبة المهام المكتملة"></progress><small>اكتمل ${completed} من ${items.length}</small></div>`:'';
-  return `<section class="roster">${heading(k,team?'أهداف الفريق':'آخر ما تعلّمناه')}${track}${filters(items,team)}${rows||empty(items?'لا توجد سجلات لهذه القناة.':'مصدر البيانات غير متاح.')}
+  return `<section class="roster">${heading(k,team?'الفريق: أهدافه وما يعمل عليه':'آخر ما تعلّمناه')}${track}${filters(items,team)}${rows||empty(items?'لا توجد سجلات لهذه القناة.':'مصدر البيانات غير متاح.')}
     ${page!=='home'&&items?.length?'<p class="caption">'+(team?'اضغط على أي تكليف لعرض تفاصيله.':'تطبيق الدرس في مخرج مسجّل لا يثبت أثره على أداء القناة.')+'</p>':''}</section>`;
 }
 function production(m){
@@ -136,7 +137,7 @@ function draw(){
   document.querySelector('nav').innerHTML=Object.entries(nav).map(([k,label])=>`<button data-page="${k}" aria-current="${page===k?'page':'false'}">${icon(k)}${label}</button>`).join('');
   const m=state.model;
   document.querySelectorAll('nav button').forEach(btn=>btn.disabled=!m);
-  $('add').hidden=!m||m.paused||id==='zozo_crew'||(!demo&&!m.control?.revision);
+  $('add').hidden=!m||id==='zozo_crew'||(!demo&&!m.control?.revision);
   const stage=Array.isArray(m?.council?.stages)?m.council.stages.find(x=>x?.state==='active'):null;
   const shortcut=m?.council&&!m.paused?`<button data-page="team" class="now">${icon('star',19)}${e(stage?.label||'عرض آخر مجلس')}${icon('left',16)}</button>`:'';
   const inner=page!=='home'&&m;
@@ -153,7 +154,7 @@ function draw(){
   }
   const safe=fn=>{try{return fn()}catch{return empty('تعذّر عرض هذه اللوحة')}};
   const views={
-    home:()=>safe(()=>stats(m))+'<div class="columns">'+safe(()=>list(m,'team'))+safe(()=>list(m,'learn'))+'</div>'+production(m),
+    home:()=>safe(()=>setupPanel(m,id,e))+safe(()=>journeyPanel(m,e))+'<div class="columns">'+safe(()=>list(m,'team'))+safe(()=>list(m,'learn'))+'</div>'+safe(()=>stats(m))+production(m),
     team:()=>`<div class="workspace team-view">${list(m,'team')}${safe(()=>councilPanel(m,e,icon,{compact:false}))||'<section><h2>مجلس الفجر</h2>'+empty('لا يوجد محضر متاح للقناة.')+'</section>'}</div>`,
     learn:()=>`<div class="workspace learning"><div class="stack">${list(m,'learn')}${safe(()=>studyNotesPanel(m,e,icon))}${safe(()=>competitorsPanel(m,e,icon))}</div>${safe(()=>intelligencePanel(m,e,icon,{compact:false}))||'<section><h2>مؤشرات التعلّم</h2>'+empty('لا توجد قياسات متاحة.')+'</section>'}</div>`,
     stats:()=>stats(m),
@@ -280,36 +281,24 @@ function revoke(){
   dialog.close();dialog.querySelector('article').replaceChildren();
   state={error:'403'};draw();
 }
-async function addChannel(){
+function addChannel(){
   const m=state.model,scope=id;
-  if(!m||m.paused||scope==='zozo_crew'||(!demo&&!m.control?.revision))return;
+  if(!m||scope==='zozo_crew'||(!demo&&!m.control?.revision))return;
   const current=()=>m===state.model&&scope===id;
-  openBox(empty('جارٍ التحقق من المساحات المتاحة…'));
-  const loading=dialog.querySelector('article').firstChild;
-  try{
-    const slots=demo?['preview']:(await request('r003-read?view=astra_channels&registration=1&business_id='+encodeURIComponent(scope))).available;
-    if(!current()||!dialog.open||!loading.isConnected)return;
-    if(!Array.isArray(slots))return openBox(empty('تعذّر التحقق من المساحات المتاحة.'));
-    if(!slots.length)return openBox('<h2>لا توجد مساحة متاحة</h2><p>يحتاج مسؤول النظام إلى تخصيص مساحة جديدة ضمن صلاحيات الحساب أولًا.</p>');
-    registration({openBox,dialog,e,icon,slots,preview:demo,save:async fields=>{
-      if(demo||!current())return;
-      const pending=dialog.querySelector('[data-create]');
-      pending.textContent='جارٍ التسجيل…';
-      try{
-        const t=await send(scope,m,'add_channel',fields);
-        if(!current()||!pending.isConnected||!dialog.open)return;
-        openBox('<h2>تم تسجيل القناة</h2><p>'+e(fields.name)+' · التشغيل متوقف</p><p>لم يتم ربط حساب يوتيوب.</p><small>رقم الإيصال</small><p dir="ltr">'+e(t.key)+'</p><button class="primary" data-id="'+e(fields.id)+'">عرض القناة</button>');
-      }catch(err){
-        if(!current())return;
-        if(['401','403'].includes(err.message))return revoke();
-        if(pending.isConnected&&dialog.open)openBox(empty(err.message==='409'?'تغيّرت البيانات أو سبق التسجيل. حدّث قائمة القنوات.':'لم يصل تأكيد. راجع سجل القنوات قبل أي محاولة أخرى.'));
-      }
-    }});
-  }catch(err){
-    if(!current())return;
-    if(['401','403'].includes(err.message))return revoke();
-    if(loading.isConnected&&dialog.open)openBox(empty('تعذّر التحقق من المساحات. حاول لاحقًا.'));
-  }
+  registration({openBox,dialog,e,icon,preview:demo,save:async fields=>{
+    if(demo||!current())return;
+    const pending=dialog.querySelector('[data-create]');
+    pending.textContent='جارٍ التسجيل…';
+    try{
+      const t=await send(scope,m,'add_channel',fields);
+      if(!current()||!pending.isConnected||!dialog.open)return;
+      openBox('<h2>تم تسجيل القناة</h2><p>'+e(fields.name)+' · التشغيل متوقف</p><p>الخطوة التالية: اربط حساب يوتيوب الخاص بها.</p><a class="primary" href="'+e(connectHref(t.channel_id))+'">ربط يوتيوب</a><button data-id="'+e(t.channel_id)+'">عرض القناة</button><small>رقم الإيصال</small><p dir="ltr">'+e(t.key)+'</p>');
+    }catch(err){
+      if(!current())return;
+      if(['401','403'].includes(err.message))return revoke();
+      if(pending.isConnected&&dialog.open)openBox(empty(err.message==='409'?'القناة مسجلة من قبل، أو تغيّرت البيانات. حدّث قائمة القنوات.':'لم يصل تأكيد. راجع قائمة القنوات قبل أي محاولة أخرى.'));
+    }
+  }});
 }
 function startCommand(a){
   const m=state.model,scope=id;
@@ -368,6 +357,13 @@ function route(){
   return Object.hasOwn(nav,hash)?hash:'home';
 }
 page=route();
+const linked=demo?null:oauthResult(q);
+if(linked){
+  if(linked.channel)id=linked.channel;
+  const url=new URL(location.href);
+  url.search=id?'?business_id='+encodeURIComponent(id):'';
+  history.replaceState(null,'',url);
+}
 window.addEventListener('popstate',()=>{
   dialog.close();page=route();
   const nextId=new URLSearchParams(location.search).get('business_id')||'';
@@ -380,4 +376,10 @@ window.addEventListener('popstate',()=>{
 });
 if(q.has('tenant_id') && q.get('tenant_id')!=='p2media'){
   id=''; main.textContent='نطاق الحساب غير مدعوم.'; $('refresh').disabled=true;
-} else if(id)refresh(id);else draw();
+} else if(id)Promise.resolve(refresh(id)).then(()=>{
+  if(linked)openBox('<h2>'+e(linked.title)+'</h2><p>'+e(linked.message)+'</p>');
+});
+else{
+  draw();
+  if(linked)openBox('<h2>'+e(linked.title)+'</h2><p>'+e(linked.message)+'</p>');
+}

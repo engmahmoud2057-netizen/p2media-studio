@@ -518,16 +518,15 @@ test('Phase 7.5 (Emergency Kill Switch Under Active Load + Desktop/Mobile RTL UI
   assert.deepEqual(offFlags, OMEGA_DEFAULT_FEATURE_FLAGS);
   assert.ok(Object.values(offFlags).every((v) => v === false));
 
-  // Desktop & Mobile UI + Arabic RTL Regression Audit (public/index.html, public/styles.css, public/app.js)
+  // Desktop & Mobile UI + Arabic RTL Regression Audit (the single dashboard: public/astra/)
   const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-  const html = fs.readFileSync(path.join(root, 'public/index.html'), 'utf-8');
-  const css = fs.readFileSync(path.join(root, 'public/styles.css'), 'utf-8');
-  const appJs = fs.readFileSync(path.join(root, 'public/app.js'), 'utf-8');
+  const astra = (name) => fs.readFileSync(path.join(root, 'public/astra', name), 'utf-8');
+  const html = astra('index.html');
+  const css = astra('dashboard.css') + astra('journey.css');
+  const scripts = fs.readdirSync(path.join(root, 'public/astra')).filter((f) => f.endsWith('.js')).map(astra).join('\n');
 
   assert.ok(html.includes('<html lang="ar" dir="rtl">'), 'Arabic RTL root attribute preserved');
   assert.ok(html.includes('name="viewport"'), 'Mobile viewport meta tag preserved');
-  assert.ok(css.includes('@media (min-width: 900px)'), 'Desktop responsive breakpoint preserved');
-  assert.ok(html.includes('id="omegaFounderIntelCard"'), 'Compact Founder Intelligence card present');
-  assert.ok(appJs.includes('renderCompactOmegaIntel'), 'Compact Founder Intelligence renderer wired');
-  assert.equal(/iq_score|ذكاء\s*اصطناعي\s*IQ|معدل\s*ذكاء\s*\d+/i.test(html + appJs), false, 'ZERO fictional IQ scores in dashboard');
+  assert.match(css, /@media\s*\(max-width:/, 'Responsive breakpoint preserved');
+  assert.equal(/iq_score|ذكاء\s*اصطناعي\s*IQ|معدل\s*ذكاء\s*\d+/i.test(html + scripts), false, 'ZERO fictional IQ scores in dashboard');
 });

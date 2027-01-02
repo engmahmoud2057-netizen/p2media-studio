@@ -41,6 +41,9 @@ class AstraBrowser(unittest.TestCase):
                     self.assertEqual(page.locator('.numbers button').count(),4)
                     self.assertEqual(page.locator('nav button').count(),5)
                     self.assertEqual(page.locator('.columns section').count(),2)
+                    self.assertEqual(page.locator('.journey .signal').count(),3)
+                    self.assertEqual(page.locator('.journey .road li[aria-current=step]').count(),1)
+                    self.assertTrue(page.locator('.journey .blocker').is_visible())
                     boxes = [item.bounding_box() for item in page.locator('.columns section').all()]
                     self.assertTrue(boxes[1]['y'] >= boxes[0]['y']+boxes[0]['height']-1 or
                                     boxes[1]['x']+boxes[1]['width'] <= boxes[0]['x']+1)
@@ -111,6 +114,7 @@ class AstraBrowser(unittest.TestCase):
             page = browser.new_page(locale='ar-EG')
             page.set_default_timeout(3500)
             posts = []
+            registrations = []
             scope = ['p2media','alpha']
             revoked = []
             def local(route):
@@ -122,11 +126,12 @@ class AstraBrowser(unittest.TestCase):
                     x=req.post_data_json
                     posts.append(x)
                     return route.fulfill(json={'code':'CONFIRMED','receipt':{
-                        'action':x['action'],'business_id':'alpha','revision':'v1','key':x['idempotency_key']}})
+                        'action':x['action'],'business_id':'alpha','revision':'v1','key':x['idempotency_key'],
+                        **({'channel_id':'noor_studio'} if x['action']=='add_channel' else {})}})
                 if u.path == '/api/r003-read':
                     q=parse_qs(u.query)
                     if 'registration' in q:
-                        return route.fulfill(json={'available':['new_studio']})
+                        registrations.append(req.url)
                     if q['view']==['astra_channels']:
                         return route.fulfill(json={'channels':[] if revoked else [{'id':'alpha','name':'حساب التجربة'}]})
                     return route.fulfill(json={'contract_version':'2.0.0-draft.1',
@@ -151,12 +156,18 @@ class AstraBrowser(unittest.TestCase):
             page.keyboard.press('Escape')
             page.locator('#add').click()
             page.locator('#address').fill('youtube.com/@Noor_Studio')
+            page.locator('#niche').fill('علوم مبسطة')
+            page.locator('#dialect').select_option('fusha')
             page.locator('[data-next]').click()
             self.assertEqual(len(posts),1)
             page.locator('[data-create]').click()
             page.get_by_text('تم تسجيل القناة').wait_for()
             self.assertEqual(len(posts),2)
-            self.assertEqual(posts[1]['id'],'new_studio')
+            self.assertNotIn('id',posts[1])
+            self.assertEqual(registrations,[])
+            self.assertEqual(posts[1]['niche_ar'],'علوم مبسطة')
+            self.assertEqual(posts[1]['default_dialect'],'fusha')
+            self.assertEqual(page.locator('dialog a.primary').get_attribute('href'),'/api/oauth/youtube/start?channel_id=noor_studio')
             self.assertEqual(posts[1]['handle'],'@Noor_Studio')
             self.assertEqual(posts[1]['business_id'],'alpha')
             page.keyboard.press('Escape')
