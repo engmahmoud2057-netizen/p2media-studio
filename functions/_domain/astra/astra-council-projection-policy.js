@@ -25,7 +25,7 @@ const EPISODE_STATUS_META = Object.freeze({
   cancelled: Object.freeze({ label: 'ملغاة', tone: 'muted' }),
 });
 
-function safeText(raw, maxLen = 220) {
+export function safeText(raw, maxLen = 220) {
   if (typeof raw !== 'string') return '';
   const cleaned = raw.replace(/[\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!cleaned || SECRET_PATTERN.test(cleaned)) return '';

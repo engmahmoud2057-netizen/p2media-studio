@@ -6,8 +6,9 @@ import {
   buildAstraRecentEpisodes,
   buildAstraProviderHealth,
   buildAstraIntelligenceOverview,
+  safeText,
 } from './_domain/astra/astra-council-projection-policy.js';
-import { latestEditorialNotes } from './_domain/astra/astra-team-notes-policy.js';
+import { buildTeamPlan, latestEditorialNotes } from './_domain/astra/astra-team-notes-policy.js';
 
 // Optional read projection. No bootstrap, no raw prompts, private notes or task artifacts.
 export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd } = {}) {
@@ -130,12 +131,25 @@ export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd } 
   let councilDecisionObj = null;
   try { councilDecisionObj = latestMeeting?.decision_json ? JSON.parse(latestMeeting.decision_json) : null; } catch {}
 
-  const [noteRows, identity] = await Promise.all([
+  const review = (source) => first(`SELECT payload_json, created_at FROM omega_forge_radar_signals
+    WHERE channel_id=? AND source=? ORDER BY created_at DESC LIMIT 1`, id, source);
+  const [khalidReview, salmaReview, noteRows, identity, keyRows] = await Promise.all([
+    review('khalid_channel_retro_audit'),
+    review('salma_channel_self_audit'),
     rows(`SELECT employee_id, lesson_ar, created_at FROM employee_individual_memory
       WHERE channel_id=? ORDER BY created_at DESC LIMIT 100`, id),
     first('SELECT youtube_channel_id FROM creator_channels WHERE id=?', id),
+    rows(`SELECT masked_hint, health_status, assigned_channels_json FROM studio_resources
+      WHERE provider='gemini' AND enabled=1 ORDER BY updated_at DESC`),
   ]);
+  // The same row the key resolver picks: the newest enabled one assigned to this channel. Only the hint leaves.
+  const ownKey = (keyRows || []).find((row) => {
+    try { return JSON.parse(row.assigned_channels_json).includes(id); } catch { return false; }
+  });
   const notes = latestEditorialNotes(noteRows || []);
+  const teamPlan = buildTeamPlan(
+    { khalid_channel_retro_audit: khalidReview, salma_channel_self_audit: salmaReview },
+    Date.now(), (text) => safeText(text, 600));
   // null means the record could not be read, which is not the same as "not linked".
   const linked = identity ? Boolean(identity.youtube_channel_id) && identity.youtube_channel_id !== 'PENDING' : null;
 
@@ -202,6 +216,8 @@ export async function astraRead(db, channel, latestEpisode, { emergencyCapUsd } 
     history: history && history.filter((v, i) => history.findIndex((h) => h.snapshot_date === v.snapshot_date) === i).slice(0, 28),
     goals: goals && goals.map((goal) => ({ ...withOwner(goal), note: notes[goal.owner] || null })),
     linked,
+    teamPlan,
+    geminiKey: ownKey ? { hint: ownKey.masked_hint, health: ownKey.health_status } : null,
     lessons: lessons && lessons.map(withOwner),
     council,
     competitors,

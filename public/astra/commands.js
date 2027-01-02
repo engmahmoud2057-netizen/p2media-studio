@@ -8,6 +8,8 @@ export const actions={
  set_operating_mode:['omega-control','تغيير وضع الشركة','founder_approval_ref','operating_mode'],
  replay_morning_council:['omega-control','إعادة اجتماع سابق','replay_of_meeting_id'],
  meeting:['meeting','عقد اجتماع'],
+ add_channel_key:['resource-manager','حفظ مفتاح Gemini للقناة','api_key'],
+ remove_channel_key:['resource-manager','إيقاف مفتاح القناة'],
  release_from_completed_workday:['episodes','بدء الإنتاج من وردية مكتملة','workday_id'],
  remediate_blocked:['episodes','إصلاح الحلقة الموقوفة'],
  clip_long_to_shorts:['episodes','تقسيم إلى مسودتي شورت','split'],

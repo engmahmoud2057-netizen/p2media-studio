@@ -697,6 +697,16 @@ export async function rotateStudioResourceCredentials(env, resourceId, newCreden
   return sanitizeResourceRow(fresh || { ...row, masked_hint: maskedHint, rotation_version: nextVersion, health_status: 'UNTESTED' });
 }
 
+/** Enabled keys that belong to this channel alone. */
+export async function dedicatedResourceIds(db, provider, channelId) {
+  await ensureResourceManagerTables(db);
+  const rows = (await db.prepare(
+    `SELECT id, assigned_channels_json FROM studio_resources
+     WHERE provider = ? AND assignment_mode = 'dedicated' AND enabled = 1`,
+  ).bind(provider).all()).results || [];
+  return rows.filter((row) => row.assigned_channels_json === JSON.stringify([channelId])).map((row) => row.id);
+}
+
 export async function setChannelInternalBudget(db, { channelId, provider, dailyLimit }) {
   await ensureResourceManagerTables(db);
   const cid = String(channelId || '').trim();

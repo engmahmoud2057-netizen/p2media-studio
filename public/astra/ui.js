@@ -19,7 +19,7 @@ const icons={
 const icon=(name,size=20)=>`<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
 import {readLive,request} from './model.js';
 import {registration} from './registration.js';
-import {journeyPanel,setupPanel,connectHref,oauthResult} from './journey.js';
+import {journeyPanel,setupPanel,keyForm,connectHref,oauthResult} from './journey.js';
 import {reader} from './race-guard.js';
 import {actions,sender} from './commands.js';
 import {form,reviewCommand,evidence,controls} from './renderers.js';
@@ -110,16 +110,11 @@ function list(m,k){
     ${page!=='home'&&items?.length?'<p class="caption">'+(team?'اضغط على أي تكليف لعرض تفاصيله.':'تطبيق الدرس في مخرج مسجّل لا يثبت أثره على أداء القناة.')+'</p>':''}</section>`;
 }
 function production(m){
-  if(page==='production'){
-    return `<section class="feature">
-      <div class="film" aria-hidden="true"><i></i><i></i><i>${icon('production',52)}</i></div>
-      <div><small>${icon('production',17)}أحدث حلقة</small><h2>${e(m.episode||'لا توجد حلقة متاحة')}</h2>
-      ${m.episode?`<span class="tag">${e(m.status)}</span>`:''}
-      ${m.proof?`<p>إيصال النشر <bdi>${e(m.proof)}</bdi></p>`:''}</div></section>`;
-  }
-  return `<section class="production"><i class="avatar">${icon('production',23)}</i><div><small>أحدث حلقة</small><h2>${e(m.episode||'لا توجد حلقة متاحة')}</h2></div>
-    ${m.episode?`<span class="tag">${e(m.status)}</span>`:''}${m.proof?`<bdi>${e(m.proof)}</bdi>`:''}
-    <button class="jump" data-page="production">عرض الإنتاج ${icon('left',16)}</button></section>`;
+  return `<section class="feature">
+    <div class="film" aria-hidden="true"><i></i><i></i><i>${icon('production',52)}</i></div>
+    <div><small>${icon('production',17)}آخر حلقة حصل عليها تحديث</small><h2>${e(m.episode||'لا توجد حلقة متاحة')}</h2>
+    ${m.episode?`<span class="tag">${e(m.status)}</span>`:''}
+    ${m.proof?`<p>إيصال النشر <bdi>${e(m.proof)}</bdi></p>`:''}</div></section>`;
 }
 function studio(m,safe){
   const review=`<section class="review"><h2>${icon('pen',21)}مراجعة الشورت</h2>
@@ -154,7 +149,8 @@ function draw(){
   }
   const safe=fn=>{try{return fn()}catch{return empty('تعذّر عرض هذه اللوحة')}};
   const views={
-    home:()=>safe(()=>setupPanel(m,id,e))+safe(()=>journeyPanel(m,e))+'<div class="columns">'+safe(()=>list(m,'team'))+safe(()=>list(m,'learn'))+'</div>'+safe(()=>stats(m))+production(m),
+    // An unlinked channel is set up first; a working one leads with its results.
+    home:()=>safe(()=>m.linked===false?setupPanel(m,id,e):'')+safe(()=>journeyPanel(m,e))+safe(()=>m.linked===false?'':setupPanel(m,id,e))+'<div class="columns">'+safe(()=>list(m,'team'))+safe(()=>list(m,'learn'))+'</div>'+safe(()=>stats(m)),
     team:()=>`<div class="workspace team-view">${list(m,'team')}${safe(()=>councilPanel(m,e,icon,{compact:false}))||'<section><h2>مجلس الفجر</h2>'+empty('لا يوجد محضر متاح للقناة.')+'</section>'}</div>`,
     learn:()=>`<div class="workspace learning"><div class="stack">${list(m,'learn')}${safe(()=>studyNotesPanel(m,e,icon))}${safe(()=>competitorsPanel(m,e,icon))}</div>${safe(()=>intelligencePanel(m,e,icon,{compact:false}))||'<section><h2>مؤشرات التعلّم</h2>'+empty('لا توجد قياسات متاحة.')+'</section>'}</div>`,
     stats:()=>stats(m),
@@ -227,6 +223,7 @@ document.addEventListener('click',event=>{
   }
   if(b.id==='add'||d.act==='add_channel')addChannel();
   else if(d.act&&!demo&&state.model?.control)startCommand(d.act);
+  if(d.key)changeKey(d.key);
 
   if(d.id){
     id=d.id;page='home';metric=0;
@@ -299,6 +296,37 @@ function addChannel(){
       if(pending.isConnected&&dialog.open)openBox(empty(err.message==='409'?'القناة مسجلة من قبل، أو تغيّرت البيانات. حدّث قائمة القنوات.':'لم يصل تأكيد. راجع قائمة القنوات قبل أي محاولة أخرى.'));
     }
   }});
+}
+// The key goes straight from the field to the server; it is never kept in the page.
+function changeKey(mode){
+  const m=state.model,scope=id;
+  if(!m||scope==='zozo_crew'||(!demo&&!m.control?.revision))return;
+  const adding=mode==='add';
+  openBox(adding?keyForm():'<h2>إيقاف مفتاح القناة</h2><p>ستعود القناة إلى إعدادات الاستوديو المشتركة.</p><p class="hint" role="status"></p><button class="primary" data-save>إيقاف المفتاح</button>');
+  const save=dialog.querySelector('[data-save]'),note=dialog.querySelector('[role=status]');
+  save.onclick=async()=>{
+    if(save.disabled||m!==state.model||scope!==id)return;
+    const input=dialog.querySelector('[name=api_key]');
+    const values=adding?{api_key:input.value.trim()}:{};
+    if(adding&&!/^[\w.-]{20,200}$/.test(values.api_key)){note.textContent='هذا لا يبدو مفتاحًا صحيحًا. انسخه كاملًا.';return}
+    if(demo){if(input)input.value='';openBox('<h2>انتهت المعاينة</h2><p>لم يُحفظ أي شيء.</p>');return}
+    save.disabled=true;note.textContent='جارٍ الاختبار والحفظ…';
+    try{
+      const t=await send(scope,m,adding?'add_channel_key':'remove_channel_key',values);
+      if(input)input.value='';
+      if(scope!==id)return;
+      // Reloading closes open dialogs, so reload first and confirm on the fresh page.
+      await refresh(scope);
+      if(scope!==id)return;
+      openBox('<h2>'+(adding?'تم حفظ المفتاح':'تم إيقاف المفتاح')+'</h2>'+(t.key_hint?'<p><bdi dir="ltr">'+e(t.key_hint)+'</bdi></p>':''));
+    }catch(err){
+      if(scope!==id)return;
+      if(['401','403'].includes(err.message))return revoke();
+      save.disabled=false;
+      note.textContent=adding&&err.message==='422'?'لم يقبل Google المفتاح. تأكد منه وحاول مرة أخرى.':
+        err.message==='409'?'تغيّرت بيانات القناة. حدّث الصفحة ثم حاول.':'لم يصل تأكيد. حدّث الصفحة وتأكد قبل المحاولة مرة أخرى.';
+    }
+  };
 }
 function startCommand(a){
   const m=state.model,scope=id;

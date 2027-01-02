@@ -20,11 +20,29 @@
 .road li.current{color:inherit;font-weight:700}
 .road li.current i{background:#6155db;animation:pulse 1.6s ease-out infinite}
 @keyframes pulse{0%{box-shadow:0 0 0 0 #6155db66}100%{box-shadow:0 0 0 11px #6155db00}}
-.setup ol{padding-inline-start:22px;line-height:2}
-.setup li.done{color:#086e60}
+.plan{margin-top:16px;border-top:1px solid #e2e6f6;padding-top:12px}
+.plan h3{margin:0 0 2px;font-size:17px}
+.plan dl{display:grid;gap:10px;margin:12px 0 0}
+.plan dl>div{display:grid;grid-template-columns:110px minmax(0,1fr);gap:12px;padding:10px 14px;border-radius:14px;background:#f4f5ffcc;animation:arrive .4s ease-out both}
+.plan dl>div:nth-child(2){animation-delay:.07s}.plan dl>div:nth-child(3){animation-delay:.14s}.plan dl>div:nth-child(4){animation-delay:.21s}
+.plan dt{display:grid;align-content:start}
+.plan dt small{color:var(--fade)}
+.plan dd{margin:0;line-height:1.8;overflow-wrap:anywhere}
+.setup.urgent{outline:2px solid #6155db55}
+.setup ul{list-style:none;padding:0;margin:8px 0 0}
+.setup li{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:13px 0;border-bottom:1px solid #e2e6f6}
+.setup li:last-child{border:0}
+.setup li>i{width:12px;height:12px;border-radius:50%;background:#c9cfe6;flex:none}
+.setup li.ok>i{background:#12a58c}
+.setup li.todo>i{background:#d98a1f;animation:pulse 1.6s ease-out infinite}
+.setup li>div{display:grid;flex:1;min-width:180px}
+.setup li small{color:var(--fade);overflow-wrap:anywhere}
+.setup li>span{display:flex;gap:8px}
+.setup li button{min-height:39px;padding:6px 16px;border-radius:30px;background:#eeedff;color:var(--accent)}
+dialog label input[type=password]{display:block;width:100%;margin-top:6px;padding:13px 16px;border:1px solid #d5dbef;border-radius:16px;font-size:16px}
 .setup a.primary,.register a.primary,dialog a.primary{display:inline-flex;align-items:center;justify-content:center;padding:0 24px;border-radius:30px;color:white;text-decoration:none}
 .team-view .roster .row{align-items:flex-start}
 .team-view .roster .note{color:#993e38;font-size:13px}
 .team-view .roster .row[data-group=running] i{animation:pulse 1.6s ease-out infinite}
-@media(max-width:560px){.signals{grid-template-columns:minmax(0,1fr)}.road li{font-size:11px}}
-@media(prefers-reduced-motion:reduce){.signal,.meter .fill,.road i,.roster .row i{animation:none!important}}
+@media(max-width:560px){.signals,.plan dl>div{grid-template-columns:minmax(0,1fr)}.road li{font-size:11px}.plan dl>div{gap:4px}}
+@media(prefers-reduced-motion:reduce){.setup li>i,.plan dl>div,.signal,.meter .fill,.road i,.roster .row i{animation:none!important}}

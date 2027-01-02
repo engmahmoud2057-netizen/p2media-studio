@@ -10,7 +10,7 @@ import { onRequestGet as read } from '../functions/api/r003-read.js';
 import { onRequestGet as oauthStart } from '../functions/api/oauth/youtube/start.js';
 import { onRequestGet as oauthCallback } from '../functions/api/oauth/youtube/callback.js';
 
-import { latestEditorialNotes } from '../functions/_domain/astra/astra-team-notes-policy.js';
+import { buildTeamPlan, latestEditorialNotes } from '../functions/_domain/astra/astra-team-notes-policy.js';
 import { biggestBlocker, journeyPanel, oauthResult, readSignals } from '../public/astra/journey.js';
 
 const ORIGIN = 'https://p2media-studio.pages.dev';
@@ -177,4 +177,20 @@ test('only fixed messages come out of the YouTube return address', () => {
   assert.equal(oauthResult(new URLSearchParams('oauth_error=<script>')).message, 'حاول مرة أخرى.');
   assert.equal(oauthResult(new URLSearchParams('oauth_connected=../x')), null);
   assert.equal(oauthResult(new URLSearchParams('oauth_connected=science_ar')).channel, 'science_ar');
+});
+
+test('the team plan shows only recent reviews, in the words the team wrote', () => {
+  const now = Date.parse('2027-01-02T12:00:00Z');
+  const row = (payload, created_at) => ({ payload_json: JSON.stringify(payload), created_at });
+  const latest = {
+    khalid_channel_retro_audit: row({ pacing_and_hook_diagnosis_ar: 'البداية بطيئة', bold_challenge_for_next_council_ar: 'سؤال في أول ثانية' }, '2027-01-01T00:00:00Z'),
+    salma_channel_self_audit: row({ stop_doing_immediately_ar: 'قديم' }, '2026-12-01T00:00:00Z'),
+  };
+  assert.deepEqual(buildTeamPlan(latest, now), { date: '2027-01-01', items: [
+    { label: 'المشكلة', owner: 'خالد', text: 'البداية بطيئة' },
+    { label: 'تحدي المجلس', owner: 'خالد', text: 'سؤال في أول ثانية' },
+  ] });
+  assert.equal(buildTeamPlan({}, now), null);
+  const html = journeyPanel({ teamPlan: { date: '2027-01-01', items: [{ label: 'نوقف', owner: 'سلمى', text: '<b>x</b>' }] } }, (s) => String(s).replaceAll('<', '&lt;'));
+  assert.ok(html.includes('&lt;b>x') && !html.includes('<b>x'));
 });

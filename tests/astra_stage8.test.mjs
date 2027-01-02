@@ -36,12 +36,17 @@ for(const [a,[route]] of Object.entries(actions))test('Stage8 '+a+' authenticate
  }
  const x={tenant_id:'p2media',business_id:id,action:a,confirm:true,revision:(await version(env.DB,id)).revision,episode_id:'ep',
  idempotency_key:crypto.randomUUID(),split:1,id:'gamma',name:'new',enabled:false,character_bible:{channel_slug:id,characters:[{}]},
- next_state:'CANCELLED',omega_enabled:false,founder_approval_ref:'local',operating_mode:'SHADOW',replay_of_meeting_id:'MT',workday_id:'wd'};
+ next_state:'CANCELLED',api_key:'k'.repeat(24),omega_enabled:false,founder_approval_ref:'local',operating_mode:'SHADOW',replay_of_meeting_id:'MT',workday_id:'wd'};
  let count=0;
  const next=async r=>{
    count++;
    if(a==='release_from_completed_workday')assert.equal(r.headers.get('authorization'),'Bearer '+env.STUDIO_BRIDGE_KEY);
    const data=await r.json();
+   // Key commands drive the resource manager in steps (save, then test) instead of forwarding themselves.
+   if(route==='resource-manager'){
+     assert(['add','test'].includes(data.action));
+     return Response.json({ok:true,resource:{id:'RES-1',masked_hint:'••••kkkk'},test_result:{health_status:'HEALTHY'}});
+   }
    assert.equal(data.action,a);
    assert.equal(data.channel_id,id);
    return Response.json({ok:true,id:'reply',channel:{id},remediated_count:1,released:[{ok:true,episode_id:'ep'}],rescue:{ok:true,mutated:true},ypp_report:{score:87},
@@ -63,7 +68,8 @@ for(const [a,[route]] of Object.entries(actions))test('Stage8 '+a+' authenticate
    assert.equal(rows.length,a==='convert_long'?1:2);
    assert(!JSON.stringify(rows).includes('STALE'));
    assert(rows.every(r=>r.format==='long'||JSON.parse(r.script_json).scenes.at(-1).voiceover.includes('محمد')));
- }else assert.equal(count,1);
+ }else assert.equal(count,{add_channel_key:2,remove_channel_key:0}[a]??1);
+ assert(!JSON.stringify(d.sql.prepare('SELECT * FROM omega_idempotency_keys').all()).includes(x.api_key));
 });
 test('Stage8 second business, scope revocation, partial panels and local timing',async t=>{
  const {env,req}=setup(t);

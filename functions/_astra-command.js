@@ -1,12 +1,14 @@
 import { dashboardAuthorized } from './_dashboard-session.js';
 import { resolveR003FeatureFlags } from './_r003-feature-flags.js';
 import { finishDraft } from './_short-closing.js';
+import { changeChannelKey } from './_application/control/channel-key-use-case.js';
 import { CHANNEL_ID_PATTERN, RESERVED_CHANNEL_IDS, grantChannel, withRegisteredChannels } from './_infrastructure/d1/channel-grant-repository.js';
 
 export const groups={
  channels:['toggle_autopilot','sync_youtube_stats','add_channel','update_character_bible'],
  'omega-control':['emergency_kill_switch','reconcile_control_state','set_operating_mode','replay_morning_council'],
  meeting:['meeting'],
+ 'resource-manager':['add_channel_key','remove_channel_key'],
  episodes:['release_from_completed_workday','remediate_blocked','clip_long_to_shorts','ctr_rescue','audit_ypp','transition_state','convert_long']
 };
 const json=(status,code,receipt)=>Response.json({code,receipt},{status,headers:{'Cache-Control':'no-store'}});
@@ -27,6 +29,9 @@ export function registrationTarget(env,id){
    &&!['global','studio_release'].includes(id)&&!!env.P2MEDIA_R003_AUTHORIZED_SCOPES&&allowed(env,id);
 }
 const DIALECTS=['egyptian','fusha','gulf','levantine','english'];
+// Setting a channel up is allowed while it is paused; the protected channel is not.
+const SETUP_ACTIONS=['add_channel_key','remove_channel_key'];
+const API_KEY_PATTERN=/^[\w.-]{20,200}$/;
 // A founder registering a new channel never picks the id: it is derived here from the handle.
 export function newChannelId(handle,key,taken){
  let base=String(handle||'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').slice(0,24).replace(/_+$/,'');
@@ -103,8 +108,11 @@ export async function command(request,env,next){
  }
  // Registering a channel only writes a new paused record, so a paused current channel does not block it.
  const registering=a==='add_channel'&&x.id===undefined;
- if((v.paused&&!registering||id==='zozo_crew')&&!['sync_youtube_stats','toggle_autopilot','audit_ypp','emergency_kill_switch'].includes(a))return json(403,'PAUSED');
+ const keys=SETUP_ACTIONS.includes(a);
+ if((v.paused&&!registering&&!keys||id==='zozo_crew')&&!['sync_youtube_stats','toggle_autopilot','audit_ypp','emergency_kill_switch'].includes(a))return json(403,'PAUSED');
  const bad=()=>json(422,'INPUT');
+ const apiKey=a==='add_channel_key'&&typeof x.api_key==='string'?x.api_key.trim():'';
+ if(a==='add_channel_key'&&!API_KEY_PATTERN.test(apiKey))return bad();
  if(a==='toggle_autopilot'){
    if(typeof x.enabled!=='boolean'||x.enabled!==v.paused||id==='zozo_crew'&&x.enabled)return bad();
    b.enabled=x.enabled;
@@ -165,7 +173,8 @@ export async function command(request,env,next){
  }
  const now=new Date().toISOString();
  const lane=a==='emergency_kill_switch'?'global-kill':global?'global-control':id;
- const operation=[lane,a,v.revision,...(a==='add_channel'?[b.id]:[])].join(':');
+ // A key change does not move the channel revision, so each attempt is its own operation.
+ const operation=[lane,a,v.revision,...(a==='add_channel'?[b.id]:keys?[x.idempotency_key]:[])].join(':');
  const lock=await db.prepare(`INSERT OR IGNORE INTO omega_idempotency_keys
  (idempotency_key,scope,channel_id,correlation_id,status,created_at,updated_at)
  SELECT ?,'astra_command',?,?,'IN_PROGRESS',?,? WHERE NOT EXISTS
@@ -179,21 +188,35 @@ export async function command(request,env,next){
    else if(conversion)receipt=await drafts(db,id,ep,a==='convert_long'?0:x.split,now);
    else{
      const headers=new Headers(request.headers);
+     const post=body=>next(new Request(request.url,{method:'POST',headers,body:JSON.stringify(body)}));
      for(const h of ['content-length','authorization','x-founder-token','x-creator-token'])headers.delete(h);
      // Only this exact local route can receive scoped server delegation.
      if(a==='release_from_completed_workday'){
        if(url.pathname!=='/api/episodes')throw Error('INVALID_PATH');
        headers.set('authorization','Bearer '+env.STUDIO_BRIDGE_KEY);
      }
-     const response=await next(new Request(request.url,{method:'POST',headers,body:JSON.stringify(b)}));
-     const r=await response.json();
-     if(response.ok&&verified(a,r)){
-       if(registering)await grantChannel(db,b.id);
-       receipt={result:r.status||r.id||r.meeting_id||a,score:r.ypp_report?.score,channel_id:registering?b.id:undefined};
+     if(keys){
+       const manage=async body=>{
+         const response=await post(body),r=await response.json();
+         if(!response.ok||r.ok!==true)throw Error('KEY_NOT_SAVED');
+         return r;
+       };
+       receipt=await changeChannelKey({db,manage,channelId:id,apiKey});
+       if(!receipt)status=422;
+     }else{
+       const response=await post(b);
+       const r=await response.json();
+       if(response.ok&&verified(a,r)){
+         if(registering)await grantChannel(db,b.id);
+         receipt={result:r.status||r.id||r.meeting_id||a,score:r.ypp_report?.score,channel_id:registering?b.id:undefined};
+       }
+       else if([401,403,409,422].includes(response.status))status=response.status;
      }
-     else if([401,403,409,422].includes(response.status))status=response.status;
    }
- }catch{}
+ }catch{
+   // Storing a key has no external effect to reconcile, so a failure must not lock the channel.
+   if(keys)status=422;
+ }
  const record={action:a,business_id:id,key:x.idempotency_key,revision:v.revision,...receipt};
  const saved=await db.prepare("UPDATE omega_idempotency_keys SET status=?,response_json=?,updated_at=? WHERE idempotency_key=? AND status='IN_PROGRESS'")
  .bind(receipt?'CONFIRMED':status===502?'UNCERTAIN':'REJECTED',JSON.stringify(record),new Date().toISOString(),key).run();
